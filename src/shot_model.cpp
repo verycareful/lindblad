@@ -42,20 +42,6 @@ constexpr int kSpeedupDoubles = 512;
 constexpr int kSpeedupSweeps = 4000;
 constexpr int kSpeedupRounds = 5;
 
-// The driver is timed over runs of this many repetitions, and the median kept:
-// a team's per-chunk cost includes the runs where the operating system put
-// two of its threads on one processor, which a run's chunks meet too.
-constexpr int kDriverTimingRuns = 5;
-constexpr int kDriverTimingBits = 20;
-
-// The worker driver_chunk_seconds runs: each shot counts its own index.
-struct CountingWorker {
-    void run_chunk(int, int first_shot, int n, ShotRng&, ShotCounts& counts, ShotFailure&) {
-        for (int shot = first_shot; shot < first_shot + n; ++shot)
-            counts.add_value(static_cast<std::uint64_t>(shot));
-    }
-};
-
 bool whole(const std::vector<double>& v, std::size_t n) { return v.size() == n; }
 
 #ifdef _OPENMP
@@ -134,38 +120,8 @@ std::vector<double> team_speedups(const std::vector<int>& sizes) {
 #endif
 }
 
-std::vector<double> driver_chunk_seconds(const std::vector<int>& sizes) {
-#ifdef _OPENMP
-    const ShotChunks chunks = chunk_shots(SHOT_CHUNK_TARGET);
-    std::vector<double> out;
-    out.reserve(sizes.size());
-    for (int k : sizes) {
-        std::vector<double> took;
-        for (int run = 0; run < kDriverTimingRuns; ++run) {
-            OrderedCounts counts("shot team model", chunks.count, kDriverTimingBits,
-                                 ShotCounting::Auto, 0.0);
-            ChunkFailures failures(chunks.count);
-            ShotTeam team;
-            team.threads = std::max(1, std::min(k, chunks.count));
-            const auto begin = std::chrono::steady_clock::now();
-            run_shot_chunks(chunks, team, 0, 0, counts, failures,
-                            [](int) { return CountingWorker{}; });
-            const std::chrono::duration<double> t = std::chrono::steady_clock::now() - begin;
-            took.push_back(t.count() / static_cast<double>(chunks.count));
-        }
-        std::nth_element(took.begin(), took.begin() + kDriverTimingRuns / 2, took.end());
-        out.push_back(took[kDriverTimingRuns / 2]);
-    }
-    return out;
-#else
-    (void)sizes;
-    return {};
-#endif
-}
-
 int best_shot_team(const ThreadingCosts& costs, double merge_seconds_per_key,
-                   const std::vector<double>& speedups,
-                   const std::vector<double>& chunk_seconds, const ShotModelInput& in) {
+                   const std::vector<double>& speedups, const ShotModelInput& in) {
     const std::size_t n = costs.team_sizes.size();
     if (n == 0 || costs.team_sizes.front() != 1) return 0;
     if (!whole(costs.region_seconds, n) || !whole(costs.in_cache.streaming, n)) return 0;
@@ -177,23 +133,12 @@ int best_shot_team(const ThreadingCosts& costs, double merge_seconds_per_key,
     const double units = static_cast<double>(in.work_per_shot) * static_cast<double>(in.chunks.shots);
     const double chunks = static_cast<double>(in.chunks.count);
     const double merge = chunks * keys_per_chunk(in) * merge_seconds_per_key;
-    const bool driver_known = whole(chunk_seconds, n);
-    // What a team of k adds per chunk over one thread, never below nothing.
-    const auto driver = [&](int k) {
-        if (!driver_known) return 0.0;
-        return chunks * std::max(0.0, threading_interpolate(costs.team_sizes, chunk_seconds, k) -
-                                          chunk_seconds.front());
-    };
 
-    const double streaming_one = threading_interpolate(costs.team_sizes, costs.in_cache.streaming, 1);
-    const double one_thread = in.seconds_per_shot > 0.0
-                                  ? in.seconds_per_shot * static_cast<double>(in.chunks.shots)
-                                  : units * streaming_one;
+    const double one_thread = units * threading_interpolate(costs.team_sizes, costs.in_cache.streaming, 1);
     // The time of the work on a team of k, before the chunks it cannot divide.
     const auto team_work = [&](int k) {
         if (independent) return one_thread / threading_interpolate(costs.team_sizes, speedups, k);
-        return one_thread * threading_interpolate(costs.team_sizes, costs.in_cache.streaming, k) /
-               streaming_one;
+        return units * threading_interpolate(costs.team_sizes, costs.in_cache.streaming, k);
     };
 
     int best_team = 1;
@@ -202,7 +147,7 @@ int best_shot_team(const ThreadingCosts& costs, double merge_seconds_per_key,
         const double rounds = std::ceil(chunks / static_cast<double>(k));
         const double imbalance = rounds * static_cast<double>(k) / chunks;
         const double cost = threading_interpolate(costs.team_sizes, region, k) +
-                            team_work(k) * imbalance + driver(k) + merge;
+                            team_work(k) * imbalance + merge;
         if (cost < best_cost) {
             best_cost = cost;
             best_team = k;
@@ -213,26 +158,21 @@ int best_shot_team(const ThreadingCosts& costs, double merge_seconds_per_key,
 
 int modelled_shot_team(const ShotModelInput& in, const ThreadingCosts* pinned) {
     if (in.max_team <= 1) return 1;
-    if (pinned != nullptr && !pinned->unset()) return best_shot_team(*pinned, 0.0, {}, {}, in);
+    if (pinned != nullptr && !pinned->unset()) return best_shot_team(*pinned, 0.0, {}, in);
     const ThreadingCosts measured =
         measure_threading_costs(ThreadingParts::Region | ThreadingParts::InCache);
     // One measurement per set of team sizes: the sizes follow the threads the
     // calling thread may start.
     static std::mutex mutex;
-    static std::map<std::vector<int>, std::pair<std::vector<double>, std::vector<double>>> kept;
-    std::vector<double> speedups, chunk_seconds;
+    static std::map<std::vector<int>, std::vector<double>> kept;
+    std::vector<double> speedups;
     {
         const std::lock_guard<std::mutex> lock(mutex);
         auto it = kept.find(measured.team_sizes);
-        if (it == kept.end())
-            it = kept.emplace(measured.team_sizes,
-                              std::make_pair(team_speedups(measured.team_sizes),
-                                             driver_chunk_seconds(measured.team_sizes)))
-                     .first;
-        speedups = it->second.first;
-        chunk_seconds = it->second.second;
+        if (it == kept.end()) it = kept.emplace(measured.team_sizes, team_speedups(measured.team_sizes)).first;
+        speedups = it->second;
     }
-    return best_shot_team(measured, merge_seconds_per_key(), speedups, chunk_seconds, in);
+    return best_shot_team(measured, merge_seconds_per_key(), speedups, in);
 }
 
 }  // namespace detail

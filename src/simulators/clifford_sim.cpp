@@ -1759,9 +1759,6 @@ CliffordSimulator::Result CliffordSimulator::run(
             request.entry_point = "CliffordSimulator::run";
             request.key_bits = key_width;
             request.sampling = true;
-            // The sampling loop calls no observer (they fired on the gate
-            // pass), so its chunks' times are the shots' own.
-            request.measurable = true;
             request.max_parallel_shots = options.max_parallel_shots;
             request.memory = options.shot_memory;
             request.min_cached_states = options.shot_team_min_cached_states;
@@ -2056,7 +2053,6 @@ CliffordSimulator::Result CliffordSimulator::run(
             circuit.n_qubits, shot_gates, shot_measures,
             static_cast<std::size_t>(has_measure ? n_clbits : circuit.n_qubits));
         request.serial_only = watcher != nullptr && !watcher->forkable();
-        request.measurable = watcher == nullptr;
         const detail::ShotTeam team = detail::shot_team(request, chunks);
 
         StabilizerState& start = start_slot.emplace(circuit.n_qubits);
