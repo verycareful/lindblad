@@ -172,19 +172,39 @@ team against running every gate across threads, or against shots that stream
 their state from memory, and an MPS shot is compute-bound with no threaded
 kernels to trade it against, so its automatic team follows the work alone.
 
-An automatic team (`max_parallel_shots = 0`) is the one that takes the least
-time on the machine, from what the machine measures: the cost of starting a team
-of each size, the gain of a team of each size (for shots that evolve a state each, what independent
-threads gain; for terminal sampling, what a streaming pass gains, which stops
-growing where memory does), the whole chunks a
-team cannot divide evenly, and the cost of merging the chunks' counts in order,
-which a run on one thread does not pay. The first automatic run of a process
+An automatic team (`max_parallel_shots = 0`) is chosen by timing the run's own
+chunks. The first run of its kind in a process (the same simulator and loop, key
+width, state size, work per shot to a factor of two, chunk length and the
+threads it may take) runs chunk 0 on the calling thread, with its gates free to
+use every thread as a serial run's are, then one round of chunks on a team of
+each candidate size (1, 2 and 4, the cores and threads of one L3 instance, the
+physical cores and every thread, up to the most the run may take), each shot's
+gates on its own thread. The size that ran the most shots per second runs the
+rest of the run and is kept for the process, so later runs of that kind measure
+nothing. What a team gains depends on the shots' own work (how much of it two
+threads of one core share, what the counts' merge and the shared tables cost
+once a team spans two L3 instances, where the operating system placed the
+threads), which no separate kernel predicts. The rounds change no result: every
+chunk draws from its own stream whatever team runs it. A team measured in one
+process can differ from another's, since unbound threads land differently.
+
+A run whose chunks are too few for the rounds (they may take at most half of
+them), or whose kind another run is measuring at the same moment, times chunk 0
+alone on one thread and asks a model with that time per shot: the cost of
+starting a team of each size, the gain of a team of each size (for shots that
+evolve a state each, what independent threads gain; for terminal sampling, what
+a streaming pass gains, which stops growing where memory does), the whole chunks
+a team cannot divide evenly, and the cost of merging the chunks' counts in
+order, which a run on one thread does not pay. The first such run of a process
 takes a few milliseconds to measure them. A run too small to fill two threads'
 grains stays on one thread without measuring anything; a run whose caller set
-`min_amplitudes_per_thread` takes the grain rule alone; and where the machine's
-costs hold no figure, the grain rule decides. `Options::threading_costs`, when
-set, replaces the measurement for the statevector and density-matrix simulators
-(the merge is then priced as free).
+`min_amplitudes_per_thread` takes the grain rule alone; a run with an observer
+attached is not timed (an observer's own time would be in it) and takes the
+model with the backend's work estimate; and where the machine's costs hold no
+figure, the grain rule decides. `Options::threading_costs`, when set, replaces
+every measurement for the statevector and density-matrix simulators: the model
+decides from the set alone (the merge is then priced as free), so the team is
+the same in every process.
 
 After a shot team ends, the OpenMP runtime keeps its idle threads spinning for a
 while (libomp for 200 ms by default). A single-threaded stretch that follows

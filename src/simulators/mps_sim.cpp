@@ -2321,6 +2321,7 @@ MPSSimulator::Result MPSSimulator::run(
             trajectories.work_per_shot = mps_trajectory_work(
                 circuit.n_qubits, max_bond_dim, one_site, two_site, shot_measures);
             trajectories.serial_only = watcher != nullptr && !watcher->forkable();
+            trajectories.measurable = watcher == nullptr;
             const detail::ShotTeam team = detail::shot_team(trajectories, chunks);
             const bool serial = team.threads <= 1;
             detail::ChunkObservers chunk_observers(watcher, chunks.count, !serial);
@@ -2340,7 +2341,6 @@ MPSSimulator::Result MPSSimulator::run(
                 int n_clbits;
                 int n_qubits;
                 bool has_measure;
-                bool capped;                      // a team: kernels stay on this thread
                 std::uint64_t held;               // the run's budget: chains it keeps
                 detail::RunBudget* budget;
                 detail::ChunkObservers* observers;   // null when nothing is watched
@@ -2356,7 +2356,6 @@ MPSSimulator::Result MPSSimulator::run(
                                detail::ShotFailure& out) {
                     const char* const where = "MPSSimulator::run";
                     const ScopedMpsRun named_run(where);
-                    const detail::ScopedThreadCap one(capped ? 1 : 0, where);
                     std::optional<MPSState>& chain = *slot;
                     int shot = first_shot;
                     try {
@@ -2445,7 +2444,6 @@ MPSSimulator::Result MPSSimulator::run(
                                         n_clbits,
                                         circuit.n_qubits,
                                         has_measure,
-                                        !serial,
                                         held,
                                         thread_budget,
                                         watcher ? &chunk_observers : nullptr,
@@ -2603,6 +2601,7 @@ MPSSimulator::Result MPSSimulator::run(
                         detail::saturating_mul(sizeof(int),
                                                static_cast<std::uint64_t>(nq + key_width)));
                     sampling.work_per_shot = mps_sample_work(nq, widest);
+                    sampling.measurable = true;
                     const detail::ShotTeam team = detail::shot_team(sampling, chunks);
 
                     struct SampleWorker {

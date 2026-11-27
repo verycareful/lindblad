@@ -9,15 +9,21 @@
 
 #include "lindblad/detail/shot_loop.hpp"
 
+#include "lindblad/detail/hw_reach.hpp"
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/shot_model.hpp"
 #include "lindblad/detail/thread_cap.hpp"
+#include "lindblad/detail/threading_model.hpp"
 #include "lindblad/hw_info.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <limits>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace lindblad {
@@ -86,6 +92,34 @@ std::uint64_t resident_states(std::uint64_t per_thread_bytes) {
     return total;
 }
 
+// The kind of run a measured team is kept for: what decides how its chunks
+// scale (the backend's entry point and loop, the key width, a thread's state,
+// the work per shot to a factor of two, the chunk length, the most threads
+// it may take) and the threads and processors the process may use, since a
+// team measured on one set of them says nothing about another.
+using CellKey = std::tuple<std::string, bool, int, std::uint64_t, int, int, int, std::size_t,
+                           std::vector<bool>>;
+
+std::shared_ptr<ShotCell> shot_cell(const ShotTeamRequest& req, const ShotChunks& chunks,
+                                    int upper) {
+    CellKey key{req.entry_point,
+                req.sampling,
+                req.key_bits,
+                req.per_thread_bytes,
+                static_cast<int>(std::bit_width(static_cast<std::uint64_t>(req.work_per_shot))),
+                chunks.chunk,
+                upper,
+                hw::available_threads(),
+                {}};
+    team_processors(std::get<8>(key));
+    static std::mutex mutex;
+    static std::map<CellKey, std::shared_ptr<ShotCell>> cells;
+    const std::lock_guard<std::mutex> lock(mutex);
+    std::shared_ptr<ShotCell>& slot = cells[key];
+    if (!slot) slot = std::make_shared<ShotCell>();
+    return slot;
+}
+
 bool in_parallel_region() noexcept {
 #ifdef _OPENMP
     return omp_in_parallel() != 0;
@@ -148,6 +182,7 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
     if (req.serial_only || chunks.count <= 1 || k == 1) return serial();
 
     std::size_t wanted = 0;
+    bool measured = false;
     if (k >= 2) {
         wanted = static_cast<std::size_t>(k);
     } else {
@@ -162,10 +197,17 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
             req.cache_rule ? resident_states(req.per_thread_bytes)
                            : std::numeric_limits<std::uint64_t>::max();
         wanted = std::min(by_grain, resident);
+        const bool pinned = req.costs != nullptr && !req.costs->unset();
         // A run under two grains of work stays serial without asking the
-        // machine anything; above that the model decides, and where the costs
-        // hold no figure the grain rule's team stands.
-        if (req.modelled && by_grain >= 2) {
+        // machine anything. Above that a measurable run is timed on its own
+        // chunks, up to every thread the caches hold a state for (the work
+        // estimate does not bound it: the timing replaces it); otherwise the
+        // model decides, and where the costs hold no figure the grain rule's
+        // team stands.
+        if (req.modelled && req.measurable && !pinned && by_grain >= 2) {
+            wanted = std::min<std::uint64_t>(threads, resident);
+            measured = true;
+        } else if (req.modelled && by_grain >= 2) {
             ShotModelInput in;
             in.work_per_shot = req.work_per_shot;
             in.chunks = chunks;
@@ -228,7 +270,53 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
             break;
         }
     }
+    if (measured && k == 0 && t.threads >= 2) {
+        ShotMeasure m;
+        m.cell = shot_cell(req, chunks, t.threads);
+        m.work_per_shot = req.work_per_shot;
+        m.key_bits = req.key_bits;
+        m.sampling = req.sampling;
+        t.measure = std::move(m);
+    }
     return t;
+}
+
+std::vector<int> shot_probe_sizes(int upper) {
+    std::vector<int> sizes;
+    for (int k : threading_team_sizes())
+        if (k > 1 && k < upper) sizes.push_back(k);
+    if (upper > 1) sizes.push_back(upper);
+    return sizes;
+}
+
+ShotRounds shot_rounds(const std::vector<int>& sizes, int chunks_left) {
+    ShotRounds plan;
+    std::uint64_t one_pass = 0;
+    for (int k : sizes)
+        one_pass += static_cast<std::uint64_t>(k) * kShotRoundChunksPerThread;
+    const std::uint64_t room = static_cast<std::uint64_t>(std::max(chunks_left, 0)) / 2;
+    plan.passes = 2 * one_pass <= room ? 2 : (one_pass <= room ? 1 : 0);
+    if (plan.passes == 0) return plan;
+    const ThreadingCosts costs = measure_threading_costs(ThreadingParts::Region);
+    const bool regions = !costs.team_sizes.empty() &&
+                         costs.region_seconds.size() == costs.team_sizes.size();
+    for (int k : sizes)
+        plan.region_seconds.push_back(
+            k > 1 && regions ? threading_interpolate(costs.team_sizes, costs.region_seconds, k)
+                             : 0.0);
+    return plan;
+}
+
+int shot_team_from_time(const ShotMeasure& m, const ShotChunks& chunks, int max_team,
+                        double seconds_per_shot) {
+    ShotModelInput in;
+    in.work_per_shot = m.work_per_shot;
+    in.chunks = chunks;
+    in.key_bits = m.key_bits;
+    in.max_team = max_team;
+    in.sampling = m.sampling;
+    in.seconds_per_shot = seconds_per_shot;
+    return modelled_shot_team(in, nullptr);
 }
 
 // The string of a register: clbit c is the c-th character from the right.
@@ -383,10 +471,20 @@ void OrderedCounts::commit(int c, ShotCounts&& counts) {
     }
 }
 
-void OrderedCounts::commit_all(ShotCounts&& counts) {
+void OrderedCounts::commit_range(int first, int end, ShotCounts&& counts) {
     const std::lock_guard<std::mutex> lock(mutex_);
-    merged_ = std::move(counts);
-    next_ = static_cast<int>(pending_.size());
+    if (first != next_) {
+        raise<InternalError>(entry_point_,
+            "shot chunks " + std::to_string(first) + " onwards were committed while chunk " +
+                std::to_string(next_) + " was the lowest not merged");
+    }
+    // Nothing merged yet (a serial run): the map becomes the counts as it is,
+    // with no node moved.
+    if (merged_.empty())
+        merged_ = std::move(counts);
+    else
+        merged_.merge(std::move(counts), entry_point_);
+    next_ = end;
 }
 
 ShotCounts::Strings OrderedCounts::take(ShotCounts&& tail) {

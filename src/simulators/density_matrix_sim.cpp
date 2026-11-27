@@ -1335,6 +1335,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             request.per_thread_bytes = matrix_bytes;
             request.work_per_shot = dm_shot_work(dm.data.size(), n_inst - prefix_end);
             request.serial_only = watcher != nullptr && !watcher->forkable();
+            request.measurable = watcher == nullptr;
             const detail::ShotTeam team = detail::shot_team(request, chunks);
 
             std::unique_ptr<DensityMatrix> snapshot;
@@ -1354,7 +1355,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             // on the run's own matrix; every other thread allocates its own,
             // on that thread, so its pages are first touched where they are
             // used. While a team runs, each thread's kernels run on that
-            // thread alone (ScopedThreadCap(1)). apply_inst reads only the plan
+            // thread alone (run_shot_chunks caps each chunk). apply_inst reads only the plan
             // resolved above, and the kernels keep their scratch per thread,
             // so every thread may call it at once.
             struct ShotWorker {
@@ -1367,7 +1368,6 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 std::size_t first;
                 int n_clbits;
                 bool record;                           // shots > 0
-                bool capped;
                 detail::ChunkObservers* observers;     // null when nothing is watched
                 std::optional<detail::RunBudget> budget;  // a team thread's observers charge it
                 std::vector<int> clreg;
@@ -1378,7 +1378,6 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                     const char* const where = "DensityMatrixSimulator::run";
                     int shot = first_shot;
                     try {
-                        const detail::ScopedThreadCap one(capped ? 1 : 0, where);
                         detail::ObservationRunner* const watcher =
                             observers ? observers->begin_chunk(c, budget ? &*budget : nullptr)
                                       : nullptr;
@@ -1459,7 +1458,6 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                                   prefix_end,
                                   n_clbits,
                                   shots > 0,
-                                  !serial,
                                   watcher ? &chunk_observers : nullptr,
                                   detail::team_budget(!serial && watcher != nullptr, team,
                                                       cap_bytes, request.held_bytes,
@@ -1628,6 +1626,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                     one_matrix, detail::saturating_mul(2 * sizeof(double), probs.size()));
                 request.per_thread_bytes = 0;
                 request.work_per_shot = static_cast<std::size_t>(circuit.n_qubits) + meas.size();
+                request.measurable = true;
                 const detail::ShotTeam team = detail::shot_team(request, chunks);
 
                 // Each thread takes its own copy of the sampler (its register).

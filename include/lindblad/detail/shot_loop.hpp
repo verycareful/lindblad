@@ -28,23 +28,30 @@
 //      discarded, so the record is the one a serial run would have left.
 //
 // A team of one runs the same chunks with the same streams on the calling
-// thread, so a serial run and a parallel one agree bit for bit.
+// thread, so a serial run and a parallel one agree bit for bit. For the same
+// reason a run may change its team between chunks (a measured team, below)
+// without changing a bit of its counts, its final state or its failed-run
+// record.
 //
 // Nothing leaves the parallel region by exception: every throw inside it is
 // caught and handed to ChunkFailures, and the caller rethrows after the region.
 
+#include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/failed_run.hpp"
 #include "lindblad/shot_rng.hpp"
 #include "lindblad/types.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -119,12 +126,78 @@ struct ShotTeamRequest {
     // not by evolving a state per shot: its threads stream shared tables, and
     // the model reads a team's gain from the streaming pass (shot_model.hpp).
     bool sampling = false;
+    // The backend lets the driver time its chunks: no observer is attached, so
+    // a chunk's time is the shots' own. An automatic team is then measured
+    // (ShotMeasure) instead of modelled, unless the caller set the costs.
+    bool measurable = false;
+};
+
+// =============================================================================
+// ShotCell / ShotMeasure - an automatic team measured on the run's own chunks
+// =============================================================================
+// What a shot team gains depends on the work in its shots: how much of it
+// SMT siblings share, how the counts' merge and the shared tables behave once
+// the team spans two L3 domains, what the threads' placement turned out to
+// be. No small kernel timed beside the run predicts that, so a measured team
+// is chosen by timing the run's own chunks: chunk 0 on the calling thread
+// (with its gates free to use every thread, as a serial run's are), then one
+// round of k chunks on a team of k for each candidate size (each shot's gates
+// on its own thread), and the size of highest shot rate runs the rest.
+//
+// The answer is kept for the process in a ShotCell, one per kind of run
+// (shot_team names the cell), so only the first run of a kind pays for the
+// rounds. A run whose chunks are too few for the rounds times chunk 0 alone
+// and asks the model (shot_model.hpp) with that time per shot; it leaves the
+// cell unmeasured.
+struct ShotCell {
+    // 0 = not measured; kShotCellBusy while a run measures it; else the team.
+    std::atomic<int> team{0};
+};
+inline constexpr int kShotCellBusy = -1;
+
+struct ShotMeasure {
+    std::shared_ptr<ShotCell> cell;
+    // The model's inputs, for a run that cannot afford the rounds.
+    std::size_t work_per_shot = 0;
+    int key_bits = 0;
+    bool sampling = false;
 };
 
 struct ShotTeam {
-    int threads = 1;               // >= 1, never more than the chunks
+    // >= 1, never more than the chunks. With `measure` set, the most threads
+    // the run may use: the driver picks the team at or below it.
+    int threads = 1;
     std::uint64_t share_bytes = 0;  // ShotMemory::FixedShare: each thread's cap; else 0
+    std::optional<ShotMeasure> measure;
 };
+
+// How long a measured run times its chunks on one thread at most, in seconds
+// (see run_shot_chunks).
+inline constexpr double kShotTimingSeconds = 100e-6;
+
+// The team sizes a measured run times beside 1: threading_team_sizes() up to
+// `upper`, and `upper` itself. Ascending, without 1.
+std::vector<int> shot_probe_sizes(int upper);
+
+// The rounds of a measured run over `sizes` (ascending, from 1): every thread
+// of a round runs kShotRoundChunksPerThread chunks, so a round reads a team
+// past its first chunk; passes is 2 (ascending, then descending) when both fit
+// in half of `chunks_left`, 1 when one does, 0 when none. region_seconds[i] is
+// what starting a team of sizes[i] costs (ThreadingCosts, measured once per
+// process; 0 for one thread), which a round's time leaves out and a run pays
+// once.
+struct ShotRounds {
+    int passes = 0;
+    std::vector<double> region_seconds;
+};
+inline constexpr int kShotRoundChunksPerThread = 2;
+ShotRounds shot_rounds(const std::vector<int>& sizes, int chunks_left);
+
+// The model's team (1 to max_team) for a measured run that could not time the
+// rounds, from the time one of its shots took on one thread; 0 when the costs
+// hold no figure.
+int shot_team_from_time(const ShotMeasure& m, const ShotChunks& chunks, int max_team,
+                        double seconds_per_shot);
 
 // The team for a run, in this order:
 //   - max_parallel_shots < 0, or ShotMemory::Exact without a team named, is
@@ -141,7 +214,9 @@ struct ShotTeam {
 //     modelled time (shot_model.hpp), at most the available threads and the
 //     states the caches hold resident. With modelled false, or where the
 //     costs hold no figure, it is min(available threads, that grain count,
-//     states resident).
+//     states resident). A measurable run whose costs the caller did not set
+//     is measured instead: threads is then min(available threads, states
+//     resident), the most its chunks may be timed on, and measure is set.
 //   - Never more threads than chunks.
 //   - The memory policy then sizes it against room = cap - held (see
 //     ShotMemory in types.hpp).
@@ -248,8 +323,9 @@ public:
     bool end_chunk(ShotCounts& counts, int shots, std::size_t gained, bool team) const;
 
     void commit(int c, ShotCounts&& counts);
-    // Every chunk at once, from a team of one that kept a single map.
-    void commit_all(ShotCounts&& counts);
+    // Chunks first .. end - 1 at once, from a team of one that kept a single
+    // map for them; every chunk below first is merged already.
+    void commit_range(int first, int end, ShotCounts&& counts);
     // The merged counts with `tail` added (a failing chunk's shots before the
     // failure; empty when no shot failed), under their strings. Leaves this
     // empty.
@@ -324,6 +400,14 @@ private:
 // `counts` at the end: a serial run pays no merge per chunk, and on a failure
 // the failing chunk's partial is then every shot before the failing one.
 //
+// On a team of two or more, each thread's gates run on that thread alone
+// (ScopedThreadCap(1) around each chunk): the threads are spent on shots.
+//
+// With team.measure set the driver picks the team (ShotMeasure): chunk 0 and
+// the rounds first, the chosen team for the chunks after them. A failure in
+// any of them ends the run as it would on any team, and the cell stays
+// unmeasured.
+//
 // Returns the index of the thread that ran the last chunk: its working state is
 // the run's final state.
 template <class MakeWorker>
@@ -331,9 +415,15 @@ int run_shot_chunks(const ShotChunks& chunks, const ShotTeam& team,
                     std::uint64_t base_seed, std::uint32_t salt,
                     OrderedCounts& counts, ChunkFailures& failures,
                     MakeWorker&& make_worker) {
+    using Worker = std::invoke_result_t<MakeWorker&, int>;
+    using Clock = std::chrono::steady_clock;
+    // One worker per thread index, made on the first thread that runs under
+    // that index and kept for every later round of the run. Built in place
+    // from make_worker's result: a worker need not be movable.
+    std::vector<std::unique_ptr<Worker>> workers(
+        static_cast<std::size_t>(std::max(team.threads, 1)));
     std::atomic<int> next{0};
     std::atomic<int> owner{0};
-
     const auto fail_at = [&](int c) noexcept {
         if (c >= chunks.count) return;
         ShotFailure f;
@@ -342,54 +432,206 @@ int run_shot_chunks(const ShotChunks& chunks, const ShotTeam& team,
         failures.offer(c, std::move(f));
     };
 
-    const bool serial = team.threads <= 1;
-
-    const auto run_thread = [&](int t) noexcept {
+    // Runs chunks from `next` up to `end` on thread t. one_map: one counts
+    // map for every chunk this thread takes (a team of one), committed at the
+    // end; else each chunk is committed as it finishes. capped: the chunk's
+    // gates stay on this thread.
+    const auto run_thread = [&](int t, int end, bool one_map, bool capped) noexcept {
         int held = -1;  // the chunk this thread is working on, for fail_at
         try {
-            auto worker = make_worker(t);
+            std::unique_ptr<Worker>& slot = workers[static_cast<std::size_t>(t)];
+            if (!slot) slot.reset(new Worker(make_worker(t)));
+            Worker& worker = *slot;
             bool strings = counts.begin_strings();
             ShotCounts chunk_counts = counts.fresh(strings);
-            for (int c = next.fetch_add(1, std::memory_order_relaxed); c < chunks.count;
+            int first = -1;
+            int last = -1;
+            for (int c = next.fetch_add(1, std::memory_order_relaxed); c < end;
                  c = next.fetch_add(1, std::memory_order_relaxed)) {
                 if (c >= failures.limit()) break;
                 held = c;
+                if (first < 0) first = c;
                 ShotFailure failure;
                 ShotRng rng = chunk_stream(base_seed, salt, c);
                 const std::size_t had = chunk_counts.size();
-                worker.run_chunk(c, chunks.first(c), chunks.size(c), rng, chunk_counts,
-                                 failure);
+                {
+                    const ScopedThreadCap one(capped ? 1 : 0, "shot team");
+                    worker.run_chunk(c, chunks.first(c), chunks.size(c), rng, chunk_counts,
+                                     failure);
+                }
                 if (failure.shot >= 0) {
                     failures.offer(c, std::move(failure));
                     return;
                 }
                 if (c == chunks.count - 1) owner.store(t, std::memory_order_relaxed);
+                last = c;
                 strings = counts.end_chunk(chunk_counts, chunks.size(c),
-                                           chunk_counts.size() - had, !serial);
-                if (!serial) {
+                                           chunk_counts.size() - had, !one_map);
+                if (!one_map) {
                     counts.commit(c, std::move(chunk_counts));
                     chunk_counts = counts.fresh(strings);
                 }
                 held = -1;
             }
-            if (serial) counts.commit_all(std::move(chunk_counts));
+            if (one_map && first >= 0)
+                counts.commit_range(first, last + 1, std::move(chunk_counts));
         } catch (...) {
             fail_at(held >= 0 ? held : next.fetch_add(1, std::memory_order_relaxed));
         }
     };
-
-    if (serial) {
-        run_thread(0);
-    } else {
-        #pragma omp parallel num_threads(team.threads)
-        {
-            int t = 0;
+    // Chunks from `next` up to `end` on a team of k; next is left at end.
+    const auto run_team = [&](int k, int end) {
+        if (k <= 1) {
+            run_thread(0, end, true, false);
+        } else {
+            #pragma omp parallel num_threads(k)
+            {
+                int t = 0;
 #ifdef _OPENMP
-            t = omp_get_thread_num();
+                t = omp_get_thread_num();
 #endif
-            run_thread(t);
+                run_thread(t, end, false, true);
+            }
+        }
+        next.store(end, std::memory_order_relaxed);
+    };
+    const auto failed = [&] { return failures.limit() < chunks.count; };
+
+    if (!team.measure) {
+        run_team(team.threads, chunks.count);
+        return owner.load(std::memory_order_relaxed);
+    }
+
+    ShotCell& cell = *team.measure->cell;
+    int chosen = cell.team.load(std::memory_order_acquire);
+    if (chosen > 0) {
+        run_team(std::min(chosen, team.threads), chunks.count);
+        return owner.load(std::memory_order_relaxed);
+    }
+    const auto seconds = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double>(b - a).count();
+    };
+
+    // Chunks on one thread, as a shot team's thread runs them, each timed on
+    // its own, the fastest per shot kept: the first chunks of a process run on
+    // cold caches and code (chunk 0 also on the worker's first-touched state),
+    // which no later chunk pays. The stretch ends once it has lasted
+    // kShotTimingSeconds or taken a quarter of the run's chunks. Its fastest
+    // chunk gives the time per shot the model needs and sizes the rounds.
+    if (!workers[0]) {
+        try {
+            workers[0].reset(new Worker(make_worker(0)));
+        } catch (...) {
+            // run_thread makes it again and fails chunk 0.
         }
     }
+    double per_shot = 0.0;
+    {
+        const ScopedThreadCap one(1, "shot team");
+        run_thread(0, 1, true, false);
+        next.store(1, std::memory_order_relaxed);
+        const int stretch_end = std::max(2, chunks.count / 4);
+        double spent = 0.0;
+        for (int c = 1; c < stretch_end && spent < kShotTimingSeconds && !failed(); ++c) {
+            const auto t0 = Clock::now();
+            run_thread(0, c + 1, true, false);
+            const double took = seconds(t0, Clock::now());
+            next.store(c + 1, std::memory_order_relaxed);
+            spent += took;
+            const double each = took / chunks.size(c);
+            if (per_shot == 0.0 || each < per_shot) per_shot = each;
+        }
+    }
+    const int timed_end = next.load(std::memory_order_relaxed);
+    if (failed() || timed_end >= chunks.count) return owner.load(std::memory_order_relaxed);
+    // The model, on that time per shot, decides whether a team can pay at all: a
+    // run whose shots are too short for any team (a region's start, the merge)
+    // stays on one thread without a round, and that answer is kept.
+    int modelled = shot_team_from_time(*team.measure, chunks, team.threads, per_shot);
+    if (modelled <= 0) modelled = team.threads;
+    modelled = std::min(modelled, team.threads);
+    int expected = 0;
+    if (modelled <= 1) {
+        cell.team.compare_exchange_strong(expected, 1, std::memory_order_acq_rel);
+        run_team(1, chunks.count);
+        return owner.load(std::memory_order_relaxed);
+    }
+
+    // Rounds: every candidate size, 1 included, twice (ascending, then
+    // descending) where the chunks allow, else once; each size keeps its best
+    // rate. They take at most half the run's chunks, and only one run of a
+    // kind measures at a time; a run that cannot have them takes the model's
+    // team.
+    std::vector<int> sizes = shot_probe_sizes(team.threads);
+    sizes.insert(sizes.begin(), 1);
+    const ShotRounds plan = shot_rounds(sizes, chunks.count - timed_end);
+    if (plan.passes == 0 ||
+        !cell.team.compare_exchange_strong(expected, kShotCellBusy, std::memory_order_acq_rel)) {
+        // The model's team is kept when no run holds the cell, so the next
+        // run of this kind reads it instead of timing chunk 1 again.
+        int none = 0;
+        cell.team.compare_exchange_strong(none, modelled, std::memory_order_acq_rel);
+        run_team(modelled, chunks.count);
+        return owner.load(std::memory_order_relaxed);
+    }
+    std::vector<double> rate(sizes.size(), 0.0);
+    const auto round = [&](std::size_t i) {
+        const int k = sizes[i];
+        const int begin = next.load(std::memory_order_relaxed);
+        const int end = begin + k * kShotRoundChunksPerThread;
+        Clock::time_point round_start;
+        if (k == 1) {
+            round_start = Clock::now();
+            run_thread(0, end, true, false);
+        } else {
+            // The round's time starts once its threads are in the region with
+            // their workers made, so allocating a thread's state is not
+            // charged to the team that first needs it.
+            #pragma omp parallel num_threads(k)
+            {
+                int t = 0;
+#ifdef _OPENMP
+                t = omp_get_thread_num();
+#endif
+                std::unique_ptr<Worker>& slot = workers[static_cast<std::size_t>(t)];
+                if (!slot) {
+                    try {
+                        slot.reset(new Worker(make_worker(t)));
+                    } catch (...) {
+                        // run_thread makes it again and fails the chunk it takes.
+                    }
+                }
+                #pragma omp barrier
+                if (t == 0) round_start = Clock::now();
+                #pragma omp barrier
+                run_thread(t, end, false, true);
+            }
+        }
+        const double took = seconds(round_start, Clock::now());
+        next.store(end, std::memory_order_relaxed);
+        const int shots = (end >= chunks.count ? chunks.shots : chunks.first(end)) -
+                          chunks.first(begin);
+        rate[i] = std::max(rate[i], shots / took);
+    };
+    for (std::size_t i = 0; i < sizes.size() && !failed(); ++i) round(i);
+    if (plan.passes > 1)
+        for (std::size_t i = sizes.size(); i-- > 0 && !failed();) round(i);
+    if (failed()) {
+        cell.team.store(0, std::memory_order_release);
+        return owner.load(std::memory_order_relaxed);
+    }
+    // The team that finishes the rest of the run first: its start once, then
+    // the remaining shots at its round's rate.
+    const double remaining = static_cast<double>(
+        chunks.shots - chunks.first(next.load(std::memory_order_relaxed)));
+    const auto finish = [&](std::size_t i) {
+        return plan.region_seconds[i] + remaining / rate[i];
+    };
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < sizes.size(); ++i)
+        if (finish(i) < finish(best)) best = i;
+    cell.team.store(sizes[best], std::memory_order_release);
+    run_team(sizes[best], chunks.count);
     return owner.load(std::memory_order_relaxed);
 }
 

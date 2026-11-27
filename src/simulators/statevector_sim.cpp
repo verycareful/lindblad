@@ -1679,6 +1679,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             request.work_per_shot = sv_shot_work(sv_work->dim,
                                                  exec->instructions.size() - prefix_end);
             request.serial_only = observed_run && !runner->forkable();
+            request.measurable = !observed_run;
             const detail::ShotTeam team = detail::shot_team(request, chunks);
 
             std::unique_ptr<Statevector> snapshot;
@@ -1699,8 +1700,10 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             // on the run's own buffer; every other thread allocates its own,
             // on that thread, so its pages are first touched where they are
             // used. While a team runs, each thread's gates run on that thread
-            // alone (ScopedThreadCap(1)), and the phase clock, which tiles one
-            // thread's time, is charged once for the whole loop.
+            // alone (run_shot_chunks caps each chunk), and the phase clock,
+            // which tiles one thread's time, is charged once for the whole
+            // loop; a measured team counts as a team here, since its later
+            // chunks may run on one.
             struct ShotWorker {
                 StatevectorSimulator* sim;
                 Statevector* sv;
@@ -1710,7 +1713,6 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 std::size_t first;
                 int n_clbits;
                 bool has_measure;
-                bool capped;
                 detail::ChunkObservers* observers;     // null when nothing is watched
                 std::optional<detail::RunBudget> budget;  // a team thread's observers charge it
                 PhaseClock* clock;                     // serial runs only
@@ -1728,8 +1730,6 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                detail::ShotCounts& counts, detail::ShotFailure& out) {
                     int shot = first_shot;
                     try {
-                        const detail::ScopedThreadCap one(capped ? 1 : 0,
-                                                          "StatevectorSimulator::run");
                         detail::ObservationRunner* const observing =
                             observers ? observers->begin_chunk(c, budget ? &*budget : nullptr)
                                       : nullptr;
@@ -1785,7 +1785,6 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                   prefix_end,
                                   n_clbits,
                                   has_measure,
-                                  !serial,
                                   observed_run ? &chunk_observers : nullptr,
                                   detail::team_budget(!serial && observed_run, team,
                                                       cap_bytes, request.held_bytes,
