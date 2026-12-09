@@ -356,6 +356,39 @@ inline void sweep_share(std::size_t begin, std::size_t end, const int* sorted_q,
 
 }  // namespace sv_runs_impl
 
+// The pairs [begin, end) of one qubit, swept on the calling thread in the runs
+// for_each_run would make of them: the body of a for_each_share share or a
+// reduce_shares segment over a state's dim / 2 pairs. Pair p is the amplitude
+// pair whose qubit = 0 member is p with a zero bit inserted at the qubit, and
+// the 2^qubit pairs of one run are contiguous. A range made of whole runs is
+// swept run by run with no bookkeeping: runs of up to kConstRunMax pairs with a
+// compile-time length, longer ones with a run-time one (a compile-time length
+// of 4 or 8 makes a two-term pass slower, as it does a gate). Share and
+// segment bounds are multiples of kRunAlign pairs, so every range is whole runs
+// while a run is at most kRunAlign pairs; a longer run is cut at those bounds,
+// and a range that begins or ends inside a run gets the part it holds.
+// body = callable as body(std::size_t base, Len len), base the index of the
+//        first pair's qubit = 0 member
+template <class Body>
+inline void sweep_pairs(std::size_t begin, std::size_t end, int qubit, Body&& body) {
+    const std::size_t run = std::size_t{1} << qubit;
+    if (((begin | end) & (run - 1)) == 0) {
+        const std::size_t first = begin >> qubit;
+        const std::size_t last = end >> qubit;
+        const int stride = qubit + 1;
+        if (run == 1) {
+            for (std::size_t r = first; r < last; ++r) body(r << stride, std::integral_constant<std::size_t, 1>{});
+        } else if (run == kConstRunMax) {
+            for (std::size_t r = first; r < last; ++r)
+                body(r << stride, std::integral_constant<std::size_t, kConstRunMax>{});
+        } else {
+            for (std::size_t r = first; r < last; ++r) body(r << stride, run);
+        }
+        return;
+    }
+    sv_runs_impl::sweep_share(begin, end, &qubit, 1, run, run, std::size_t{0}, body);
+}
+
 // sorted_q = the gate's qubits in ascending order, m of them
 // body     = callable as body(std::size_t base, Len len) for every Len above
 template <class Body>

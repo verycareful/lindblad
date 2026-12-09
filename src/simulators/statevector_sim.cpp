@@ -183,19 +183,21 @@ void StatevectorSimulator::apply_instruction(Statevector& sv,
 // Collapse `qubit` to a sampled outcome (Born rule), renormalise, return it.
 // Shared by the MEASURE/RESET dispatch cases and the trajectory runner
 // rather than triplicating the same O(dim) loops at each call site. Both
-// passes iterate the two qubit-value halves as strided blocks with branch-free
-// inner loops, split across a team by the statevector thread rule for a
-// streaming pass (detail::flat_work). The two sums are folded over fixed
-// segments in segment order (detail::reduce_shares): the outcome is drawn
-// against prob0 / total, so a sum whose last bits changed with the team could
-// change a seeded outcome between a run on one thread and one on many.
+// passes sweep the dim / 2 amplitude pairs (qubit = 0, qubit = 1) in runs of
+// 2^qubit consecutive pairs, and divide them among the threads by pair count,
+// so every thread has the same work whichever qubit is collapsed: the top
+// qubit's pairs are one single run, which a division by whole runs would leave
+// to one thread. The team is the statevector thread rule's for a streaming
+// pass (detail::flat_work). The two sums are folded over fixed segments of
+// pairs in segment order (detail::reduce_shares): the outcome is drawn against
+// prob0 / total, so a sum whose last bits changed with the team could change a
+// seeded outcome between a run on one thread and one on many.
 // Rng = any UniformRandomBitGenerator: the thread's std::mt19937_64 for a
 // MEASURE or RESET applied on its own, a shot's ShotRng inside a run.
 template <class Rng>
 static int sv_collapse_qubit(Statevector& sv, int qubit, Rng& rng, const char* ctx) {
     const size_t step = 1ULL << qubit;
     const size_t dim = sv.dim;
-    const size_t n_blocks = dim / (2 * step);
     double* __restrict__ rp = sv.real_parts;
     double* __restrict__ ip = sv.imag_parts;
 
@@ -207,22 +209,25 @@ static int sv_collapse_qubit(Statevector& sv, int qubit, Rng& rng, const char* c
         double prob1;
     };
     const Halves h = detail::reduce_shares(
-        n_blocks, detail::flat_work(dim), Halves{0.0, 0.0},
-        [rp, ip, step](size_t b, size_t e) {
+        dim / 2, detail::flat_work(dim), Halves{0.0, 0.0},
+        [rp, ip, step, qubit](size_t b, size_t e) {
             Halves part{0.0, 0.0};
-            for (size_t bi = b; bi < e; ++bi) {
-                const size_t base = bi * 2 * step;
+            auto add_run = [&part, rp, ip, step](size_t base, auto len) {
+                const double* __restrict__ r0 = rp + base;
+                const double* __restrict__ i0 = ip + base;
+                const double* __restrict__ r1 = r0 + step;
+                const double* __restrict__ i1 = i0 + step;
                 double acc0 = 0.0;
                 double acc1 = 0.0;
                 #pragma omp simd reduction(+:acc0,acc1)
-                for (size_t j = 0; j < step; ++j) {
-                    acc0 += rp[base + j] * rp[base + j] + ip[base + j] * ip[base + j];
-                    acc1 += rp[base + step + j] * rp[base + step + j] +
-                            ip[base + step + j] * ip[base + step + j];
+                for (size_t j = 0; j < len; ++j) {
+                    acc0 += r0[j] * r0[j] + i0[j] * i0[j];
+                    acc1 += r1[j] * r1[j] + i1[j] * i1[j];
                 }
                 part.prob0 += acc0;
                 part.prob1 += acc1;
-            }
+            };
+            detail::sweep_pairs(b, e, qubit, add_run);
             return part;
         },
         [](Halves acc, Halves part) {
@@ -242,21 +247,20 @@ static int sv_collapse_qubit(Statevector& sv, int qubit, Rng& rng, const char* c
     const size_t keep_off = (outcome == 0) ? 0 : step;   // half that survives
     const size_t zero_off = step - keep_off;             // half that vanishes
 
-    detail::for_each_share(n_blocks, detail::flat_work(dim), [=](size_t b, size_t e) {
-        for (size_t bi = b; bi < e; ++bi) {
-            const size_t base = bi * 2 * step;
+    detail::for_each_share(dim / 2, detail::flat_work(dim), [=](size_t b, size_t e) {
+        detail::sweep_pairs(b, e, qubit, [=](size_t base, auto len) {
             double* __restrict__ kr = rp + base + keep_off;
             double* __restrict__ ki = ip + base + keep_off;
             double* __restrict__ zr = rp + base + zero_off;
             double* __restrict__ zi = ip + base + zero_off;
             #pragma omp simd
-            for (size_t j = 0; j < step; ++j) {
+            for (size_t j = 0; j < len; ++j) {
                 kr[j] *= inv_norm;
                 ki[j] *= inv_norm;
                 zr[j] = 0.0;
                 zi[j] = 0.0;
             }
-        }
+        });
     });
     return outcome;
 }
