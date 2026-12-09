@@ -57,6 +57,7 @@
 // every class of a width the same team.
 
 #include "lindblad/detail/team_model.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/hw_info.hpp"
 #include "lindblad/types.hpp"
@@ -126,7 +127,8 @@ struct DmWork {
     std::size_t units;
 };
 
-// What a cell holds besides a team (1 and up): the statevector table's markers.
+// What a cell holds besides a team and its layout (encode_cell, team_model.hpp):
+// the statevector table's markers.
 inline constexpr std::int16_t kDmCellUnknown = 0;
 inline constexpr std::int16_t kDmCellNoFigure = -1;   // the fixed rule decides
 inline constexpr std::int16_t kDmCellRetry = -2;      // no room to measure now; ask again
@@ -138,26 +140,27 @@ inline constexpr std::int16_t kDmCellRetry = -2;      // no room to measure now;
 class DmTeamTable {
 public:
     // The table of measured cells for the calling thread's thread limit and
-    // processors, made once per process.
-    static std::shared_ptr<DmTeamTable> measured();
+    // processors, with or without placement in force (see TeamTable), made
+    // once per process.
+    static std::shared_ptr<DmTeamTable> measured(bool placed);
 
     // A table decided from `costs` alone: nothing is measured.
     static std::shared_ptr<DmTeamTable> from_costs(ThreadingCosts costs);
 
-    // The team for `work` (1 and up), or 0 when the table has no figure for it
-    // and the fixed rule must decide. `room_bytes` is the memory a measurement
+    // The team for `work` (threads 1 and up) and its layout, or threads 0 when
+    // the table has no figure for it and the fixed rule must decide. `room_bytes` is the memory a measurement
     // may use for its scratch matrix. Inside a parallel region nothing is
     // measured (a nested region runs on one thread, so every candidate would
     // take the same time) and nothing is kept.
-    int team(const DmWork& work, std::uint64_t room_bytes) {
+    TeamChoice team(const DmWork& work, std::uint64_t room_bytes) {
         std::atomic<std::int16_t>& cell = cells_[index(work)];
         int value = cell.load(std::memory_order_relaxed);
         if (value == kDmCellUnknown || value == kDmCellRetry) {
-            if (inside_parallel_region()) return 0;
+            if (inside_parallel_region()) return {0, TeamLayout::Unplaced};
             value = compute(work, room_bytes);
             cell.store(static_cast<std::int16_t>(value), std::memory_order_relaxed);
         }
-        return value > 0 ? value : 0;
+        return decode_cell(value);
     }
 
     // The costs a table made from costs decides by; null for a measured one.
@@ -167,7 +170,7 @@ public:
     DmTeamTable& operator=(const DmTeamTable&) = delete;
 
 private:
-    DmTeamTable(ThreadingCosts costs, int limit);
+    DmTeamTable(ThreadingCosts costs, int limit, bool placed);
 
     static int slot(const DmWork& w) noexcept {
         return std::clamp(w.n_qubits, 0, kDmQubitSlots - 1);
@@ -183,11 +186,12 @@ private:
     ThreadingCosts costs_;                 // set for a table made from costs
     std::shared_ptr<TeamTable> analytic_;  // the statevector model over costs_
     int limit_;
+    bool placed_;                          // cells are timed under the two layouts
     double llc_bytes_ = 0.0;
     std::size_t llc_instances_ = 0;
     std::mutex mutex_;
-    // The team a register of each width was timed to run its passes on, shared
-    // by every class (see compute_measured).
+    // The team and layout (encode_cell) a register of each width was timed to
+    // run its passes on, shared by every class (see compute_measured).
     std::array<std::int16_t, kDmQubitSlots> uniform_{};
     std::unique_ptr<std::atomic<std::int16_t>[]> cells_;
 };
@@ -200,13 +204,15 @@ public:
     DmTeamModel(std::shared_ptr<DmTeamTable> table, std::uint64_t room_bytes)
         : table_(std::move(table)), room_(room_bytes), limit_(static_cast<int>(hw::available_threads())) {}
 
-    int team(const DmWork& work) { return table_->team(work, room_); }
+    TeamChoice team(const DmWork& work) { return table_->team(work, room_); }
 
     // One decision, for the execution report.
-    void note(DmClass cls, int team, bool fell_back) noexcept {
+    void note(DmClass cls, int team, TeamLayout layout, bool fell_back) noexcept {
         Use& u = use_[static_cast<std::size_t>(cls)];
         ++u.decisions;
         if (fell_back) ++u.fallbacks;
+        if (layout == TeamLayout::Packed) ++u.packed;
+        if (layout == TeamLayout::Spread) ++u.spread;
         const std::size_t t = static_cast<std::size_t>(std::max(team, 1));
         if (u.histogram.size() <= t)
             u.histogram.resize(std::max<std::size_t>(t, static_cast<std::size_t>(limit_)) + 1, 0);
@@ -219,6 +225,8 @@ private:
     struct Use {
         std::uint64_t decisions = 0;
         std::uint64_t fallbacks = 0;
+        std::uint64_t packed = 0;
+        std::uint64_t spread = 0;
         std::vector<std::uint64_t> histogram;
     };
 
@@ -241,22 +249,27 @@ inline int dm_team_fixed(std::size_t work) {
     return work >= DM_PAR_THRESHOLD ? static_cast<int>(threads) : 1;
 }
 
-// The threads for a pass over ρ: the model's team when one is in force and has
-// a figure, else the fixed rule's; never above the pass's loop count nor the
-// threads a region may use.
-inline int dm_team(const DmWork& work) {
+// The team for a pass over ρ: the model's team and layout when one is in force
+// and has a figure, else the fixed rule's team in the scope's layout
+// (t_forced_layout); never above the pass's loop count nor the threads a
+// region may use.
+inline TeamChoice dm_team(const DmWork& work) {
     int team;
+    TeamLayout layout = t_forced_layout;
     if (DmTeamModel* model = t_dm_team_model) {
-        const int modelled = model->team(work);
-        team = modelled > 0 ? static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(modelled),
-                                                                    hw::available_threads()))
-                            : dm_team_fixed(work.grain_work);
-        model->note(work.cls, team, modelled <= 0);
+        const TeamChoice modelled = model->team(work);
+        const bool fell_back = modelled.threads <= 0;
+        team = fell_back ? dm_team_fixed(work.grain_work)
+                         : static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(modelled.threads),
+                                                                  hw::available_threads()));
+        if (!fell_back) layout = modelled.layout;
+        model->note(work.cls, team, layout, fell_back);
     } else {
         team = dm_team_fixed(work.grain_work);
     }
-    return static_cast<int>(std::max<std::size_t>(std::min<std::size_t>(static_cast<std::size_t>(std::max(team, 1)),
-                                                                        work.units), 1));
+    return {static_cast<int>(std::max<std::size_t>(
+                std::min<std::size_t>(static_cast<std::size_t>(std::max(team, 1)), work.units), 1)),
+            layout};
 }
 
 // =============================================================================

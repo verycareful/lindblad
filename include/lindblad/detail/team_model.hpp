@@ -54,7 +54,17 @@
 // A cell with no figure (no L3 size detected, a figure missing from costs the
 // caller set, a pass the timing cannot run) takes the grain rule; the
 // execution report counts those.
+//
+// With placement in force (placement.hpp) a measured cell is timed at each
+// team size under both layouts, packed into the fewest L3 domains and spread
+// evenly over them (one of them where the two coincide), and keeps the
+// fastest pair. Unplaced is not timed there: its time is wherever this
+// process's threads happened to land. A table made with placement in force
+// is kept apart from one made without, so a cell always holds what its runs
+// can use. A table made from costs places nothing: costs hold no figure for a
+// layout.
 
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/hw_info.hpp"
 #include "lindblad/types.hpp"
@@ -117,10 +127,25 @@ inline constexpr int kWeightSlots = kMaxWeightLog2 - kMinWeightLog2 + 1;
 // Buckets by floor of log2 of the amplitudes.
 inline constexpr int kAmplitudeBuckets = 48;
 
-// What a cell holds besides a team (1 and up).
+// What a cell holds besides a team: kCellUnknown, kCellNoFigure, kCellRetry,
+// or above 0 a team (1 and up) and its layout, packed by encode_cell.
 inline constexpr std::int16_t kCellUnknown = 0;
 inline constexpr std::int16_t kCellNoFigure = -1;   // the grain rule decides
 inline constexpr std::int16_t kCellRetry = -2;      // no room to measure now; ask again
+
+// A team and its layout in one cell: team * 4 + layout. The largest team a
+// cell holds is therefore (INT16_MAX - 3) / 4, far above any thread count.
+inline constexpr int kCellLayoutSlots = 4;
+inline constexpr int kCellMaxTeam = (INT16_MAX - (kCellLayoutSlots - 1)) / kCellLayoutSlots;
+inline std::int16_t encode_cell(int team, TeamLayout layout) noexcept {
+    return static_cast<std::int16_t>(std::clamp(team, 1, kCellMaxTeam) * kCellLayoutSlots +
+                                     static_cast<int>(layout));
+}
+// The team and layout a cell holds, or threads 0 when it holds none.
+inline TeamChoice decode_cell(int value) noexcept {
+    if (value <= 0) return {0, TeamLayout::Unplaced};
+    return {value / kCellLayoutSlots, static_cast<TeamLayout>(value % kCellLayoutSlots)};
+}
 
 // =============================================================================
 // TeamTable - the answers, shared by every run of the process that has the
@@ -129,16 +154,16 @@ inline constexpr std::int16_t kCellRetry = -2;      // no room to measure now; a
 class TeamTable {
 public:
     // The table of measured cells for the calling thread's thread limit and
-    // processors, made once per process.
-    static std::shared_ptr<TeamTable> measured();
+    // processors, with or without placement in force, made once per process.
+    static std::shared_ptr<TeamTable> measured(bool placed);
 
     // A table decided from `costs` alone (analytic: nothing is measured).
     static std::shared_ptr<TeamTable> from_costs(ThreadingCosts costs);
 
-    // The team for `work` (1 and up), or 0 when the table has no figure for it
-    // and the grain rule must decide. `room_bytes` is the memory a measurement
-    // may use for its scratch state.
-    int team(const SvWork& work, std::uint64_t room_bytes) {
+    // The team for `work` (threads 1 and up) and its layout, or threads 0 when
+    // the table has no figure for it and the grain rule must decide.
+    // `room_bytes` is the memory a measurement may use for its scratch state.
+    TeamChoice team(const SvWork& work, std::uint64_t room_bytes) {
         std::atomic<std::int16_t>& cell = cells_[index(work)];
         int value = cell.load(std::memory_order_relaxed);
         if (value == kCellUnknown || value == kCellRetry) {
@@ -147,11 +172,11 @@ public:
             // run on one thread): every candidate would take the same time and
             // the noise would be kept for the process. Nothing is measured or
             // stored there; the grain rule decides.
-            if (inside_parallel_region()) return 0;
+            if (inside_parallel_region()) return {0, TeamLayout::Unplaced};
             value = compute(work, room_bytes);
             cell.store(static_cast<std::int16_t>(value), std::memory_order_relaxed);
         }
-        return value > 0 ? value : 0;
+        return decode_cell(value);
     }
 
     // The costs a table made from costs decides by; empty for a measured one.
@@ -161,7 +186,7 @@ public:
     TeamTable& operator=(const TeamTable&) = delete;
 
 private:
-    TeamTable(ThreadingCosts costs, int limit);
+    TeamTable(ThreadingCosts costs, int limit, bool placed);
 
     static std::size_t index(const SvWork& w) noexcept {
         const int widx = w.cls == SvClass::Gate
@@ -183,6 +208,7 @@ private:
 
     ThreadingCosts costs_;   // set for a table made from costs
     int limit_;
+    bool placed_;            // cells are timed under the two layouts
     double llc_bytes_ = 0.0;
     std::size_t llc_instances_ = 0;
     std::size_t threads_per_llc_ = 0;
@@ -198,14 +224,17 @@ public:
     TeamModel(std::shared_ptr<TeamTable> table, std::uint64_t room_bytes)
         : table_(std::move(table)), room_(room_bytes), limit_(static_cast<int>(hw::available_threads())) {}
 
-    int team(const SvWork& work) { return table_->team(work, room_); }
+    TeamChoice team(const SvWork& work) { return table_->team(work, room_); }
 
-    // One decision, for the execution report: the pass class, the team it got,
-    // and whether the grain rule decided because the table had no figure.
-    void note(SvClass cls, int team, bool fell_back) noexcept {
+    // One decision, for the execution report: the pass class, the team it got
+    // and its layout, and whether the grain rule decided because the table
+    // had no figure.
+    void note(SvClass cls, int team, TeamLayout layout, bool fell_back) noexcept {
         Use& u = use_[static_cast<std::size_t>(cls)];
         ++u.decisions;
         if (fell_back) ++u.fallbacks;
+        if (layout == TeamLayout::Packed) ++u.packed;
+        if (layout == TeamLayout::Spread) ++u.spread;
         const std::size_t t = static_cast<std::size_t>(std::max(team, 1));
         if (u.histogram.size() <= t) u.histogram.resize(std::max<std::size_t>(t, static_cast<std::size_t>(limit_)) + 1, 0);
         ++u.histogram[t];
@@ -219,6 +248,8 @@ private:
     struct Use {
         std::uint64_t decisions = 0;
         std::uint64_t fallbacks = 0;
+        std::uint64_t packed = 0;
+        std::uint64_t spread = 0;
         std::vector<std::uint64_t> histogram;
     };
 
@@ -233,8 +264,10 @@ private:
 // =============================================================================
 // With `automatic` false it installs nothing and every pass takes the grain
 // rule. Otherwise it makes a model the calling thread's: over the table made
-// from `pinned` when that is set, else over the process's measured table. It
-// measures nothing itself. The previous model comes back when it ends.
+// from `pinned` when that is set, else over the process's measured table
+// (the placed one when the calling thread's call has placement in force, so
+// a ScopedPlacement must be made first). It measures nothing itself. The
+// previous model comes back when it ends.
 class ScopedTeamModel {
 public:
     ScopedTeamModel(bool automatic, const ThreadingCosts& pinned, std::uint64_t scratch_room_bytes);

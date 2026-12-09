@@ -19,6 +19,7 @@
 #include <map>
 #include <new>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace lindblad {
@@ -75,9 +76,10 @@ const char* sv_class_name(SvClass cls) noexcept {
 // TeamTable
 // =============================================================================
 
-TeamTable::TeamTable(ThreadingCosts costs, int limit)
+TeamTable::TeamTable(ThreadingCosts costs, int limit, bool placed)
     : costs_(std::move(costs)),
       limit_(limit),
+      placed_(placed),
       cells_(new std::atomic<std::int16_t>[static_cast<std::size_t>(kSvClasses) * kWeightSlots * kAmplitudeBuckets]) {
     llc_bytes_ = static_cast<double>(hw::llc_bytes());
     llc_instances_ = hw::llc_instances();
@@ -86,24 +88,25 @@ TeamTable::TeamTable(ThreadingCosts costs, int limit)
     for (std::size_t i = 0; i < cells; ++i) cells_[i].store(kCellUnknown, std::memory_order_relaxed);
 }
 
-std::shared_ptr<TeamTable> TeamTable::measured() {
-    using Key = std::pair<std::size_t, std::vector<bool>>;
+std::shared_ptr<TeamTable> TeamTable::measured(bool placed) {
+    using Key = std::tuple<std::size_t, std::vector<bool>, bool>;
     static std::mutex mutex;
     static std::map<Key, std::shared_ptr<TeamTable>> tables;
     Key key;
-    key.first = hw::available_threads();
-    team_processors(key.second);
+    std::get<0>(key) = hw::available_threads();
+    team_processors(std::get<1>(key));
+    std::get<2>(key) = placed;
     std::lock_guard<std::mutex> lock(mutex);
     std::shared_ptr<TeamTable>& slot = tables[key];
     if (!slot)
-        slot = std::shared_ptr<TeamTable>(
-            new TeamTable(ThreadingCosts{}, static_cast<int>(std::max<std::size_t>(key.first, 1))));
+        slot = std::shared_ptr<TeamTable>(new TeamTable(
+            ThreadingCosts{}, static_cast<int>(std::max<std::size_t>(std::get<0>(key), 1)), placed));
     return slot;
 }
 
 std::shared_ptr<TeamTable> TeamTable::from_costs(ThreadingCosts costs) {
-    return std::shared_ptr<TeamTable>(
-        new TeamTable(std::move(costs), static_cast<int>(std::max<std::size_t>(hw::available_threads(), 1))));
+    return std::shared_ptr<TeamTable>(new TeamTable(
+        std::move(costs), static_cast<int>(std::max<std::size_t>(hw::available_threads(), 1)), false));
 }
 
 double TeamTable::reachable_cache_bytes(int t) const noexcept {
@@ -119,8 +122,12 @@ int TeamTable::compute(const SvWork& work, std::uint64_t room_bytes) {
 }
 
 // The cell by timing: the pass on a scratch state of the cell's size at each
-// team size, the fastest kept. Called with the table's lock held.
+// team size (and, in a placed table, under each layout), the fastest kept.
+// Called with the table's lock held.
 int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
+    // A placed table is timed only where placement is in force; a call
+    // without it that reaches one (none should) leaves the cell for later.
+    if (placed_ && !placement_in_force()) return kCellRetry;
     // Everything below runs on the grain rule with the model set aside: the
     // scratch state is initialised through the team rule too, and a model asked
     // for the cell it is measuring would wait on its own lock.
@@ -153,49 +160,61 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
     const int weight =
         work.cls == SvClass::Gate ? std::clamp(work.weight_log2, kMinWeightLog2, kMaxWeightLog2) : 0;
 
+    unsigned calls = 0;
+    auto pass = [&] {
+        const unsigned c = calls++;
+        switch (work.cls) {
+            case SvClass::Gate:
+                if (weight < 0) {
+                    kernels.scale();
+                } else {
+                    // 2^weight one-qubit gates, on consecutive targets.
+                    for (unsigned r = 0; r < (1u << weight); ++r)
+                        kernels.h_at(static_cast<int>((c * (1u << weight) + r) % static_cast<unsigned>(m)));
+                }
+                break;
+            case SvClass::Diagonal: {
+                const int lo = static_cast<int>(c % static_cast<unsigned>(m - 1));
+                const int span = m - 1 - lo;
+                kernels.cphase_at(lo, lo + 1 +
+                                          static_cast<int>((c / static_cast<unsigned>(m - 1)) %
+                                                           static_cast<unsigned>(span)));
+                break;
+            }
+            default: {
+                const std::vector<int> t = moving_targets(k, m, c % static_cast<unsigned>(m));
+                if (dim >= (static_cast<std::size_t>(kLanes) << k) && k <= kDenseMaxQubits)
+                    apply_dense(kernels.re, kernels.im, dim, t, matrix);
+                else
+                    apply_small_dense(kernels.re, kernels.im, dim, t, matrix);
+                break;
+            }
+        }
+    };
+
+    // The layouts a team is timed under: in a placed table packed, and spread
+    // where it puts the team elsewhere; otherwise the one the process gives.
+    std::vector<TeamLayout> layouts;
     int best_team = 1;
+    TeamLayout best_layout = placed_ ? TeamLayout::Packed : TeamLayout::Unplaced;
     double best_seconds = std::numeric_limits<double>::infinity();
     for (const int team : sizes) {
         if (team > limit_) break;
+        layouts.assign(1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced);
+        if (placed_ && t_placement->layouts_differ(team)) layouts.push_back(TeamLayout::Spread);
         ScopedThreadCap cap(team, kContext);
-        unsigned calls = 0;
-        auto pass = [&] {
-            const unsigned c = calls++;
-            switch (work.cls) {
-                case SvClass::Gate:
-                    if (weight < 0) {
-                        kernels.scale();
-                    } else {
-                        // 2^weight one-qubit gates, on consecutive targets.
-                        for (unsigned r = 0; r < (1u << weight); ++r)
-                            kernels.h_at(static_cast<int>((c * (1u << weight) + r) % static_cast<unsigned>(m)));
-                    }
-                    break;
-                case SvClass::Diagonal: {
-                    const int lo = static_cast<int>(c % static_cast<unsigned>(m - 1));
-                    const int span = m - 1 - lo;
-                    kernels.cphase_at(lo, lo + 1 +
-                                              static_cast<int>((c / static_cast<unsigned>(m - 1)) %
-                                                               static_cast<unsigned>(span)));
-                    break;
-                }
-                default: {
-                    const std::vector<int> t = moving_targets(k, m, c % static_cast<unsigned>(m));
-                    if (dim >= (static_cast<std::size_t>(kLanes) << k) && k <= kDenseMaxQubits)
-                        apply_dense(kernels.re, kernels.im, dim, t, matrix);
-                    else
-                        apply_small_dense(kernels.re, kernels.im, dim, t, matrix);
-                    break;
-                }
+        for (const TeamLayout layout : layouts) {
+            ScopedForcedLayout forced(layout);
+            calls = 0;
+            const double seconds = fastest(kRounds, kStretchSeconds, pass)[0];
+            if (seconds < best_seconds) {
+                best_seconds = seconds;
+                best_team = team;
+                best_layout = layout;
             }
-        };
-        const double seconds = fastest(kRounds, kStretchSeconds, pass)[0];
-        if (seconds < best_seconds) {
-            best_seconds = seconds;
-            best_team = team;
         }
     }
-    return best_team;
+    return encode_cell(best_team, best_layout);
 }
 
 // The cell from costs alone: the team size with the least region cost plus
@@ -259,7 +278,7 @@ int TeamTable::compute_from_costs(const SvWork& work) {
             best_team = t;
         }
     }
-    return best_team;
+    return encode_cell(best_team, TeamLayout::Unplaced);
 }
 
 // =============================================================================
@@ -278,6 +297,8 @@ void TeamModel::fill_report(ExecutionReport& report) const {
         out.decisions = u.decisions;
         out.histogram = u.histogram;
         out.grain_fallbacks = u.fallbacks;
+        out.packed = u.packed;
+        out.spread = u.spread;
         for (std::size_t t = 0; t < u.histogram.size(); ++t) {
             if (u.histogram[t] == 0) continue;
             if (out.min_team == 0) out.min_team = static_cast<int>(t);
@@ -293,7 +314,7 @@ ScopedTeamModel::ScopedTeamModel(bool automatic, const ThreadingCosts& pinned,
                                  std::uint64_t scratch_room_bytes) {
     if (!automatic) return;
     std::shared_ptr<TeamTable> table =
-        pinned.unset() ? TeamTable::measured() : TeamTable::from_costs(pinned);
+        pinned.unset() ? TeamTable::measured(placement_in_force()) : TeamTable::from_costs(pinned);
     model_ = std::make_unique<TeamModel>(std::move(table), scratch_room_bytes);
     previous_ = t_team_model;
     t_team_model = model_.get();

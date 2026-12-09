@@ -438,6 +438,7 @@ void StatevectorSimulator::simulate_circuit(
                                           "StatevectorSimulator::simulate_circuit");
     const detail::ScopedParallelGrain grain(options.min_amplitudes_per_thread);
     sv_check_threading_costs(options, "StatevectorSimulator::simulate_circuit");
+    const detail::ScopedPlacement placement(options.thread_placement);
     const detail::ScopedTeamModel team_model(
         options.min_amplitudes_per_thread == 0, options.threading_costs,
         sv_scratch_room(options.max_memory_mb, detail::complex_bytes(sv.dim)));
@@ -491,6 +492,7 @@ double StatevectorSimulator::eval_expectation(
         sv_work->initialize();
     }
 
+    const detail::ScopedPlacement placement(options.thread_placement);
     const detail::ScopedTeamModel team_model(
         options.min_amplitudes_per_thread == 0, options.threading_costs,
         sv_scratch_room(options.max_memory_mb, detail::complex_bytes(sv_work->dim)));
@@ -653,7 +655,7 @@ using CalibrationKernels = detail::CalibrationKernels;
 // without noting it in the execution report), else the grain rule's.
 int sv_calibration_team(const detail::SvWork& work) {
     if (detail::TeamModel* model = detail::t_team_model) {
-        const int modelled = model->team(work);
+        const int modelled = model->team(work).threads;
         if (modelled > 0)
             return static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(modelled),
                                                           hw::available_threads()));
@@ -1385,8 +1387,9 @@ StatevectorSimulator::Result StatevectorSimulator::run(
     detail::FailureCollector failure("StatevectorSimulator::run", "statevector",
                                      circuit_in, shots, plan);
     std::optional<detail::ObservationRunner> runner;
-    // Declared before the try block so it outlives the run's scopes and the
-    // report can read it; it ends with the call.
+    // Declared before the try block so they outlive the run's scopes and the
+    // report can read them; they end with the call, the team model first.
+    std::optional<detail::ScopedPlacement> placement;
     std::optional<detail::ScopedTeamModel> team_model;
     // Reused across calls on this thread, which spares variational hot paths
     // (VQE, QAOA) calling run() thousands of times an aligned alloc and free
@@ -1459,7 +1462,9 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         sv_check_threading_costs(options, "StatevectorSimulator::run");
         // The team model of the run (Options::min_amplitudes_per_thread = 0),
         // its scratch state for the memory-bound figures answering to what the
-        // cap leaves beside the run's own buffers.
+        // cap leaves beside the run's own buffers. The placement comes first:
+        // the model's table is the placed one when placement is in force.
+        placement.emplace(options.thread_placement);
         team_model.emplace(options.min_amplitudes_per_thread == 0, options.threading_costs,
                            sv_scratch_room(options.max_memory_mb, footprint));
 
@@ -1961,6 +1966,9 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         result.execution.threads_available = hw::available_threads();
         result.execution.parallel_grain = detail::parallel_grain();
         if (team_model) team_model->fill_report(result.execution);
+        if (placement)
+            placement->fill_report(result.execution, options.min_amplitudes_per_thread > 0,
+                                   !options.threading_costs.unset());
 
     } catch (...) {
         // The failure path: whatever the run had computed goes into the

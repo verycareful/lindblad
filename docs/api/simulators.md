@@ -290,6 +290,7 @@ struct Options {
     FusionCosts fusion_costs;      // unset = measured on this machine
     FusionCalibration fusion_calibration = FusionCalibration::Hybrid;
     ThreadingCosts threading_costs;   // unset = measured on this machine
+    ThreadPlacement thread_placement = ThreadPlacement::Automatic;
     bool record_phase_times = false;  // fill Result::phase_times
 };
 ```
@@ -425,6 +426,7 @@ struct Options {
 - **fusion_costs**: What the fusion pre-pass weighs when it chooses blocks (see [Gate Fusion](#gate-fusion-r117)): the cost of a pass of a dense block on $k$ qubits (`dense[k - 1]`), of a diagonal block of any width (`diagonal`), and of one CZ, CP or CCZ whose qubits are at 3 or above (`controlled_phase`), each in units of one single-qubit gate's pass over the state. Left unset (every entry zero, the default), they are measured on this machine the first time a run fuses. Set, nothing is measured: the values are used as given, so they can come from an earlier measurement or from your own knowledge of the machine, and they fix the fusion plan, so a seeded run gives the same bits on every run. A set value must have every entry the run uses (`dense[0]` to `dense[fusion_max_qubit - 1]`, `diagonal`, `controlled_phase`) finite and positive, else `run()` throws `lindblad::InvalidArgument`.
 - **fusion_calibration**: How unset `fusion_costs` are measured: `Hybrid` (the default), `OneThread` or `RunThreads`. `Hybrid` and `OneThread` take under half a second, once per process; `RunThreads` takes a few seconds the first time. See [Gate Fusion](#gate-fusion-r117) for what each measures and how they differ.
 - **threading_costs**: what a parallel region and a pass over a state cost on this machine, at a handful of team sizes (`ThreadingCosts`, see [Threading Costs](#threading-costs)). Default constructed, none are given and the automatic team times the passes itself (see `min_amplitudes_per_thread`). Set, `run()`, `simulate_circuit()` and `eval_expectation()` check the whole set at their start (the team sizes ascending from 1, one finite positive entry per team size in every vector, `shared`, `memory_bound` and `cold_region_seconds` either whole or empty) and throw `lindblad::InvalidArgument` naming what is wrong; the automatic team is then decided from this set alone, the team that minimises a region's cost plus the pass's time at that size, and nothing is timed. With `min_amplitudes_per_thread` above 0 no decision reads the costs. `measured_threading_costs` returns a set measured on this machine.
+- **thread_placement**: whether the automatic team also chooses where its threads run (`ThreadPlacement` in `lindblad/types.hpp`). `Automatic`, the default, times each kind of pass with its team packed into the fewest L3 domains and spread evenly over them, keeps the faster together with the team size, and binds the team's threads to their domains while the pass runs; see [Thread Placement](#thread-placement). `None` leaves every thread where the operating system puts it.
 - **record_phase_times**: whether `run()` reports where its wall-clock time
   went, in `Result::phase_times` (see [Phase Times](#phase-times)). `false`,
   the default, reads no clock for it
@@ -533,6 +535,28 @@ opts.threading_costs = costs;   // fixes the costs of every later run
 
 What a region costs depends on where the operating system places the threads. Without OpenMP binding a team of every thread can cost over ten times as much as with `OMP_PLACES=threads OMP_PROC_BIND=close`, and one process can read either, so a measurement taken at the largest team size varies from process to process. A team of every hardware thread shares a CPU with some other task in a third to a half of the repetitions on a lightly loaded desktop, and each shared CPU adds about 12 microseconds to the region, in steps; the figure is the fastest of several stretches taken together, so it does not show the steps. A team that spans two L3 instances also pays when a circuit's gate targets change (the `shared` figures), which depends on where its threads landed in the same way.
 
+### Thread Placement
+
+A team whose threads the operating system places on its own lands differently from one process to the next. A small team tends to be packed into one L3 domain and a large one split across them, and a pass over a state larger than one domain's L3 can run several times slower packed than spread, while one that fits a domain can run slower spread. On a part with two L3 domains of 32 MiB and 12 threads each, a 20-qubit statevector pass ran 2.2 times as long with six threads spread over both domains as with the six in one, and a 22-qubit one 5.4 times as long with twelve threads in one domain as spread; left to the operating system, the same twelve-thread run took between 127 and 312 ms from process to process.
+
+With `thread_placement` at `Automatic` the timing that chooses a pass's team (see `min_amplitudes_per_thread`) times every team size under two layouts and keeps the fastest pair:
+
+- **Packed**: the domains filled in order, each up to the processors the calling thread may use in it, the team's thread numbers in contiguous blocks per domain.
+- **Spread**: the threads divided as evenly over the domains as their processors allow, again in contiguous blocks.
+
+Where the two coincide (a team of one, a team as large as every processor) one is timed. While the pass runs, each thread of its team is bound to its domain's processors, never to a single processor: within a domain the operating system balances. A thread compares its domain with the one it was last bound to in the call and asks the operating system only when they differ, so consecutive passes placed alike cost no system call. A region the library does not place, such as a shot team, returns its threads to the mask the call began with. When the call returns, every thread it bound is back on the calling thread's mask as the call began (a thread the OpenMP runtime started while the calling thread was bound inherits that binding, so its own mask at that moment is not its original); two calls running side by side release a thread when the last of them ends.
+
+Placement applies only where all of these hold, and `Result::execution.placement` says which did not:
+
+- the operating system lets a thread be bound (Linux; elsewhere the status is `Unavailable`), and the L3 domains could be read (`hw::llc_domains`);
+- the calling thread may run on two or more L3 domains (`OneDomain` otherwise: a process confined to one domain, by `taskset` or a cpuset, has nothing to choose);
+- the caller has not bound OpenMP's threads itself with `OMP_PLACES` or `OMP_PROC_BIND` (`CallerBinding`: that binding is kept as it is);
+- the call is not itself made from a thread of a parallel region (`InsideParallelRegion`);
+- `min_amplitudes_per_thread` is 0 (`GrainRule` otherwise) and `threading_costs` is unset (`PinnedCosts` otherwise: those costs hold no figure for a layout);
+- `thread_placement` is `Automatic` (`Off` otherwise).
+
+Placement changes no arithmetic: every thread computes the same share of the state whatever domain it runs in. With the fusion plan fixed (`fusion_costs` set, or fusion off), seeded counts and the final state are identical with and without it. A measured fusion plan is timed under the run's placement, as under its thread limit, so it can differ between the two and the results with it in the last bits. Timing both layouts doubles what the first pass of each new kind and size costs to measure; a placed table is kept apart from an unplaced one, so a process that runs with and without placement measures each once.
+
 ### Execution Report
 
 `Result::execution` is an `ExecutionReport` (declared in `lindblad/types.hpp`), filled on every run from values the run already holds, so asking costs nothing. It is the account of what the run was given and what it decided.
@@ -541,7 +565,9 @@ What a region costs depends on where the operating system places the threads. Wi
 - **parallel_grain**: the amplitudes each thread must get before a gate kernel of the run goes parallel under the grain rule (`Options::min_amplitudes_per_thread`, or its default; the grain a pass without a figure falls back on when the team is automatic).
 - **threading_costs**: set when a decision of the run was made from threading costs, which is when `Options::threading_costs` was set, with the costs it used; empty when none was.
 - **team_rule**: `TeamRule::Auto` when `min_amplitudes_per_thread` was 0, `TeamRule::Grain` when it was set.
-- **kernel_teams**: one `KernelTeamUse` per pass class the run met (`Gate`, `Diagonal`, `Dense1` to `Dense6`, in that order): `decisions` (how many times a pass asked for a team), `min_team` and `max_team` (the smallest and largest team chosen), `histogram` (how many decisions got each team size, indexed by team size), and `grain_fallbacks` (how many of the decisions had no figure and took the grain rule; 0 under the grain rule). A pass that runs serially is a decision of one thread. A run called from a shot loop's own thread starts no team and records nothing.
+- **kernel_teams**: one `KernelTeamUse` per pass class the run met (`Gate`, `Diagonal`, `Dense1` to `Dense6`, in that order): `decisions` (how many times a pass asked for a team), `min_team` and `max_team` (the smallest and largest team chosen), `histogram` (how many decisions got each team size, indexed by team size), `grain_fallbacks` (how many of the decisions had no figure and took the grain rule; 0 under the grain rule), and `packed` and `spread` (how many of the decisions placed their team packed into the fewest L3 domains or spread over them; the rest ran unplaced).
+- **placement**: a `PlacementStatus`: `Placed` when the run's teams were placed as their timing chose, otherwise why not (`Off`, `GrainRule`, `PinnedCosts`, `CallerBinding`, `OneDomain`, `InsideParallelRegion`, `Unavailable`; see [Thread Placement](#thread-placement)).
+- **placement_failures**: binds and restores the operating system refused. The threads concerned ran on as they were; a thread that ended before the call did is not counted. A pass that runs serially is a decision of one thread. A run called from a shot loop's own thread starts no team and records nothing.
 
 ### Workflow
 
@@ -774,6 +800,7 @@ struct Options {
     int max_parallel_threads = 0;                      // 0 = auto (all cores)
     std::size_t min_amplitudes_per_thread = 0;         // 0 = automatic
     ThreadingCosts threading_costs;                    // unset = measured on this machine
+    ThreadPlacement thread_placement = ThreadPlacement::Automatic;
     uint64_t max_memory_mb = 0;                        // MiB; 0 = automatic
     PrefixReuse prefix_reuse = PrefixReuse::Hardware;
     int max_parallel_shots = 0;                        // shot threads; 0 = automatic, 1 = serial
@@ -797,6 +824,11 @@ struct Options {
   [Threading Costs](#threading-costs)). A set value that is not coherent is
   refused with `lindblad::InvalidArgument` before the first gate, and it is not
   read when `min_amplitudes_per_thread` is above 0
+- **thread_placement**: whether the automatic team also chooses where its
+  threads run, as for the statevector simulator (see
+  [Thread Placement](#thread-placement)). A register width's sweep is timed at
+  each team size packed and spread, and every pass class of that width shares
+  the fastest pair
 - **max_memory_mb**: the most memory a run may use, in MiB (2^20 bytes). 0,
   the default, is automatic: the memory the machine reports available, else
   4096 MiB; `NO_MEMORY_CAP` means no cap (see
@@ -848,7 +880,7 @@ With `threading_costs` set nothing is timed, and the team is decided for each pa
 
 Results do not depend on the team. A pass writes each entry from one thread, and the trace is a sum in fixed segments (a number of segments that depends on the register's width alone, partials folded in segment order), so a run's final matrix, counts and expectation values have the same bits on one thread and on every thread, under every rule. `expectation_value_sparse` is that sum; a reduction clause would have left its order to the OpenMP runtime.
 
-`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go across threads, each thread's passes run on that thread alone and record nothing.
+`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go across threads, each thread's passes run on that thread alone and record nothing. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)).
 
 ### DensityMatrixSimulator Workflow
 

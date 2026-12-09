@@ -57,6 +57,10 @@ public:
         // and DensityMatrixSimulator::Options::min_amplitudes_per_thread. 0 is
         // automatic.
         std::size_t min_amplitudes_per_thread = 0;
+        // Whether the statevector and density-matrix backends place their
+        // teams' threads on L3 domains; see StatevectorSimulator::Options::
+        // thread_placement.
+        ThreadPlacement thread_placement = ThreadPlacement::Automatic;
         // The memory cap, passed to whichever backend the run reaches; see
         // StatevectorSimulator::Options::max_memory_mb. 0 is automatic.
         uint64_t max_memory_mb = 0;

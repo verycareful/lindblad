@@ -9,6 +9,7 @@
 
 #include "lindblad/detail/shot_model.hpp"
 
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/threading_model.hpp"
 
 #include <algorithm>
@@ -50,8 +51,10 @@ bool whole(const std::vector<double>& v, std::size_t n) { return v.size() == n; 
 // work and not the team's start or the allocation.
 double slowest_sweeps(int k) {
     double slowest = 0.0;
+    const RegionPlacement placement = region_placement(TeamLayout::Unplaced);
 #pragma omp parallel num_threads(k) reduction(max : slowest)
     {
+        enter_region(placement);
         std::vector<double> buffer(kSpeedupDoubles);
         for (int i = 0; i < kSpeedupDoubles; ++i) buffer[static_cast<std::size_t>(i)] = 1.0 + 1e-3 * i;
         double* const x = buffer.data();

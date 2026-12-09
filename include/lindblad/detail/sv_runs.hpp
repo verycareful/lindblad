@@ -116,19 +116,22 @@ inline int sv_team_grain(std::size_t work) {
     return static_cast<int>(std::max<std::size_t>(team, 1));
 }
 
-// The threads for a statevector pass. With a TeamModel in force (a simulator
-// whose min_amplitudes_per_thread is 0) the model's team for the pass; with
-// none, or where the model has no figure for the pass, the grain rule.
-inline int sv_team(const SvWork& work) {
+// The team for a statevector pass. With a TeamModel in force (a simulator
+// whose min_amplitudes_per_thread is 0) the model's team and layout for the
+// pass; with none, or where the model has no figure for the pass, the grain
+// rule's team in the layout of the scope (t_forced_layout: Unplaced unless a
+// team model is timing a layout).
+inline TeamChoice sv_team(const SvWork& work) {
     TeamModel* model = t_team_model;
-    if (!model) return sv_team_grain(work.grain_work);
-    const int modelled = model->team(work);
-    const int team = modelled > 0
-                         ? static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(modelled),
-                                                                  hw::available_threads()))
-                         : sv_team_grain(work.grain_work);
-    model->note(work.cls, team, modelled <= 0);
-    return std::max(team, 1);
+    if (!model) return {sv_team_grain(work.grain_work), t_forced_layout};
+    const TeamChoice modelled = model->team(work);
+    const bool fell_back = modelled.threads <= 0;
+    const int team = fell_back ? sv_team_grain(work.grain_work)
+                               : static_cast<int>(std::min<std::size_t>(
+                                     static_cast<std::size_t>(modelled.threads), hw::available_threads()));
+    const TeamLayout layout = fell_back ? t_forced_layout : modelled.layout;
+    model->note(work.cls, team, layout, fell_back);
+    return {std::max(team, 1), layout};
 }
 
 // The passes the statevector code asks the team rule about, by what they do
@@ -206,14 +209,17 @@ inline void for_each_share(std::size_t count, const SvWork& work, Body&& body) {
     if (count == 0) return;
     const std::size_t unit = sv_runs_impl::share_unit(count);
     const std::size_t n_units = count / unit;
+    const TeamChoice choice = sv_team(work);
     const int team = static_cast<int>(
-        std::min<std::size_t>(static_cast<std::size_t>(sv_team(work)), n_units));
+        std::min<std::size_t>(static_cast<std::size_t>(choice.threads), n_units));
     if (team <= 1) {
         body(std::size_t{0}, count);
         return;
     }
+    const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team)
     {
+        enter_region(placement);
         std::size_t threads = 1;
         std::size_t t = 0;
 #ifdef _OPENMP
@@ -286,7 +292,7 @@ inline T fold_segments(std::size_t count, T init, Body&& body, Combine&& combine
 // sum has the bits of the serial fold on any team. A team above the number of
 // segments is cut to it.
 template <class T, class Body, class Combine>
-inline T reduce_shares_team(std::size_t count, int requested_team, T init, Body&& body,
+inline T reduce_shares_team(std::size_t count, TeamChoice requested, T init, Body&& body,
                             Combine&& combine) {
     if (count == 0) return init;
     const std::size_t unit = sv_runs_impl::share_unit(count);
@@ -296,15 +302,17 @@ inline T reduce_shares_team(std::size_t count, int requested_team, T init, Body&
         return sv_runs_impl::share_of(n_units, unit, n_seg, s);
     };
     const int team = static_cast<int>(
-        std::min<std::size_t>(static_cast<std::size_t>(std::max(requested_team, 1)), n_seg));
+        std::min<std::size_t>(static_cast<std::size_t>(std::max(requested.threads, 1)), n_seg));
     // The partials are allocated without throwing, so a pass that cannot get
     // them runs serially and reduce_shares adds no exception of its own (the
     // finite check that calls it is noexcept).
     std::unique_ptr<T[]> partial;
     if (team > 1) partial.reset(new (std::nothrow) T[n_seg]);
     if (!partial) return fold_segments(count, init, body, combine);
+    const RegionPlacement placement = region_placement(requested.layout);
     #pragma omp parallel num_threads(team)
     {
+        enter_region(placement);
         std::size_t threads = 1;
         std::size_t t = 0;
 #ifdef _OPENMP
@@ -400,10 +408,13 @@ inline void for_each_run(const SvWork& work, const int* sorted_q, int m, Body&& 
     std::size_t tmask = 0;
     for (int j = 0; j < m; ++j) tmask |= std::size_t{1} << sorted_q[j];
 
-    const int team_size = sv_team(work);
+    const TeamChoice choice = sv_team(work);
+    const int team_size = choice.threads;
+    const RegionPlacement placement = region_placement(choice.layout);
 
     #pragma omp parallel num_threads(team_size) if(team_size > 1)
     {
+        enter_region(placement);
         std::size_t threads = 1;
         std::size_t t = 0;
 #ifdef _OPENMP

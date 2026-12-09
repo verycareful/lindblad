@@ -172,6 +172,25 @@ public:
         // measured here.
         ThreadingCosts threading_costs;
 
+        // Whether the automatic team also chooses where its threads run
+        // (ThreadPlacement in types.hpp). Automatic, the default, times each
+        // kind of pass with its team packed into the fewest L3 domains and
+        // spread evenly over them, keeps the faster with the team size, and
+        // binds the team's threads to their domains while the pass runs;
+        // every thread is back on the calling thread's mask when the call
+        // returns. It applies where the operating system allows binding
+        // (Linux), the calling thread may run on two or more L3 domains, the
+        // caller has not bound OpenMP's threads itself (OMP_PLACES,
+        // OMP_PROC_BIND), min_amplitudes_per_thread is 0 and threading_costs
+        // is unset; Result::execution.placement says which held. None leaves
+        // every thread where the operating system puts it. The placement
+        // changes no arithmetic: with the fusion plan fixed (fusion_costs set,
+        // or fusion off) seeded counts and the final state are identical
+        // either way. A measured fusion plan is timed under the run's
+        // placement, as under its thread limit, so it can differ and the
+        // results with it in the last bits.
+        ThreadPlacement thread_placement = ThreadPlacement::Automatic;
+
         // Whether run() reports where its time went, in Result::phase_times
         // (PhaseTimes in types.hpp). Off reads no clock for it; on reads a few
         // per run, plus two per shot in a run sampled shot by shot.

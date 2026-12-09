@@ -887,7 +887,13 @@ struct ThreadingCosts {
 //                       chosen, how many of each size (index = team size), and
 //                       how many fell back on the grain rule because the costs
 //                       held no figure for that pass (grain_fallbacks, Auto
-//                       only).
+//                       only), and how many of its decisions placed the team
+//                       packed into the fewest L3 domains (packed) or spread
+//                       evenly over them (spread); the rest ran unplaced.
+//   placement           whether the run could bind its teams' threads to L3
+//                       domains, and if not, why (PlacementStatus).
+//   placement_failures  binds and restores the operating system refused; the
+//                       threads concerned ran on as they were.
 struct KernelTeamUse {
     std::string pass_class;
     std::uint64_t decisions = 0;
@@ -895,9 +901,49 @@ struct KernelTeamUse {
     int max_team = 0;
     std::vector<std::uint64_t> histogram;
     std::uint64_t grain_fallbacks = 0;
+    std::uint64_t packed = 0;
+    std::uint64_t spread = 0;
 };
 
 enum class TeamRule { Grain, Auto };
+
+// =============================================================================
+// ThreadPlacement / PlacementStatus - binding a team's threads to L3 domains
+// =============================================================================
+// ThreadPlacement is the option (StatevectorSimulator::Options::
+// thread_placement and the density-matrix simulator's): Automatic times each
+// kind of pass with its team packed into the fewest L3 domains and spread
+// evenly over them and keeps the faster, None leaves every thread where the
+// operating system puts it.
+//
+// PlacementStatus is what a run did:
+//   Placed                the teams' threads were bound as the timing chose
+//                         (kernel_teams says how many decisions each way).
+//   Off                   thread_placement was None.
+//   GrainRule             min_amplitudes_per_thread was set: the grain rule
+//                         sizes the passes and chooses no layout.
+//   PinnedCosts           threading_costs was set: those costs hold no figure
+//                         for a layout, so nothing was placed.
+//   CallerBinding         OMP_PLACES or OMP_PROC_BIND is in force: the
+//                         caller's binding is kept as it is.
+//   OneDomain             the calling thread may run on fewer than two L3
+//                         domains: there is nothing to choose between.
+//   InsideParallelRegion  the run was called from a thread of a parallel
+//                         region, whose own regions run on one thread.
+//   Unavailable           this platform has no way to bind threads, or the
+//                         L3 domains could not be read.
+enum class ThreadPlacement { Automatic, None };
+
+enum class PlacementStatus {
+    Placed,
+    Off,
+    GrainRule,
+    PinnedCosts,
+    CallerBinding,
+    OneDomain,
+    InsideParallelRegion,
+    Unavailable,
+};
 
 struct ExecutionReport {
     std::size_t threads_available = 0;
@@ -905,6 +951,8 @@ struct ExecutionReport {
     std::optional<ThreadingCosts> threading_costs;
     TeamRule team_rule = TeamRule::Grain;
     std::vector<KernelTeamUse> kernel_teams;
+    PlacementStatus placement = PlacementStatus::Unavailable;
+    std::uint64_t placement_failures = 0;
 };
 
 // Mathematical constants (PI, INV_SQRT2, ...) live in constants.hpp, included

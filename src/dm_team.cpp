@@ -20,6 +20,7 @@
 #include <map>
 #include <new>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace lindblad {
@@ -122,9 +123,10 @@ const char* dm_class_name(DmClass cls) noexcept {
 // DmTeamTable
 // =============================================================================
 
-DmTeamTable::DmTeamTable(ThreadingCosts costs, int limit)
+DmTeamTable::DmTeamTable(ThreadingCosts costs, int limit, bool placed)
     : costs_(std::move(costs)),
       limit_(limit),
+      placed_(placed),
       cells_(new std::atomic<std::int16_t>[static_cast<std::size_t>(kDmClasses) * kDmQubitSlots]) {
     llc_bytes_ = static_cast<double>(hw::llc_bytes());
     llc_instances_ = hw::llc_instances();
@@ -134,24 +136,25 @@ DmTeamTable::DmTeamTable(ThreadingCosts costs, int limit)
     uniform_.fill(kDmCellUnknown);
 }
 
-std::shared_ptr<DmTeamTable> DmTeamTable::measured() {
-    using Key = std::pair<std::size_t, std::vector<bool>>;
+std::shared_ptr<DmTeamTable> DmTeamTable::measured(bool placed) {
+    using Key = std::tuple<std::size_t, std::vector<bool>, bool>;
     static std::mutex mutex;
     static std::map<Key, std::shared_ptr<DmTeamTable>> tables;
     Key key;
-    key.first = hw::available_threads();
-    team_processors(key.second);
+    std::get<0>(key) = hw::available_threads();
+    team_processors(std::get<1>(key));
+    std::get<2>(key) = placed;
     std::lock_guard<std::mutex> lock(mutex);
     std::shared_ptr<DmTeamTable>& slot_ = tables[key];
     if (!slot_)
         slot_ = std::shared_ptr<DmTeamTable>(new DmTeamTable(
-            ThreadingCosts{}, static_cast<int>(std::max<std::size_t>(key.first, 1))));
+            ThreadingCosts{}, static_cast<int>(std::max<std::size_t>(std::get<0>(key), 1)), placed));
     return slot_;
 }
 
 std::shared_ptr<DmTeamTable> DmTeamTable::from_costs(ThreadingCosts costs) {
     return std::shared_ptr<DmTeamTable>(new DmTeamTable(
-        std::move(costs), static_cast<int>(std::max<std::size_t>(hw::available_threads(), 1))));
+        std::move(costs), static_cast<int>(std::max<std::size_t>(hw::available_threads(), 1)), false));
 }
 
 int DmTeamTable::compute(const DmWork& work, std::uint64_t room_bytes) {
@@ -179,8 +182,8 @@ int DmTeamTable::compute_from_costs(const DmWork& work) {
             sv = SvWork{dim, dim, SvClass::Gate, 2};
             break;
     }
-    const int team = analytic_->team(sv, 0);
-    return team > 0 ? team : kDmCellNoFigure;
+    const TeamChoice team = analytic_->team(sv, 0);
+    return team.threads > 0 ? encode_cell(team.threads, TeamLayout::Unplaced) : kDmCellNoFigure;
 }
 
 // The cell by timing. Every class of a register width shares one team: the
@@ -193,8 +196,11 @@ int DmTeamTable::compute_from_costs(const DmWork& work) {
 // core holds, and a matrix that fits the cores' private caches at the full team
 // runs several times slower once its passes alternate between team sizes. A
 // team chosen per pass from that pass repeated on its own cannot see that cost.
-// Called with the table's lock held.
+// In a placed table each team size is timed packed and, where it differs,
+// spread, and the fastest pair is kept. Called with the table's lock held.
 int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) {
+    // A placed table is timed only where placement is in force (see TeamTable).
+    if (placed_ && !placement_in_force()) return kDmCellRetry;
     const int n = slot(work);
     if (uniform_[static_cast<std::size_t>(n)] != kDmCellUnknown) return uniform_[static_cast<std::size_t>(n)];
 
@@ -259,23 +265,34 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
     };
 
     const std::vector<int> sizes = threading_team_sizes();
+    std::vector<TeamLayout> layouts;
     int best_team = 1;
+    TeamLayout best_layout = placed_ ? TeamLayout::Packed : TeamLayout::Unplaced;
     double best_seconds = std::numeric_limits<double>::infinity();
     int slower_in_a_row = 0;
     for (const int team : sizes) {
         if (team > limit_) break;
+        layouts.assign(1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced);
+        if (placed_ && t_placement->layouts_differ(team)) layouts.push_back(TeamLayout::Spread);
         ScopedThreadCap cap(team, kContext);
-        const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
-        if (seconds < best_seconds) {
-            best_seconds = seconds;
-            best_team = team;
-            slower_in_a_row = 0;
-        } else if (++slower_in_a_row >= kStopAfterSlower) {
-            break;
+        // A team size is slower when neither of its layouts beat the best so far.
+        bool improved = false;
+        for (const TeamLayout layout : layouts) {
+            ScopedForcedLayout forced(layout);
+            const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
+            if (seconds < best_seconds) {
+                best_seconds = seconds;
+                best_team = team;
+                best_layout = layout;
+                improved = true;
+            }
         }
+        if (improved) slower_in_a_row = 0;
+        else if (++slower_in_a_row >= kStopAfterSlower) break;
     }
-    uniform_[static_cast<std::size_t>(n)] = static_cast<std::int16_t>(best_team);
-    return best_team;
+    const std::int16_t cell = encode_cell(best_team, best_layout);
+    uniform_[static_cast<std::size_t>(n)] = cell;
+    return cell;
 }
 
 // =============================================================================
@@ -294,6 +311,8 @@ void DmTeamModel::fill_report(ExecutionReport& report) const {
         out.decisions = u.decisions;
         out.histogram = u.histogram;
         out.grain_fallbacks = u.fallbacks;
+        out.packed = u.packed;
+        out.spread = u.spread;
         for (std::size_t t = 0; t < u.histogram.size(); ++t) {
             if (u.histogram[t] == 0) continue;
             if (out.min_team == 0) out.min_team = static_cast<int>(t);
@@ -314,7 +333,7 @@ ScopedDmTeam::ScopedDmTeam(std::size_t grain, const ThreadingCosts& pinned,
         return;
     }
     std::shared_ptr<DmTeamTable> table =
-        pinned.unset() ? DmTeamTable::measured() : DmTeamTable::from_costs(pinned);
+        pinned.unset() ? DmTeamTable::measured(placement_in_force()) : DmTeamTable::from_costs(pinned);
     model_ = std::make_unique<DmTeamModel>(std::move(table), scratch_room_bytes);
     t_dm_grain = 0;
     t_dm_team_model = model_.get();

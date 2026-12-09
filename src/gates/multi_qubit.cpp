@@ -261,19 +261,21 @@ void apply_unitary(
             : sv.dim * (block_size / 2);
     // A block's work per amplitude is a one-qubit gate's times block_size / 2,
     // that is 2^(k-1).
-    const int group_team = static_cast<int>(std::min<size_t>(
-        static_cast<size_t>(detail::sv_team(detail::weighted_gate_work(sv.dim, k - 1, pass_work))),
-        n_groups));
-    const int row_team = static_cast<int>(std::min<size_t>(
-        static_cast<size_t>(detail::sv_team(detail::weighted_gate_work(
-            block_size, k - 1, block_size * (block_size / 2)))),
-        block_size));
+    const detail::TeamChoice group_choice =
+        detail::sv_team(detail::weighted_gate_work(sv.dim, k - 1, pass_work));
+    const detail::TeamChoice row_choice = detail::sv_team(
+        detail::weighted_gate_work(block_size, k - 1, block_size * (block_size / 2)));
+    const int group_team = static_cast<int>(
+        std::min<size_t>(static_cast<size_t>(group_choice.threads), n_groups));
+    const int row_team = static_cast<int>(
+        std::min<size_t>(static_cast<size_t>(row_choice.threads), block_size));
     const bool par_rows = row_team > group_team;
 
     if (par_rows) {
         std::vector<size_t> indices(block_size);
         std::vector<double> old_real(block_size);
         std::vector<double> old_imag(block_size);
+        const detail::RegionPlacement row_placement = detail::region_placement(row_choice.layout);
 
         for (size_t g = 0; g < n_groups; ++g) {
             const size_t bg_idx = detail::insert_zeros(g, sorted_targets.data(), k);
@@ -287,18 +289,22 @@ void apply_unitary(
                 old_imag[s] = sv.imag_parts[idx];
             }
 
-            #pragma omp parallel for num_threads(row_team) schedule(static)
-            for (int row = 0; row < static_cast<int>(block_size); ++row) {
-                const Complex128* mrow =
-                    matrix.data() + static_cast<size_t>(row) * block_size;
-                double new_r = 0.0;
-                double new_i = 0.0;
-                for (size_t col = 0; col < block_size; ++col) {
-                    new_r += mrow[col].real * old_real[col] - mrow[col].imag * old_imag[col];
-                    new_i += mrow[col].real * old_imag[col] + mrow[col].imag * old_real[col];
+            #pragma omp parallel num_threads(row_team)
+            {
+                detail::enter_region(row_placement);
+                #pragma omp for schedule(static)
+                for (int row = 0; row < static_cast<int>(block_size); ++row) {
+                    const Complex128* mrow =
+                        matrix.data() + static_cast<size_t>(row) * block_size;
+                    double new_r = 0.0;
+                    double new_i = 0.0;
+                    for (size_t col = 0; col < block_size; ++col) {
+                        new_r += mrow[col].real * old_real[col] - mrow[col].imag * old_imag[col];
+                        new_i += mrow[col].real * old_imag[col] + mrow[col].imag * old_real[col];
+                    }
+                    sv.real_parts[indices[row]] = new_r;
+                    sv.imag_parts[indices[row]] = new_i;
                 }
-                sv.real_parts[indices[row]] = new_r;
-                sv.imag_parts[indices[row]] = new_i;
             }
         }
         return;
@@ -310,37 +316,41 @@ void apply_unitary(
     thread_local std::vector<double> tl_old_real;
     thread_local std::vector<double> tl_old_imag;
 
-    #pragma omp parallel for num_threads(group_team) if(group_team > 1) \
-        schedule(static) firstprivate(block_size)
-    for (int gg = 0; gg < static_cast<int>(n_groups); ++gg) {
-        // Resize thread-local buffers only when needed
-        if (tl_indices.size() < block_size) {
-            tl_indices.resize(block_size);
-            tl_old_real.resize(block_size);
-            tl_old_imag.resize(block_size);
-        }
-
-        const size_t bg_idx =
-            detail::insert_zeros(static_cast<size_t>(gg), sorted_targets.data(), k);
-        for (size_t s = 0; s < block_size; ++s) tl_indices[s] = bg_idx + offset[s];
-
-        // Snapshot current amplitudes
-        for (size_t s = 0; s < block_size; ++s) {
-            tl_old_real[s] = sv.real_parts[tl_indices[s]];
-            tl_old_imag[s] = sv.imag_parts[tl_indices[s]];
-        }
-
-        // Apply matrix: new[row] = sum_col matrix[row*block_size + col] * old[col]
-        for (size_t row = 0; row < block_size; ++row) {
-            double new_r = 0.0;
-            double new_i = 0.0;
-            for (size_t col = 0; col < block_size; ++col) {
-                const Complex128& m = matrix[row * block_size + col];
-                new_r += m.real * tl_old_real[col] - m.imag * tl_old_imag[col];
-                new_i += m.real * tl_old_imag[col] + m.imag * tl_old_real[col];
+    const detail::RegionPlacement group_placement = detail::region_placement(group_choice.layout);
+    #pragma omp parallel num_threads(group_team) if(group_team > 1) firstprivate(block_size)
+    {
+        detail::enter_region(group_placement);
+        #pragma omp for schedule(static)
+        for (int gg = 0; gg < static_cast<int>(n_groups); ++gg) {
+            // Resize thread-local buffers only when needed
+            if (tl_indices.size() < block_size) {
+                tl_indices.resize(block_size);
+                tl_old_real.resize(block_size);
+                tl_old_imag.resize(block_size);
             }
-            sv.real_parts[tl_indices[row]] = new_r;
-            sv.imag_parts[tl_indices[row]] = new_i;
+
+            const size_t bg_idx =
+                detail::insert_zeros(static_cast<size_t>(gg), sorted_targets.data(), k);
+            for (size_t s = 0; s < block_size; ++s) tl_indices[s] = bg_idx + offset[s];
+
+            // Snapshot current amplitudes
+            for (size_t s = 0; s < block_size; ++s) {
+                tl_old_real[s] = sv.real_parts[tl_indices[s]];
+                tl_old_imag[s] = sv.imag_parts[tl_indices[s]];
+            }
+
+            // Apply matrix: new[row] = sum_col matrix[row*block_size + col] * old[col]
+            for (size_t row = 0; row < block_size; ++row) {
+                double new_r = 0.0;
+                double new_i = 0.0;
+                for (size_t col = 0; col < block_size; ++col) {
+                    const Complex128& m = matrix[row * block_size + col];
+                    new_r += m.real * tl_old_real[col] - m.imag * tl_old_imag[col];
+                    new_i += m.real * tl_old_imag[col] + m.imag * tl_old_real[col];
+                }
+                sv.real_parts[tl_indices[row]] = new_r;
+                sv.imag_parts[tl_indices[row]] = new_i;
+            }
         }
     }
 }
@@ -367,15 +377,21 @@ void apply_mcx(Statevector& sv, const std::vector<int>& controls,
 
     // Iterate indices with target bit 0; each visited pair (i, i|tbit) is
     // disjoint, so the parallel swaps do not race.
-    const int team = detail::sv_team(detail::gate_work(dim));
-    #pragma omp parallel for num_threads(team) if(team > 1) schedule(static)
-    for (long long ii = 0; ii < static_cast<long long>(dim); ++ii) {
-        const size_t i = static_cast<size_t>(ii);
-        if ((i & tbit) != 0) continue;
-        if ((i & ctrl_mask) != ctrl_mask) continue;
-        const size_t j = i | tbit;
-        std::swap(rp[i], rp[j]);
-        std::swap(ip[i], ip[j]);
+    const detail::TeamChoice choice = detail::sv_team(detail::gate_work(dim));
+    const int team = choice.threads;
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
+    {
+        detail::enter_region(placement);
+        #pragma omp for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(dim); ++ii) {
+            const size_t i = static_cast<size_t>(ii);
+            if ((i & tbit) != 0) continue;
+            if ((i & ctrl_mask) != ctrl_mask) continue;
+            const size_t j = i | tbit;
+            std::swap(rp[i], rp[j]);
+            std::swap(ip[i], ip[j]);
+        }
     }
 }
 
@@ -394,14 +410,20 @@ void apply_mcp(Statevector& sv, const std::vector<int>& qubits,
     double* __restrict__ rp = sv.real_parts;
     double* __restrict__ ip = sv.imag_parts;
 
-    const int team = detail::sv_team(detail::diagonal_work(dim));
-    #pragma omp parallel for num_threads(team) if(team > 1) schedule(static)
-    for (long long ii = 0; ii < static_cast<long long>(dim); ++ii) {
-        const size_t i = static_cast<size_t>(ii);
-        if ((i & mask) != mask) continue;
-        const double r = rp[i], im = ip[i];
-        rp[i] = r * c - im * s;
-        ip[i] = r * s + im * c;
+    const detail::TeamChoice choice = detail::sv_team(detail::diagonal_work(dim));
+    const int team = choice.threads;
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
+    {
+        detail::enter_region(placement);
+        #pragma omp for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(dim); ++ii) {
+            const size_t i = static_cast<size_t>(ii);
+            if ((i & mask) != mask) continue;
+            const double r = rp[i], im = ip[i];
+            rp[i] = r * c - im * s;
+            ip[i] = r * s + im * c;
+        }
     }
 }
 
@@ -459,10 +481,12 @@ void apply_permutation(Statevector& sv, const std::vector<int>& qubits,
     const size_t perm_work =
         sv.dim > std::numeric_limits<size_t>::max() / 2 ? std::numeric_limits<size_t>::max()
                                                          : 2 * sv.dim;
-    const int team = static_cast<int>(
-        std::min<size_t>(static_cast<size_t>(detail::sv_team(detail::weighted_gate_work(sv.dim, 1, perm_work))), n_bg));
+    const detail::TeamChoice choice = detail::sv_team(detail::weighted_gate_work(sv.dim, 1, perm_work));
+    const int team = static_cast<int>(std::min<size_t>(static_cast<size_t>(choice.threads), n_bg));
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
+        detail::enter_region(placement);
         thread_local std::vector<double> tr, ti;
         if (tr.size() < sub_dim) { tr.resize(sub_dim); ti.resize(sub_dim); }
         #pragma omp for schedule(static)

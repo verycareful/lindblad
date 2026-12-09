@@ -10,6 +10,7 @@
 #include "lindblad/detail/threading_model.hpp"
 
 #include "lindblad/detail/hw_reach.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/sv_timing.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/hw_info.hpp"
@@ -125,8 +126,12 @@ std::vector<int> sample_sizes() {
 // that the compiler cannot remove: one write to its own cache line.
 void run_region(int team, int* sink) {
 #ifdef _OPENMP
+    const RegionPlacement placement = region_placement(TeamLayout::Unplaced);
 #pragma omp parallel num_threads(team)
-    { sink[omp_get_thread_num() * kSinkStride] += 1; }
+    {
+        enter_region(placement);
+        sink[omp_get_thread_num() * kSinkStride] += 1;
+    }
 #else
     (void)team;
     sink[0] += 1;

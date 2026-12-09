@@ -33,6 +33,7 @@
 // Nothing leaves the parallel region by exception: every throw inside it is
 // caught and handed to ChunkFailures, and the caller rethrows after the region.
 
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/failed_run.hpp"
 #include "lindblad/shot_rng.hpp"
 #include "lindblad/types.hpp"
@@ -381,8 +382,12 @@ int run_shot_chunks(const ShotChunks& chunks, const ShotTeam& team,
     if (serial) {
         run_thread(0);
     } else {
+        // A shot team runs unplaced: threads a placed pass of the same call
+        // bound go back to the call's starting mask.
+        const RegionPlacement placement = region_placement(TeamLayout::Unplaced);
         #pragma omp parallel num_threads(team.threads)
         {
+            enter_region(placement);
             int t = 0;
 #ifdef _OPENMP
             t = omp_get_thread_num();

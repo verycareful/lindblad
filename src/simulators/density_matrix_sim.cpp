@@ -210,10 +210,13 @@ void dm_superop_apply_inplace(Complex128* __restrict data,
                               size_t sub_dim, size_t dim) {
     const int n_bg = static_cast<int>(bg.size());
     const size_t sd2 = sub_dim * sub_dim;
-    const int team = dm_team({bg.size() * bg.size() * sd2, dm_qubits(dim),
+    const TeamChoice choice = dm_team({bg.size() * bg.size() * sd2, dm_qubits(dim),
                               dm_superop_class(dm_gate_qubits(sub_dim)), bg.size() * bg.size()});
+    const int team = choice.threads;
+    const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
+        enter_region(placement);
         thread_local std::vector<Complex128> vin, vout;
         if (vin.size() < sd2) { vin.resize(sd2); vout.resize(sd2); }
         #pragma omp for schedule(static) collapse(2)
@@ -258,10 +261,13 @@ void dm_ket_apply_inplace(Complex128* __restrict data,
                           const std::vector<size_t>& bg,
                           size_t sub_dim, size_t dim) {
     const int n_bg = static_cast<int>(bg.size());
-    const int team = dm_team({bg.size() * dim, dm_qubits(dim), dm_ket_class(dm_gate_qubits(sub_dim)),
+    const TeamChoice choice = dm_team({bg.size() * dim, dm_qubits(dim), dm_ket_class(dm_gate_qubits(sub_dim)),
                               bg.size()});
+    const int team = choice.threads;
+    const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
+        enter_region(placement);
         thread_local std::vector<Complex128> snap;
         if (snap.size() < sub_dim * dim) snap.resize(sub_dim * dim);
         #pragma omp for schedule(static)
@@ -296,9 +302,12 @@ void dm_bra_apply_inplace(Complex128* __restrict data,
                           const std::vector<size_t>& bg,
                           size_t sub_dim, size_t dim) {
     const int ndim = static_cast<int>(dim);
-    const int team = dm_team({dim * bg.size(), dm_qubits(dim), dm_bra_class(dm_gate_qubits(sub_dim)), dim});
+    const TeamChoice choice = dm_team({dim * bg.size(), dm_qubits(dim), dm_bra_class(dm_gate_qubits(sub_dim)), dim});
+    const int team = choice.threads;
+    const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
+        enter_region(placement);
         thread_local std::vector<Complex128> tmp;
         if (tmp.size() < sub_dim) tmp.resize(sub_dim);
         #pragma omp for schedule(static)
@@ -329,7 +338,7 @@ void dm_bra_apply_inplace(Complex128* __restrict data,
 DmPauliTrace dm_pauli_term_trace(const Complex128* data, size_t dim, size_t flip_mask,
                                  size_t sign_mask) {
     constexpr size_t kElementsPerRowRead = 16;
-    const int team = dm_team({dim * kElementsPerRowRead, dm_qubits(dim), DmClass::Trace, dim});
+    const TeamChoice team = dm_team({dim * kElementsPerRowRead, dm_qubits(dim), DmClass::Trace, dim});
     const auto segment = [=](size_t begin, size_t end) {
         DmPauliTrace part;
         for (size_t row = begin; row < end; ++row) {
@@ -557,14 +566,20 @@ void DensityMatrix::apply_permutation(const std::vector<int>& full_perm) {
     }
     // new_rho[full_perm[a], full_perm[b]] = rho[a, b].
     std::vector<Complex128> out(dim * dim, Complex128(0.0, 0.0));
-    const int team = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Permute, dim});
-    #pragma omp parallel for schedule(static) num_threads(team) if(team > 1)
-    for (long long a = 0; a < static_cast<long long>(dim); ++a) {
-        const size_t fa = static_cast<size_t>(full_perm[static_cast<size_t>(a)]);
-        const Complex128* __restrict src = data.data() + static_cast<size_t>(a) * dim;
-        Complex128* __restrict drow = out.data() + fa * dim;
-        for (size_t b = 0; b < dim; ++b)
-            drow[static_cast<size_t>(full_perm[b])] = src[b];
+    const detail::TeamChoice choice = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Permute, dim});
+    const int team = choice.threads;
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
+    {
+        detail::enter_region(placement);
+        #pragma omp for schedule(static)
+        for (long long a = 0; a < static_cast<long long>(dim); ++a) {
+            const size_t fa = static_cast<size_t>(full_perm[static_cast<size_t>(a)]);
+            const Complex128* __restrict src = data.data() + static_cast<size_t>(a) * dim;
+            Complex128* __restrict drow = out.data() + fa * dim;
+            for (size_t b = 0; b < dim; ++b)
+                drow[static_cast<size_t>(full_perm[b])] = src[b];
+        }
     }
     data = std::move(out);
 }
@@ -574,19 +589,25 @@ void DensityMatrix::apply_mcp_phase(size_t mask, double lambda) {
     // new_rho[a,b] = phase(a) * conj(phase(b)) * rho[a,b]. Only entries where
     // exactly one of a,b satisfies the mask acquire a net +-lambda phase.
     const double c = std::cos(lambda), s = std::sin(lambda);
-    const int team = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Phase, dim});
-    #pragma omp parallel for schedule(static) num_threads(team) if(team > 1)
-    for (long long al = 0; al < static_cast<long long>(dim); ++al) {
-        const size_t a = static_cast<size_t>(al);
-        const bool pa = (a & mask) == mask;
-        Complex128* __restrict row = data.data() + a * dim;
-        for (size_t b = 0; b < dim; ++b) {
-            const bool pb = (b & mask) == mask;
-            if (pa == pb) continue;               // net phase 1
-            const double ss = pa ? s : -s;        // pa&&!pb: +lambda; !pa&&pb: -lambda
-            const double r = row[b].real, im = row[b].imag;
-            row[b].real = r * c - im * ss;
-            row[b].imag = r * ss + im * c;
+    const detail::TeamChoice choice = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Phase, dim});
+    const int team = choice.threads;
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
+    {
+        detail::enter_region(placement);
+        #pragma omp for schedule(static)
+        for (long long al = 0; al < static_cast<long long>(dim); ++al) {
+            const size_t a = static_cast<size_t>(al);
+            const bool pa = (a & mask) == mask;
+            Complex128* __restrict row = data.data() + a * dim;
+            for (size_t b = 0; b < dim; ++b) {
+                const bool pb = (b & mask) == mask;
+                if (pa == pb) continue;               // net phase 1
+                const double ss = pa ? s : -s;        // pa&&!pb: +lambda; !pa&&pb: -lambda
+                const double r = row[b].real, im = row[b].imag;
+                row[b].real = r * c - im * ss;
+                row[b].imag = r * ss + im * c;
+            }
         }
     }
 }
@@ -1024,8 +1045,9 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
     failure.set_noise_model(noise_model);
     std::optional<detail::ObservationRunner> runner;
     std::optional<DensityMatrix> dm_slot;
-    // Declared before the try block so it outlives the run's scopes and the
-    // report can read it; it ends with the call.
+    // Declared before the try block so they outlive the run's scopes and the
+    // report can read them; they end with the call, the team scope first.
+    std::optional<detail::ScopedPlacement> placement;
     std::optional<detail::ScopedDmTeam> dm_team_scope;
     std::optional<QuantumCircuit> repaired_storage;
     // The failing shot's matrix when a shot loop failed; it held that matrix on
@@ -1060,7 +1082,9 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                         " (leave it default-constructed to have the costs measured)");
         }
         // The scratch matrix a team measurement times a pass on answers to what
-        // the cap leaves beside the run's own matrix.
+        // the cap leaves beside the run's own matrix. The placement comes
+        // first: the team's table is the placed one when placement is in force.
+        placement.emplace(options.thread_placement);
         dm_team_scope.emplace(options.min_amplitudes_per_thread, options.threading_costs,
                               cap_bytes > one_matrix ? cap_bytes - one_matrix : 0);
         auto t_start = std::chrono::high_resolution_clock::now();
@@ -1672,6 +1696,9 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
         result.execution.threads_available = hw::available_threads();
         result.execution.parallel_grain = options.min_amplitudes_per_thread;
         if (dm_team_scope) dm_team_scope->fill_report(result.execution, options.min_amplitudes_per_thread);
+        if (placement)
+            placement->fill_report(result.execution, options.min_amplitudes_per_thread > 0,
+                                   !options.threading_costs.unset());
 
     } catch (...) {
         // The failure path, as in the statevector backend: what the run had

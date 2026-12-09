@@ -516,11 +516,16 @@ std::vector<double> SparsePauliOp::expectation_value_batch(
     // thread waits while a batch smaller than the team runs.
     const std::vector<PauliGroup> groups = group_by_x(terms);
     if (M >= hw::available_threads()) {
-        #pragma omp parallel for schedule(dynamic, 1)
-        for (int sii = 0; sii < static_cast<int>(M); ++sii) {
-            const Statevector* sv = states[static_cast<size_t>(sii)];
-            results[static_cast<size_t>(sii)] =
-                expectation_of_groups(sv->real_parts, sv->imag_parts, sv->dim, groups, false);
+        const detail::RegionPlacement placement = detail::region_placement(detail::TeamLayout::Unplaced);
+        #pragma omp parallel
+        {
+            detail::enter_region(placement);
+            #pragma omp for schedule(dynamic, 1)
+            for (int sii = 0; sii < static_cast<int>(M); ++sii) {
+                const Statevector* sv = states[static_cast<size_t>(sii)];
+                results[static_cast<size_t>(sii)] =
+                    expectation_of_groups(sv->real_parts, sv->imag_parts, sv->dim, groups, false);
+            }
         }
     } else {
         for (size_t si = 0; si < M; ++si) {
