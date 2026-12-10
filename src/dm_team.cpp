@@ -9,6 +9,7 @@
 
 #include "lindblad/detail/dm_team.hpp"
 
+#include "lindblad/detail/cell_runoff.hpp"
 #include "lindblad/detail/dm_kernels.hpp"
 #include "lindblad/detail/hw_reach.hpp"
 #include "lindblad/detail/sv_timing.hpp"
@@ -197,7 +198,8 @@ int DmTeamTable::compute_from_costs(const DmWork& work) {
 // runs several times slower once its passes alternate between team sizes. A
 // team chosen per pass from that pass repeated on its own cannot see that cost.
 // In a placed table each team size is timed packed and, where it differs,
-// spread, and the fastest pair is kept. Called with the table's lock held.
+// spread. The two fastest (team, layout) pairs then meet again in a run-off
+// (cell_runoff.hpp), and its winner is kept. Called with the table's lock held.
 int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) {
     // A placed table is timed only where placement is in force (see TeamTable).
     if (placed_ && !placement_in_force()) return kDmCellRetry;
@@ -266,8 +268,7 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
 
     const std::vector<int> sizes = threading_team_sizes();
     std::vector<TeamLayout> layouts;
-    int best_team = 1;
-    TeamLayout best_layout = placed_ ? TeamLayout::Packed : TeamLayout::Unplaced;
+    CellRunoff runoff;
     double best_seconds = std::numeric_limits<double>::infinity();
     int slower_in_a_row = 0;
     for (const int team : sizes) {
@@ -279,18 +280,22 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
         bool improved = false;
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);
+            calls = 0;
             const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
+            runoff.offer(team, layout, seconds);
             if (seconds < best_seconds) {
                 best_seconds = seconds;
-                best_team = team;
-                best_layout = layout;
                 improved = true;
             }
         }
         if (improved) slower_in_a_row = 0;
         else if (++slower_in_a_row >= kStopAfterSlower) break;
     }
-    const std::int16_t cell = encode_cell(best_team, best_layout);
+    // The two fastest meet again in a run-off (cell_runoff.hpp).
+    const TeamChoice kept = runoff.sweep_best().threads == 0
+                                ? TeamChoice{1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced}
+                                : runoff.settle(sweep, calls, kStretchSeconds, kContext);
+    const std::int16_t cell = encode_cell(kept.threads, kept.layout);
     uniform_[static_cast<std::size_t>(n)] = cell;
     return cell;
 }

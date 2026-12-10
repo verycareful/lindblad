@@ -17,9 +17,11 @@
 // parallel_grain() amplitudes. The automatic team answers from what the
 // machine does with that pass. The pass is described by SvWork:
 //
-//   cls          which measured pass it resembles: a one-qubit gate (Gate), a
+//   cls          which pass it resembles: a one-qubit gate (Gate), a
 //                diagonal gate (Diagonal), a dense k-qubit block (Dense1 to
-//                Dense6). Passes with no figure of their own take Gate's, at
+//                Dense6); the costs rule decides by it, the measured rule
+//                gives every class of a size one team. Passes with no
+//                figure of their own take Gate's, at
 //                the weight their work per amplitude has against a one-qubit
 //                gate (weight_log2, a power of two: a flat pass over the
 //                state, which reads and writes each amplitude once with one or
@@ -33,33 +35,40 @@
 // weight, floor of log2 of the amplitudes) that a decision reads with one
 // atomic load:
 //
-//   measured     the default. The first time a cell is asked, the pass itself
-//                is timed on a scratch state of that size, once at each team
-//                size the machine's topology suggests (threading_team_sizes),
-//                with the target changing from pass to pass as a circuit's
-//                gates change it, and the fastest team is kept for the rest of
-//                the process. This sees what a model of the machine does not:
-//                how far amplitudes move between cores at that state size, on
-//                the placement this process got, whatever the wait policy. A
-//                state larger than twice the L3 caches together is timed on a
-//                window of that size, and its cells share the answer. The
-//                scratch state is charged to the caller's memory room (what
-//                the cap leaves beside the run's own buffers): a cell that
-//                does not fit holds no team and is asked again by the next
-//                decision, so a later call with room measures it.
-//   costs        Options::threading_costs set: the team that minimises the
-//                region's cost plus the pass's time, from those costs alone;
-//                nothing is measured.
+//   measured     the default. The first time a state of a given size is
+//                met, a sweep of mixed passes (one-qubit gates, a diagonal
+//                gate and a dense block, the targets changing from call to
+//                call as a circuit's gates change them) is timed on a scratch
+//                state of that size, once at each team size the machine's
+//                topology suggests (threading_team_sizes); the two fastest
+//                teams meet again in a run-off (cell_runoff.hpp), and its
+//                winner is kept for the rest of the process. Every class of
+//                that size takes it: a pass on a team of another size, or
+//                laid over other L3 domains, finds the amplitudes in caches
+//                its threads do not share and moves them first, a cost no
+//                pass timed on its own pays. Timing sees what a model of the
+//                machine does not: how far amplitudes move between cores at
+//                that state size, on the placement this process got, whatever
+//                the wait policy. A state larger than twice the L3 caches
+//                together is timed on a window of that size, and its cells
+//                share the answer. The scratch state is charged to the
+//                caller's memory room (what the cap leaves beside the run's
+//                own buffers): a size that does not fit holds no team and is
+//                asked again by the next decision, so a later call with room
+//                measures it.
+//   costs        Options::threading_costs set: for each class, the team that
+//                minimises the region's cost plus the pass's time, from those
+//                costs alone; nothing is measured.
 //
 // A cell with no figure (no L3 size detected, a figure missing from costs the
-// caller set, a pass the timing cannot run) takes the grain rule; the
+// caller set, a state of one amplitude) takes the grain rule; the
 // execution report counts those.
 //
-// With placement in force (placement.hpp) a measured cell is timed at each
+// With placement in force (placement.hpp) a measured size is timed at each
 // team size under both layouts, packed into the fewest L3 domains and spread
-// evenly over them (one of them where the two coincide), and keeps the
-// fastest pair. Unplaced is not timed there: its time is wherever this
-// process's threads happened to land. A table made with placement in force
+// evenly over them (one of them where the two coincide), and the run-off is
+// between the two fastest (team, layout) pairs. Unplaced is not timed there:
+// its time is wherever this process's threads happened to land. A table made with placement in force
 // is kept apart from one made without, so a cell always holds what its runs
 // can use. A table made from costs places nothing: costs hold no figure for a
 // layout.
@@ -213,6 +222,9 @@ private:
     std::size_t llc_instances_ = 0;
     std::size_t threads_per_llc_ = 0;
     std::mutex mutex_;
+    // The team and layout (encode_cell) a state of each window size was timed
+    // to run its passes on, shared by every class (see compute_measured).
+    std::array<std::int16_t, kAmplitudeBuckets> uniform_{};
     std::unique_ptr<std::atomic<std::int16_t>[]> cells_;
 };
 

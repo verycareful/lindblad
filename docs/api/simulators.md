@@ -305,23 +305,31 @@ struct Options {
   with `std::invalid_argument` before anything runs
 - **min_amplitudes_per_thread**: how many threads each gate kernel and each
   other pass over the state starts. 0, the default, is automatic: the first
-  time a kind of pass meets a state of a given size, the pass itself is timed
-  on a scratch state of that size at each team size the machine's topology
-  suggests (1, 2, 4, the cores and threads of one L3 instance, every physical
-  core, every thread), with the gate targets changing from pass to pass as a
-  circuit's do, and the fastest team is kept for the rest of the process. The
-  kinds are a one-qubit or other group gate, a diagonal gate, a dense block of
-  k qubits, and the flat passes (a fill, a sum, a collapse, the sampler's block
-  sums), the last taking the gate's team at half its work. Timing sees what a
-  model cannot: how far amplitudes move between cores at that state size, on
-  the placement this process got, under the wait policy it runs with. A state
-  larger than twice the L3 caches together is timed on a window of that size
-  and every larger state shares its answer. The scratch state is charged to
-  the run's memory cap beside the run's own buffers; where it does not fit, the
-  pass takes the grain rule and is timed on a later call that has the room. The
-  first pass of each new kind and size therefore costs a few milliseconds up to
-  a few hundred for the largest windows, once per process; Result::execution
-  says what every pass chose. A value k >= 1 selects the grain rule instead: a
+  time a state of a given size is met, a sweep of mixed passes (three
+  one-qubit gates, a diagonal gate and a dense block of three qubits, with the
+  targets changing from call to call as a circuit's do) is timed on a scratch
+  state of that size at each team size the machine's topology suggests (1, 2,
+  4, the cores and threads of one L3 instance, every physical core, every
+  thread). The two fastest teams are then timed again against each other in
+  five alternating rounds, and the one faster in more rounds is kept for the
+  rest of the process. Every pass on a state of that size takes it: gates,
+  diagonal gates, dense blocks of any width, and the flat passes (a fill, a
+  sum, a collapse, the sampler's block sums). One team serves all passes
+  because a circuit's passes follow one another on the same state: a pass on a
+  team of another size, or spread over other L3 domains, finds the amplitudes
+  in caches its threads do not share and has to move them first. A dense block
+  on every thread between gates on the cores of one L3 instance runs four to
+  five times slower than both on one team at 16 to 20 qubits, a cost no pass
+  timed on its own can see. Timing sees what a model cannot: how far
+  amplitudes move between cores at that state size, on the placement this
+  process got, under the wait policy it runs with. A state larger than twice
+  the L3 caches together is timed on a window of that size and every larger
+  state shares its answer. The scratch state is charged to the run's memory
+  cap beside the run's own buffers; where it does not fit, the pass takes the
+  grain rule and the size is timed on a later call that has the room. The
+  first run at each new size therefore costs a few milliseconds up to a few
+  hundred for the largest windows, once per process; Result::execution says
+  what every pass chose. A value k >= 1 selects the grain rule instead: a
   one-qubit gate on an n-qubit state uses min(threads available, 2^n / k)
   threads and runs serially when that is one, and other passes count their
   amplitudes by their work relative to that gate (a fill, a sum, a collapse or
@@ -426,7 +434,7 @@ struct Options {
 - **fusion_costs**: What the fusion pre-pass weighs when it chooses blocks (see [Gate Fusion](#gate-fusion-r117)): the cost of a pass of a dense block on $k$ qubits (`dense[k - 1]`), of a diagonal block of any width (`diagonal`), and of one CZ, CP or CCZ whose qubits are at 3 or above (`controlled_phase`), each in units of one single-qubit gate's pass over the state. Left unset (every entry zero, the default), they are measured on this machine the first time a run fuses. Set, nothing is measured: the values are used as given, so they can come from an earlier measurement or from your own knowledge of the machine, and they fix the fusion plan, so a seeded run gives the same bits on every run. A set value must have every entry the run uses (`dense[0]` to `dense[fusion_max_qubit - 1]`, `diagonal`, `controlled_phase`) finite and positive, else `run()` throws `lindblad::InvalidArgument`.
 - **fusion_calibration**: How unset `fusion_costs` are measured: `Hybrid` (the default), `OneThread` or `RunThreads`. `Hybrid` and `OneThread` take under half a second, once per process; `RunThreads` takes a few seconds the first time. See [Gate Fusion](#gate-fusion-r117) for what each measures and how they differ.
 - **threading_costs**: what a parallel region and a pass over a state cost on this machine, at a handful of team sizes (`ThreadingCosts`, see [Threading Costs](#threading-costs)). Default constructed, none are given and the automatic team times the passes itself (see `min_amplitudes_per_thread`). Set, `run()`, `simulate_circuit()` and `eval_expectation()` check the whole set at their start (the team sizes ascending from 1, one finite positive entry per team size in every vector, `shared`, `memory_bound` and `cold_region_seconds` either whole or empty) and throw `lindblad::InvalidArgument` naming what is wrong; the automatic team is then decided from this set alone, the team that minimises a region's cost plus the pass's time at that size, and nothing is timed. With `min_amplitudes_per_thread` above 0 no decision reads the costs. `measured_threading_costs` returns a set measured on this machine.
-- **thread_placement**: whether the automatic team also chooses where its threads run (`ThreadPlacement` in `lindblad/types.hpp`). `Automatic`, the default, times each kind of pass with its team packed into the fewest L3 domains and spread evenly over them, keeps the faster together with the team size, and binds the team's threads to their domains while the pass runs; see [Thread Placement](#thread-placement). `None` leaves every thread where the operating system puts it.
+- **thread_placement**: whether the automatic team also chooses where its threads run (`ThreadPlacement` in `lindblad/types.hpp`). `Automatic`, the default, times each state size's sweep with its team packed into the fewest L3 domains and spread evenly over them, keeps the faster together with the team size, and binds the team's threads to their domains while the pass runs; see [Thread Placement](#thread-placement). `None` leaves every thread where the operating system puts it.
 - **record_phase_times**: whether `run()` reports where its wall-clock time
   went, in `Result::phase_times` (see [Phase Times](#phase-times)). `false`,
   the default, reads no clock for it
@@ -539,7 +547,7 @@ What a region costs depends on where the operating system places the threads. Wi
 
 A team whose threads the operating system places on its own lands differently from one process to the next. A small team tends to be packed into one L3 domain and a large one split across them, and a pass over a state larger than one domain's L3 can run several times slower packed than spread, while one that fits a domain can run slower spread. On a part with two L3 domains of 32 MiB and 12 threads each, a 20-qubit statevector pass ran 2.2 times as long with six threads spread over both domains as with the six in one, and a 22-qubit one 5.4 times as long with twelve threads in one domain as spread; left to the operating system, the same twelve-thread run took between 127 and 312 ms from process to process.
 
-With `thread_placement` at `Automatic` the timing that chooses a pass's team (see `min_amplitudes_per_thread`) times every team size under two layouts and keeps the fastest pair:
+With `thread_placement` at `Automatic` the timing that chooses a state size's team (see `min_amplitudes_per_thread`) times every team size under two layouts, and the two fastest (team size, layout) pairs are timed again against each other as described there:
 
 - **Packed**: the domains filled in order, each up to the processors the calling thread may use in it, the team's thread numbers in contiguous blocks per domain.
 - **Spread**: the threads divided as evenly over the domains as their processors allow, again in contiguous blocks.
@@ -555,7 +563,7 @@ Placement applies only where all of these hold, and `Result::execution.placement
 - `min_amplitudes_per_thread` is 0 (`GrainRule` otherwise) and `threading_costs` is unset (`PinnedCosts` otherwise: those costs hold no figure for a layout);
 - `thread_placement` is `Automatic` (`Off` otherwise).
 
-Placement changes no arithmetic: every thread computes the same share of the state whatever domain it runs in. With the fusion plan fixed (`fusion_costs` set, or fusion off), seeded counts and the final state are identical with and without it. A measured fusion plan is timed under the run's placement, as under its thread limit, so it can differ between the two and the results with it in the last bits. Timing both layouts doubles what the first pass of each new kind and size costs to measure; a placed table is kept apart from an unplaced one, so a process that runs with and without placement measures each once.
+Placement changes no arithmetic: every thread computes the same share of the state whatever domain it runs in. With the fusion plan fixed (`fusion_costs` set, or fusion off), seeded counts and the final state are identical with and without it. A measured fusion plan is timed under the run's placement, as under its thread limit, so it can differ between the two and the results with it in the last bits. Timing both layouts doubles what the first run at each new size costs to measure; a placed table is kept apart from an unplaced one, so a process that runs with and without placement measures each once.
 
 ### Execution Report
 
@@ -827,8 +835,8 @@ struct Options {
 - **thread_placement**: whether the automatic team also chooses where its
   threads run, as for the statevector simulator (see
   [Thread Placement](#thread-placement)). A register width's sweep is timed at
-  each team size packed and spread, and every pass class of that width shares
-  the fastest pair
+  each team size packed and spread, the two fastest pairs are timed again
+  against each other, and every pass class of that width shares the winner
 - **max_memory_mb**: the most memory a run may use, in MiB (2^20 bytes). 0,
   the default, is automatic: the memory the machine reports available, else
   4096 MiB; `NO_MEMORY_CAP` means no cap (see
@@ -872,7 +880,7 @@ struct Options {
 
 A run starts a parallel region for each pass over the matrix: the ket and bra multiplications of a gate (`Ket1` to `Ket3`, `Bra1` to `Bra3`, by the gate's qubits, wider gates rated as 3), a channel applied as one superoperator pass (`Superop1` to `Superop3`), a full-register permutation (`Permute`), a multi-controlled phase (`Phase`), and the trace against a Pauli string that `expectation_value_sparse` takes (`Trace`). How many threads each starts depends on `Options::min_amplitudes_per_thread`:
 
-- **0, automatic** (the default). The first time a register of a given width is met, a sweep of the passes a noisy circuit runs (the ket and bra multiplies of a one-qubit gate and of a two-qubit gate and the superoperator pass of a channel on each, with the targets changing from call to call as a circuit's do) is timed on a scratch matrix of that width at each team size the machine's topology suggests (1, 2, 4, the cores and threads of one L3 instance, every physical core, every thread), and the team with the fastest sweep is kept for the rest of the process. Every pass of that width takes it. One team serves all passes because a circuit's passes follow one another on the same matrix: a pass that finds it partitioned differently from the pass before reads rows another core holds, and a matrix that fits the cores' private caches at the full team runs several times slower once its passes alternate between team sizes, which a team chosen for each pass from that pass alone cannot see. Timing stops after two team sizes in a row that are slower than the fastest so far, so a register too small to pay for a region is settled after the sizes 1, 2 and 4. A register whose matrix is larger than the L3 caches hold together shares the team of the widest one that fits. The scratch matrix is charged to the run's memory cap beside the run's own matrix; where it does not fit, the pass takes the fixed rule and the width is timed on a later call that has the room. The first run at a new width costs about 15 to 30 ms for registers up to 8 qubits and about 300 ms at 10 qubits, once per process. A team is never larger than the pass's loop, and never larger than `max_parallel_threads` allows. The team a width gets can differ from process to process on a machine whose threads are not bound to cores, since where the operating system places a team changes what each size costs.
+- **0, automatic** (the default). The first time a register of a given width is met, a sweep of the passes a noisy circuit runs (the ket and bra multiplies of a one-qubit gate and of a two-qubit gate and the superoperator pass of a channel on each, with the targets changing from call to call as a circuit's do) is timed on a scratch matrix of that width at each team size the machine's topology suggests (1, 2, 4, the cores and threads of one L3 instance, every physical core, every thread). The two fastest teams are then timed again against each other in five alternating rounds, and the one faster in more rounds is kept for the rest of the process. Every pass of that width takes it. One team serves all passes because a circuit's passes follow one another on the same matrix: a pass that finds it partitioned differently from the pass before reads rows another core holds, and a matrix that fits the cores' private caches at the full team runs several times slower once its passes alternate between team sizes, which a team chosen for each pass from that pass alone cannot see. Timing stops after two team sizes in a row that are slower than the fastest so far, so a register too small to pay for a region is settled after the sizes 1, 2 and 4. A register whose matrix is larger than the L3 caches hold together shares the team of the widest one that fits. The scratch matrix is charged to the run's memory cap beside the run's own matrix; where it does not fit, the pass takes the fixed rule and the width is timed on a later call that has the room. The first run at a new width costs about 15 to 30 ms for registers up to 8 qubits and about 300 ms at 10 qubits, once per process. A team is never larger than the pass's loop, and never larger than `max_parallel_threads` allows. The team a width gets can differ from process to process on a machine whose threads are not bound to cores, since where the operating system places a team changes what each size costs.
 - **A value k above 0, the grain rule.** A pass takes min(threads available, elements of the matrix it touches / k) threads and runs serially when that is one; a ket or bra multiply touches the rows or columns of its background groups, a channel pass its sub-blocks, a permutation or a phase every entry, and a trace 16 entries per row. 1 threads every pass.
 - **The fixed rule** is what a `DensityMatrix` used with no simulator around it takes, and what a pass without a figure falls back on: every thread for a pass touching at least 2^16 entries, one for a smaller one.
 

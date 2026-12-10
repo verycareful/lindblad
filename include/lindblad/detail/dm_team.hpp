@@ -30,8 +30,9 @@
 // multiplies and its channel's superoperator pass, on one and on two qubits, the
 // targets changing from call to call as a circuit's gates do) on a scratch
 // matrix of the width, at each team size the machine's topology suggests
-// (threading_team_sizes), and keeping the fastest. Every class of that width
-// takes it: a circuit's passes follow one another on the same matrix, and a
+// (threading_team_sizes), then settling the two fastest in a run-off
+// (cell_runoff.hpp) and keeping its winner. Every class of that width takes
+// it: a circuit's passes follow one another on the same matrix, and a
 // pass that finds it partitioned differently from the pass before it reads rows
 // another core holds, so a team chosen per pass from that pass alone loses to
 // the one team (a matrix that fits the cores' private caches at the full team
