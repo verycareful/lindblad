@@ -40,9 +40,13 @@ constexpr int kFallbackWindowQubits = 22;
 
 // Rounds and stretch length of one candidate team's timing. A pass over a
 // state held in cache is short, so a stretch is filled to kStretchSeconds; a
-// pass over memory lasts longer than that and a stretch is one call.
+// pass over memory lasts longer than that and a stretch is one call. A
+// stretch of a few sweep calls ranks a team spread over both L3 domains first
+// by noise at about 2^18 amplitudes, where circuits run on it two to three
+// times slower than packed into one domain; from 2 ms the ranking follows the
+// circuits, and longer stretches pick the same teams at a dearer first run.
 constexpr int kRounds = 3;
-constexpr double kStretchSeconds = 200e-6;
+constexpr double kStretchSeconds = 2e-3;
 
 constexpr const char* kContext = "team model";
 

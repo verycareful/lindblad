@@ -310,9 +310,12 @@ struct Options {
   targets changing from call to call as a circuit's do) is timed on a scratch
   state of that size at each team size the machine's topology suggests (1, 2,
   4, the cores and threads of one L3 instance, every physical core, every
-  thread). The two fastest teams are then timed again against each other in
-  five alternating rounds, and the one faster in more rounds is kept for the
-  rest of the process. Every pass on a state of that size takes it: gates,
+  thread), each over stretches of at least 2 ms: shorter stretches let a team
+  spread over both L3 domains rank first by noise at about 18 qubits, where
+  circuits run on it two to three times slower than on one domain. The two
+  fastest teams are then timed again against each other in five alternating
+  rounds, and the one faster in more rounds is kept for the rest of the
+  process. Every pass on a state of that size takes it: gates,
   diagonal gates, dense blocks of any width, and the flat passes (a fill, a
   sum, a collapse, the sampler's block sums). One team serves all passes
   because a circuit's passes follow one another on the same state: a pass on a
@@ -327,8 +330,8 @@ struct Options {
   state shares its answer. The scratch state is charged to the run's memory
   cap beside the run's own buffers; where it does not fit, the pass takes the
   grain rule and the size is timed on a later call that has the room. The
-  first run at each new size therefore costs a few milliseconds up to a few
-  hundred for the largest windows, once per process; Result::execution says
+  first run at each new size therefore costs about a tenth of a second up to
+  a few tenths, once per process; Result::execution says
   what every pass chose. A value k >= 1 selects the grain rule instead: a
   one-qubit gate on an n-qubit state uses min(threads available, 2^n / k)
   threads and runs serially when that is one, and other passes count their
