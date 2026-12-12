@@ -195,14 +195,20 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
     };
 
     // The two fastest (team, layout) pairs meet again in a run-off
-    // (cell_runoff.hpp).
+    // (cell_runoff.hpp). A team smaller than one domain's processors is timed
+    // packed only: spread over domains it pays cross-domain traffic on every
+    // pass for no more cache than it can use, and it ran 2x to 6x slower than
+    // packed on every circuit measured, while a short sweep stretch could
+    // still rank it first by noise.
     const std::vector<int> sizes = threading_team_sizes();
+    const int domain_threads = placed_ ? t_placement->domain_threads() : 0;
     std::vector<TeamLayout> layouts;
     CellRunoff runoff;
     for (const int team : sizes) {
         if (team > limit_) break;
         layouts.assign(1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced);
-        if (placed_ && t_placement->layouts_differ(team)) layouts.push_back(TeamLayout::Spread);
+        if (placed_ && team >= domain_threads && t_placement->layouts_differ(team))
+            layouts.push_back(TeamLayout::Spread);
         ScopedThreadCap cap(team, kContext);
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);

@@ -69,6 +69,19 @@ std::size_t llc_instances();
 // subsequent calls are a load.
 const std::vector<std::vector<std::size_t>>& llc_domains();
 
+// The logical processors of each physical core: one entry per core, each a
+// sorted list of processor numbers (the numbering of llc_domains()), the
+// entries ordered by their lowest processor. On a Zen 4 part with SMT the
+// first core is {0, 12}. Empty if unknown, and always on macOS, which
+// publishes core counts but not which processors share a core. Linux reads
+// the cores' sibling lists (core_cpus_list, else thread_siblings_list),
+// Windows its RelationProcessorCore records. Only a coherent reading counts,
+// as for llc_domains(): the lists must partition the processors the
+// operating system lists. Counted over every logical processor, so a process
+// confined to part of the machine sees the machine's figure.
+// Detected once, cached thread-safely; subsequent calls are a load.
+const std::vector<std::vector<std::size_t>>& core_processors();
+
 // How many physical cores the machine has, or 0 if unknown: logical
 // processors that share a core counted once. Counted over every logical
 // processor the operating system lists, like llc_instances(). Linux reads

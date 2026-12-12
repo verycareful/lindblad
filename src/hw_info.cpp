@@ -356,6 +356,58 @@ std::vector<std::vector<std::size_t>> detect_llc_domains() {
 #endif
 }
 
+std::vector<std::vector<std::size_t>> detect_core_processors() {
+#if defined(_WIN32)
+    // One RelationProcessorCore record per physical core; its masks name the
+    // core's logical processors, numbered group * 64 + bit as in
+    // detect_llc_domains.
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || len == 0) return {};
+    std::vector<char> buf(len);
+    if (!GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len))
+        return {};
+    constexpr std::size_t bits = sizeof(KAFFINITY) * 8;
+    std::set<std::vector<std::size_t>> groups;
+    for (std::size_t off = 0; off < len;) {
+        const auto* rec = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + off);
+        if (rec->Size == 0) return {};
+        off += rec->Size;
+        if (rec->Relationship != RelationProcessorCore) continue;
+        std::vector<std::size_t> members;
+        for (WORD g = 0; g < rec->Processor.GroupCount; ++g) {
+            for (std::size_t b = 0; b < bits; ++b) {
+                if ((rec->Processor.GroupMask[g].Mask >> b) & 1u)
+                    members.push_back(static_cast<std::size_t>(rec->Processor.GroupMask[g].Group) * bits + b);
+            }
+        }
+        if (members.empty()) return {};
+        std::sort(members.begin(), members.end());
+        groups.insert(std::move(members));
+    }
+    std::set<std::size_t> seen;
+    for (const auto& g : groups) {
+        for (const std::size_t c : g) {
+            if (!seen.insert(c).second) return {};
+        }
+    }
+    return {groups.begin(), groups.end()};
+#elif defined(__APPLE__)
+    // macOS publishes core counts but not which logical processors share a
+    // core.
+    return {};
+#else
+    // Linux: the processors of one core list each other as siblings.
+    // core_cpus_list is the current name, thread_siblings_list the older one.
+    return linux_processor_groups([](const std::string& dir, std::string& text) {
+        return read_first_line(dir + "/topology/core_cpus_list", text) ||
+               read_first_line(dir + "/topology/thread_siblings_list", text);
+    });
+#endif
+}
+
 CoreShape detect_core_shape() {
 #if defined(_WIN32)
     // One RelationProcessorCore record per physical core; its mask names the
@@ -401,12 +453,7 @@ CoreShape detect_core_shape() {
     const bool even = logical % physical == 0;
     return {static_cast<std::size_t>(physical), even ? static_cast<std::size_t>(logical / physical) : 0};
 #else
-    // Linux: the processors of one core list each other as siblings.
-    // core_cpus_list is the current name, thread_siblings_list the older one.
-    const auto cores = linux_processor_groups([](const std::string& dir, std::string& text) {
-        return read_first_line(dir + "/topology/core_cpus_list", text) ||
-               read_first_line(dir + "/topology/thread_siblings_list", text);
-    });
+    const auto cores = detect_core_processors();
     return {cores.size(), uniform_width(cores)};
 #endif
 }
@@ -654,6 +701,11 @@ namespace hw {
 
 const std::vector<std::vector<std::size_t>>& llc_domains() {
     static const std::vector<std::vector<std::size_t>> cached = detect_llc_domains();  // magic static: thread-safe
+    return cached;
+}
+
+const std::vector<std::vector<std::size_t>>& core_processors() {
+    static const std::vector<std::vector<std::size_t>> cached = detect_core_processors();  // magic static: thread-safe
     return cached;
 }
 

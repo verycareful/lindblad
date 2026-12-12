@@ -110,6 +110,31 @@ process confined to part of the machine still sees the machine's domains; use
 `threads_per_llc` for the confined figure. Detected once and cached
 thread-safely, like `llc_bytes`.
 
+### `core_processors`
+
+```cpp
+const std::vector<std::vector<std::size_t>>& core_processors();
+```
+
+The logical processors of each physical core: one entry per core, each a
+sorted list of processor numbers (numbered as in `llc_domains`), ordered by the
+lowest processor in each. On the part above the first core is `{0, 12}`.
+Empty when unknown. Thread placement reads it to bind one thread to each core
+before it uses a core's second hardware thread.
+
+Only a coherent reading counts, as for `llc_domains`: the lists must partition
+the processors the operating system lists, or the answer is empty.
+
+- **Linux**: the sibling lists (`topology/core_cpus_list`, else
+  `topology/thread_siblings_list`) of the online processors.
+- **Windows**: the processor masks of the `RelationProcessorCore` records of
+  `GetLogicalProcessorInformationEx`.
+- **macOS**: always empty; the system publishes core counts but not which
+  processors share a core.
+
+Counted over every logical processor the operating system lists. Detected once
+and cached thread-safely.
+
 ### `physical_cores`
 
 ```cpp

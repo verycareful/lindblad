@@ -894,6 +894,13 @@ struct ThreadingCosts {
 //                       domains, and if not, why (PlacementStatus).
 //   placement_failures  binds and restores the operating system refused; the
 //                       threads concerned ran on as they were.
+//   placement_per_core  true when the run placed its teams one thread to a
+//                       logical processor, a domain's physical cores before
+//                       their SMT siblings; false when the cores could not be
+//                       read (hw::core_processors() empty or not covering a
+//                       domain), and a placed thread was bound to its whole
+//                       domain instead. Always false when placement is not
+//                       Placed.
 struct KernelTeamUse {
     std::string pass_class;
     std::uint64_t decisions = 0;
@@ -918,7 +925,9 @@ enum class TeamRule { Grain, Auto };
 //
 // PlacementStatus is what a run did:
 //   Placed                the teams' threads were bound as the timing chose
-//                         (kernel_teams says how many decisions each way).
+//                         (kernel_teams says how many decisions each way;
+//                         placement_per_core says whether to one processor
+//                         each or to a whole domain).
 //   Off                   thread_placement was None.
 //   GrainRule             min_amplitudes_per_thread was set: the grain rule
 //                         sizes the passes and chooses no layout.
@@ -953,6 +962,7 @@ struct ExecutionReport {
     std::vector<KernelTeamUse> kernel_teams;
     PlacementStatus placement = PlacementStatus::Unavailable;
     std::uint64_t placement_failures = 0;
+    bool placement_per_core = false;
 };
 
 // Mathematical constants (PI, INV_SQRT2, ...) live in constants.hpp, included

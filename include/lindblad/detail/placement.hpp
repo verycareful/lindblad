@@ -26,14 +26,25 @@
 //              processors allow, in contiguous blocks per domain.
 //
 // Which layout a pass gets is timed, with its team size, by the team models
-// (team_model.hpp, dm_team.hpp). A thread is bound to a whole domain, never to
-// one processor: within a domain the operating system balances.
+// (team_model.hpp, dm_team.hpp).
+//
+// Within its domain each thread is bound to one logical processor, by its
+// position in the domain's block: one processor of every physical core first,
+// then the cores' SMT siblings (hw::core_processors). A thread bound to the
+// whole domain lets the operating system put two of a team's threads on one
+// core while another core idles, and a team of one domain's threads then pays
+// for the shared core at every region where its passes alternate (a sweep of
+// H and dense blocks ran 1.6x to 2.8x the sum of its parts at 12 threads on
+// six two-way cores); one processor per thread removes that. A thread past the
+// domain's processors (a team larger than the mask), and every thread where
+// the cores cannot be read, is bound to the whole domain.
 //
 // Every parallel region of a call is entered through enter_region (its master
 // takes region_placement before the region starts). A thread compares the
-// domain its number in the team calls for with the one it was last bound to
-// in this call, and asks the operating system only when they differ, so a
-// region whose team is placed as the last one was costs no system call. A
+// processor (or domain) its number in the team calls for with the one it was
+// last bound to in this call, and asks the operating system only when they
+// differ, so a region whose team is placed as the last one was costs no
+// system call. A
 // region that is not placed (Unplaced) returns its threads to the call's
 // starting mask, so a shot team or a calibration after placed passes runs
 // where it would have without them.
@@ -76,6 +87,22 @@ struct TeamChoice {
 
 class PlacementContext;
 
+// The L3 domains as one starting mask sees them, shared by every call that
+// starts on that mask (placement.cpp keeps the last one built).
+//   masks       each domain's processors within the mask, one mask each
+//   capacity    how many processors each domain offers in the mask
+//   cpus        with per_core: every domain's processors in binding order,
+//               domain d's from cpus[first_cpu[d]], capacity[d] of them
+//   per_core    the cores were read and cover every processor in the mask
+struct DomainLayout {
+    std::vector<unsigned long> start_mask;
+    std::vector<std::vector<unsigned long>> masks;
+    std::vector<int> capacity;
+    std::vector<std::size_t> cpus;
+    std::vector<int> first_cpu;
+    bool per_core = false;
+};
+
 // The calling thread's placement for the length of a call, or null outside one.
 inline thread_local PlacementContext* t_placement = nullptr;
 
@@ -113,17 +140,25 @@ public:
     bool placed() const noexcept { return status_ == PlacementStatus::Placed; }
     std::uint64_t failures() const noexcept { return failures_.load(std::memory_order_relaxed); }
 
-    // The domain (0 .. domains - 1) of thread `t` of a team of `threads` under
-    // `layout`, or -1 for Unplaced.
-    int domain_of(TeamLayout layout, int t, int threads) const noexcept;
+    // Where thread `t` of a team of `threads` under `layout` is bound, or -1
+    // for Unplaced: d < domains for a whole domain (past the domain's
+    // processors, or without per-core order), domains + i for the layout's
+    // cpus[i].
+    int target_of(TeamLayout layout, int t, int threads) const noexcept;
 
     // True when Packed and Spread put a team of `threads` in different places,
     // so both are worth timing.
     bool layouts_differ(int threads) const noexcept;
 
+    // The most processors one domain offers in the calling thread's mask.
+    int domain_threads() const noexcept;
+
+    // True when threads are bound one to a processor (the cores were read).
+    bool per_core() const noexcept { return layout_ && layout_->per_core; }
+
     // Used by enter_region_placed.
     std::uint64_t epoch() const noexcept { return epoch_; }
-    bool bind_calling_thread(int domain, bool first_in_call) noexcept;
+    bool bind_calling_thread(int target, bool first_in_call) noexcept;
 
 private:
     void count_threads(TeamLayout layout, int threads, int* counts) const noexcept;
@@ -131,9 +166,7 @@ private:
 
     PlacementStatus status_ = PlacementStatus::Unavailable;
     std::uint64_t epoch_ = 0;
-    std::size_t mask_bytes_ = 0;
-    std::vector<std::vector<unsigned long>> domain_masks_;  // one per domain, mask_bytes_ each
-    std::vector<int> capacity_;                             // processors per domain in the mask
+    std::shared_ptr<const DomainLayout> layout_;            // null unless Placed
     std::vector<unsigned long> start_mask_;                 // the calling thread's mask at the start
     std::mutex mutex_;
     std::vector<long> touched_;                             // thread ids this call bound
