@@ -60,7 +60,10 @@ public:
         // Whether the statevector and density-matrix backends place their
         // teams' threads on L3 domains; see StatevectorSimulator::Options::
         // thread_placement.
-        ThreadPlacement thread_placement = ThreadPlacement::Automatic;
+        ThreadPlacement thread_placement = ThreadPlacement::Auto;
+        // Whether the statevector backend settles its automatic team per
+        // circuit; see StatevectorSimulator::Options::team_settling.
+        TeamSettling team_settling = TeamSettling::Auto;
         // The memory cap, passed to whichever backend the run reaches; see
         // StatevectorSimulator::Options::max_memory_mb. 0 is automatic.
         uint64_t max_memory_mb = 0;

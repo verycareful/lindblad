@@ -901,6 +901,12 @@ struct ThreadingCosts {
 //                       domain), and a placed thread was bound to its whole
 //                       domain instead. Always false when placement is not
 //                       Placed.
+//   team_settling       whether the run's team and fusion plan were settled on
+//                       the circuit's own passes, and if not, why
+//                       (TeamSettlingStatus).
+//   settling_candidates the (team, layout) pairs the settling weighs for this
+//                       circuit: the measured sweep's candidates within a
+//                       factor of its fastest; 0 where the run has none.
 struct KernelTeamUse {
     std::string pass_class;
     std::uint64_t decisions = 0;
@@ -918,7 +924,7 @@ enum class TeamRule { Grain, Auto };
 // ThreadPlacement / PlacementStatus - binding a team's threads to L3 domains
 // =============================================================================
 // ThreadPlacement is the option (StatevectorSimulator::Options::
-// thread_placement and the density-matrix simulator's): Automatic times each
+// thread_placement and the density-matrix simulator's): Auto times each
 // kind of pass with its team packed into the fewest L3 domains and spread
 // evenly over them and keeps the faster, None leaves every thread where the
 // operating system puts it.
@@ -941,7 +947,7 @@ enum class TeamRule { Grain, Auto };
 //                         region, whose own regions run on one thread.
 //   Unavailable           this platform has no way to bind threads, or the
 //                         L3 domains could not be read.
-enum class ThreadPlacement { Automatic, None };
+enum class ThreadPlacement { Auto, None };
 
 enum class PlacementStatus {
     Placed,
@@ -954,6 +960,71 @@ enum class PlacementStatus {
     Unavailable,
 };
 
+// =============================================================================
+// TeamSettling / TeamSettlingStatus - the team and fusion plan settled per
+// circuit
+// =============================================================================
+// The automatic team of a state size comes from a sweep of mixed passes timed
+// at each candidate team (TeamModel); the sweep is not the circuit, and the
+// fusion plan follows the team it is timed on. Settling takes the sweep's
+// candidates within a factor of its fastest, builds each one's fusion plan on
+// that team, times a sample of each plan's own passes, and keeps the fastest
+// (team, layout) for every later run of a circuit of the same structure in the
+// process: the same gates on the same qubits in the same order, the same shot
+// count and execution path, the same fusion options and thread limit; angles
+// and matrix entries are not part of it, so a variational loop settles once.
+// The plan itself is always built from the circuit run, on the settled team.
+//
+// TeamSettling is the option (StatevectorSimulator::Options::team_settling):
+//   Auto       the default and the fastest: a circuit runs on the sweep's
+//              team until the time spent running circuits of its structure
+//              in this process reaches what settling costs, then settles
+//              once. The plan can change at that run, and seeded results
+//              with it in the last bits (a fused block rounds differently
+//              from its gates); team_settling reports the run it happened
+//              on.
+//   FirstCall  settles at the first run of each structure, so every run of
+//              it in the process has the same team and plan and repeats the
+//              same bits; each new structure pays the settling once, up front.
+//   Off        every circuit keeps the sweep's team.
+//
+// TeamSettlingStatus is what a run did:
+//   SettledNow            this run settled the circuit's team before its
+//                         first gate and ran on the winner.
+//   Settled               an earlier run settled it; this run took that team.
+//   Pending               Auto: the circuit's runs have not yet repaid
+//                         settling; this run took the sweep's team.
+//   Busy                  another thread was settling the same circuit; this
+//                         run took the sweep's team.
+//   OneCandidate          the sweep left one candidate within the factor (or
+//                         had no figure for the state size): nothing to weigh.
+//   ParallelShots         a run sampled shot by shot whose shots may run on
+//                         a team of threads: a pass then runs on one shot
+//                         thread's team, which the settling does not time.
+//   Off                   team_settling was Off.
+//   GrainRule             min_amplitudes_per_thread was set: no automatic team.
+//   PinnedCosts           threading_costs was set: the team comes from those
+//                         costs and nothing is timed.
+//   InsideParallelRegion  the run was called from a thread of a parallel
+//                         region, whose own regions run on one thread.
+//   Unsupported           the backend settles nothing (every backend but the
+//                         statevector simulator).
+enum class TeamSettling { Auto, FirstCall, Off };
+
+enum class TeamSettlingStatus {
+    SettledNow,
+    Settled,
+    Pending,
+    Busy,
+    OneCandidate,
+    ParallelShots,
+    Off,
+    GrainRule,
+    PinnedCosts,
+    InsideParallelRegion,
+    Unsupported,
+};
+
 struct ExecutionReport {
     std::size_t threads_available = 0;
     std::size_t parallel_grain = 0;
@@ -963,6 +1034,8 @@ struct ExecutionReport {
     PlacementStatus placement = PlacementStatus::Unavailable;
     std::uint64_t placement_failures = 0;
     bool placement_per_core = false;
+    TeamSettlingStatus team_settling = TeamSettlingStatus::Unsupported;
+    int settling_candidates = 0;
 };
 
 // Mathematical constants (PI, INV_SQRT2, ...) live in constants.hpp, included

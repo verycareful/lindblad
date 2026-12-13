@@ -290,7 +290,8 @@ struct Options {
     FusionCosts fusion_costs;      // unset = measured on this machine
     FusionCalibration fusion_calibration = FusionCalibration::Hybrid;
     ThreadingCosts threading_costs;   // unset = measured on this machine
-    ThreadPlacement thread_placement = ThreadPlacement::Automatic;
+    ThreadPlacement thread_placement = ThreadPlacement::Auto;
+    TeamSettling team_settling = TeamSettling::Auto;
     bool record_phase_times = false;  // fill Result::phase_times
 };
 ```
@@ -315,9 +316,13 @@ struct Options {
   circuits run on it two to three times slower than on one domain. The two
   fastest teams are then timed again against each other in five alternating
   rounds, and the one faster in more rounds is kept for the rest of the
-  process. Every pass on a state of that size takes it: gates,
-  diagonal gates, dense blocks of any width, and the flat passes (a fill, a
-  sum, a collapse, the sampler's block sums). One team serves all passes
+  process. Every pass of a run on a state of that size takes it: gates,
+  diagonal gates, dense blocks of any width, the flat passes (a fill, a sum, a
+  collapse, the sampler's block sums), the run's passes over smaller arrays,
+  and the passes the fusion costs are timed on, so the fusion plan is priced
+  on the team that runs it. `team_settling` can then replace it, per circuit,
+  with a team timed on the circuit's own passes (see
+  [Team Settling](#team-settling)). One team serves all passes
   because a circuit's passes follow one another on the same state: a pass on a
   team of another size, or spread over other L3 domains, finds the amplitudes
   in caches its threads do not share and has to move them first. A dense block
@@ -437,7 +442,8 @@ struct Options {
 - **fusion_costs**: What the fusion pre-pass weighs when it chooses blocks (see [Gate Fusion](#gate-fusion-r117)): the cost of a pass of a dense block on $k$ qubits (`dense[k - 1]`), of a diagonal block of any width (`diagonal`), and of one CZ, CP or CCZ whose qubits are at 3 or above (`controlled_phase`), each in units of one single-qubit gate's pass over the state. Left unset (every entry zero, the default), they are measured on this machine the first time a run fuses. Set, nothing is measured: the values are used as given, so they can come from an earlier measurement or from your own knowledge of the machine, and they fix the fusion plan, so a seeded run gives the same bits on every run. A set value must have every entry the run uses (`dense[0]` to `dense[fusion_max_qubit - 1]`, `diagonal`, `controlled_phase`) finite and positive, else `run()` throws `lindblad::InvalidArgument`.
 - **fusion_calibration**: How unset `fusion_costs` are measured: `Hybrid` (the default), `OneThread` or `RunThreads`. `Hybrid` and `OneThread` take under half a second, once per process; `RunThreads` takes a few seconds the first time. See [Gate Fusion](#gate-fusion-r117) for what each measures and how they differ.
 - **threading_costs**: what a parallel region and a pass over a state cost on this machine, at a handful of team sizes (`ThreadingCosts`, see [Threading Costs](#threading-costs)). Default constructed, none are given and the automatic team times the passes itself (see `min_amplitudes_per_thread`). Set, `run()`, `simulate_circuit()` and `eval_expectation()` check the whole set at their start (the team sizes ascending from 1, one finite positive entry per team size in every vector, `shared`, `memory_bound` and `cold_region_seconds` either whole or empty) and throw `lindblad::InvalidArgument` naming what is wrong; the automatic team is then decided from this set alone, the team that minimises a region's cost plus the pass's time at that size, and nothing is timed. With `min_amplitudes_per_thread` above 0 no decision reads the costs. `measured_threading_costs` returns a set measured on this machine.
-- **thread_placement**: whether the automatic team also chooses where its threads run (`ThreadPlacement` in `lindblad/types.hpp`). `Automatic`, the default, times each state size's sweep with its team packed into the fewest L3 domains and spread evenly over them, keeps the faster together with the team size, and binds the team's threads to their domains while the pass runs; see [Thread Placement](#thread-placement). `None` leaves every thread where the operating system puts it.
+- **thread_placement**: whether the automatic team also chooses where its threads run (`ThreadPlacement` in `lindblad/types.hpp`). `Auto`, the default, times each state size's sweep with its team packed into the fewest L3 domains and spread evenly over them, keeps the faster together with the team size, and binds the team's threads to their domains while the pass runs; see [Thread Placement](#thread-placement). `None` leaves every thread where the operating system puts it.
+- **team_settling**: whether the automatic team is settled per circuit on the circuit's own passes (`TeamSettling` in `lindblad/types.hpp`; see [Team Settling](#team-settling)). `Auto`, the default and the fastest, settles a circuit once the time spent running circuits of its structure in the process repays the settling; seeded results can differ in the last bits between the runs before and after it. `FirstCall` settles at the first run of each structure, so every run of it repeats the same bits, and pays the settling up front. `Off` keeps the state size's team from the sweep. It applies where the team is automatic (`min_amplitudes_per_thread` 0, `threading_costs` unset); `Result::execution.team_settling` says what each run did.
 - **record_phase_times**: whether `run()` reports where its wall-clock time
   went, in `Result::phase_times` (see [Phase Times](#phase-times)). `false`,
   the default, reads no clock for it
@@ -550,7 +556,7 @@ What a region costs depends on where the operating system places the threads. Wi
 
 A team whose threads the operating system places on its own lands differently from one process to the next. A small team tends to be packed into one L3 domain and a large one split across them, and a pass over a state larger than one domain's L3 can run several times slower packed than spread, while one that fits a domain can run slower spread. On a part with two L3 domains of 32 MiB and 12 threads each, a 20-qubit statevector pass ran 2.2 times as long with six threads spread over both domains as with the six in one, and a 22-qubit one 5.4 times as long with twelve threads in one domain as spread; left to the operating system, the same twelve-thread run took between 127 and 312 ms from process to process.
 
-With `thread_placement` at `Automatic` the timing that chooses a state size's team (see `min_amplitudes_per_thread`) times every team size under two layouts, and the two fastest (team size, layout) pairs are timed again against each other as described there:
+With `thread_placement` at `Auto` the timing that chooses a state size's team (see `min_amplitudes_per_thread`) times every team size under two layouts, and the two fastest (team size, layout) pairs are timed again against each other as described there:
 
 - **Packed**: the domains filled in order, each up to the processors the calling thread may use in it, the team's thread numbers in contiguous blocks per domain.
 - **Spread**: the threads divided as evenly over the domains as their processors allow, again in contiguous blocks.
@@ -566,9 +572,38 @@ Placement applies only where all of these hold, and `Result::execution.placement
 - the caller has not bound OpenMP's threads itself with `OMP_PLACES` or `OMP_PROC_BIND` (`CallerBinding`: that binding is kept as it is);
 - the call is not itself made from a thread of a parallel region (`InsideParallelRegion`);
 - `min_amplitudes_per_thread` is 0 (`GrainRule` otherwise) and `threading_costs` is unset (`PinnedCosts` otherwise: those costs hold no figure for a layout);
-- `thread_placement` is `Automatic` (`Off` otherwise).
+- `thread_placement` is `Auto` (`Off` otherwise).
 
 Placement changes no arithmetic: every thread computes the same share of the state whatever domain it runs in. With the fusion plan fixed (`fusion_costs` set, or fusion off), seeded counts and the final state are identical with and without it. A measured fusion plan is timed under the run's placement, as under its thread limit, so it can differ between the two and the results with it in the last bits. Timing both layouts doubles what the first run at each new size costs to measure; a placed table is kept apart from an unplaced one, so a process that runs with and without placement measures each once.
+
+### Team Settling
+
+The team a state size gets comes from a sweep of mixed passes (see `min_amplitudes_per_thread`), and the sweep is not the circuit. On the circuits measured on a part with two L3 domains of 12 threads each, it ranked the circuit's fastest team second to fourth, and the fusion plan built on its team differed from the one the faster team builds. Settling weighs the sweep's candidates on the circuit itself and keeps the winner for the circuit's structure.
+
+How a circuit is settled:
+
+1. The candidates are the sweep's (team size, layout) pairs within twice the sweep's fastest time, at most four, the sweep's own choice first. With one candidate there is nothing to weigh (`OneCandidate`).
+2. Each candidate builds the run's fusion plan on its own team: the fusion costs are measured on that team (once per team, then cached for the process), and the plan is composed from them.
+3. Each plan is timed on the run's working state before the initial state is written, so settling takes no memory beyond the state the memory cap already counts. A plan whose walk takes about 20 ms or less is timed as a run spends it: its blocks composed again and every pass applied, per call. A longer plan is sampled: eight windows spread evenly along the plan, each of up to eight consecutive passes (one pass per window when the state is larger than twice every L3 together), the time scaled by the plan's passes over the sampled ones. Every candidate is timed the same way.
+4. Each candidate's stretch lasts at least 2 ms; three rounds then time every candidate once, the order rotated from round to round, and the lowest median wins (the sweep's choice on a tie).
+
+The winner is kept for every later run in the process of a circuit with the same structure: the same gates on the same qubits in the same order, the same conditions, the same shot count and execution path, the same fusion options, thread limit and team table. Angles and matrix entries are not part of it, so a variational loop that changes only its angles settles once. The plan itself is always built from the circuit being run, on the settled team. A settled structure is never forgotten.
+
+Every pass of a run, settled or not, runs on the run's one team: the passes over the state, the run's passes over smaller arrays (the sampler's, a reduction's partials) and the passes its fusion costs are timed on. A pass over a smaller array on that size's own team would switch teams between passes and move the amplitudes between the caches of the two teams' cores (qft n14 took 0.21 ms a run that way against 0.15 ms on one team).
+
+`team_settling` chooses when:
+
+- **Auto** (the default): a circuit runs on the sweep's team until the time spent running circuits of its structure in the process reaches what settling is estimated to cost (each candidate's timed stretches at the structure's last measured time per pass, plus a fusion calibration for each candidate whose costs are not yet measured), then settles once. This rent-or-buy rule never spends more than twice what the better of settling at once and never settling would have. The plan can change at the run that settles, and seeded results with it in the last bits: a fused block rounds differently from the gates it replaces. `Result::execution.team_settling` is `SettledNow` on that run.
+- **FirstCall**: settles at the first run of each structure, so every run of it in the process has the same team and plan and repeats the same bits. Each new structure pays the settling once, up front.
+- **Off**: every circuit keeps the sweep's team; its plan is still built on that team.
+
+Measured on that part, settling took about 0.7 s at 13 to 18 qubits, 0.6 to 1.0 s at 21 qubits and about 10 s at 26 qubits, and under `Auto` it fired after 0.6 to 1.0 s of runs at 13 to 18 qubits and after three runs at 26 qubits. Settled, a QFT on 14 qubits ran in 0.152 ms against 0.221 ms on the sweep's team, a 14-qubit scaling circuit in 0.183 against 0.242 ms, a 12-qubit Grover search in 270 against 322 ms, and a 26-qubit scaling circuit in 2420 against 2597 ms.
+
+What settling does not see:
+
+- A run sampled shot by shot whose shots may run on a team of threads (`max_parallel_shots` other than 1, more than one shot) is not settled (`ParallelShots`): its passes run on one shot thread's team, which the timing does not cover.
+- A cost a run pays at its call boundary is outside the timing. Placing a team binds its threads at the start of the call and restores them at its end; on a quantum volume circuit of 14 qubits that cost about 0.27 ms per call with twelve placed threads against 0.05 ms with six, so settling ranked the two teams level while whole runs took 0.91 and 0.65 ms.
+- It applies only where the team is automatic: `min_amplitudes_per_thread` 0 (`GrainRule` otherwise) and `threading_costs` unset (`PinnedCosts`), and not in a run called from a thread of a parallel region (`InsideParallelRegion`).
 
 ### Execution Report
 
@@ -582,6 +617,8 @@ Placement changes no arithmetic: every thread computes the same share of the sta
 - **placement**: a `PlacementStatus`: `Placed` when the run's teams were placed as their timing chose, otherwise why not (`Off`, `GrainRule`, `PinnedCosts`, `CallerBinding`, `OneDomain`, `InsideParallelRegion`, `Unavailable`; see [Thread Placement](#thread-placement)).
 - **placement_failures**: binds and restores the operating system refused. The threads concerned ran on as they were; a thread that ended before the call did is not counted.
 - **placement_per_core**: `true` when the run's placed threads were bound one to a logical processor, physical cores before their second hardware threads; `false` when the cores could not be read and each placed thread was bound to its whole domain, and whenever `placement` is not `Placed`. A pass that runs serially is a decision of one thread. A run called from a shot loop's own thread starts no team and records nothing.
+- **team_settling**: a `TeamSettlingStatus`: `SettledNow` when this run settled its circuit's team before its first gate, `Settled` when an earlier run had, `Pending` when the circuit's runs have not yet repaid settling under `TeamSettling::Auto`, `Busy` when another thread was settling the same circuit, and otherwise why nothing is settled (`OneCandidate`, `ParallelShots`, `Off`, `GrainRule`, `PinnedCosts`, `InsideParallelRegion`; see [Team Settling](#team-settling)). `Unsupported` on every other backend.
+- **settling_candidates**: how many (team, layout) pairs the settling weighs for the run's state size: the sweep's within twice its fastest, at most four. 0 where there is no automatic measured team.
 
 ### Workflow
 
@@ -662,9 +699,10 @@ Semantics are untouched by construction: `MEASURE` / `RESET` / `BARRIER`, classi
 - **Time**: $O(2^n k)$ where $k$ = number of instructions; $O(2^{2k})$ for $k$-qubit gates
 - **Space**: $O(2^n)$ for statevector
 - **Parallelization**: each gate and each pass over the state runs on a team of
-  OpenMP threads: under the default (`min_amplitudes_per_thread` of 0) the team
-  that costs least by the measured [threading costs](#threading-costs), under a
-  set value the grain rule (at least that many amplitudes per thread, counting
+  OpenMP threads: under the default (`min_amplitudes_per_thread` of 0) the
+  state size's measured team, or the team the circuit was settled on (see
+  [Team Settling](#team-settling)), or with `threading_costs` set the team that
+  costs least by those costs; under a set value the grain rule (at least that many amplitudes per thread, counting
   a pass that does less per amplitude than a one-qubit gate at half its size),
   and never more threads than `max_parallel_threads` allows. A pass whose team
   is one thread runs serially
@@ -814,7 +852,7 @@ struct Options {
     int max_parallel_threads = 0;                      // 0 = auto (all cores)
     std::size_t min_amplitudes_per_thread = 0;         // 0 = automatic
     ThreadingCosts threading_costs;                    // unset = measured on this machine
-    ThreadPlacement thread_placement = ThreadPlacement::Automatic;
+    ThreadPlacement thread_placement = ThreadPlacement::Auto;
     uint64_t max_memory_mb = 0;                        // MiB; 0 = automatic
     PrefixReuse prefix_reuse = PrefixReuse::Hardware;
     int max_parallel_shots = 0;                        // shot threads; 0 = automatic, 1 = serial
@@ -894,7 +932,7 @@ With `threading_costs` set nothing is timed, and the team is decided for each pa
 
 Results do not depend on the team. A pass writes each entry from one thread, and the trace is a sum in fixed segments (a number of segments that depends on the register's width alone, partials folded in segment order), so a run's final matrix, counts and expectation values have the same bits on one thread and on every thread, under every rule. `expectation_value_sparse` is that sum; a reduction clause would have left its order to the OpenMP runtime.
 
-`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go across threads, each thread's passes run on that thread alone and record nothing. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)).
+`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go across threads, each thread's passes run on that thread alone and record nothing. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)). `team_settling` is `Unsupported`: the density-matrix simulator settles nothing per circuit.
 
 ### DensityMatrixSimulator Workflow
 

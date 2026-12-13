@@ -19,6 +19,7 @@
 #include "lindblad/detail/sv_groups.hpp"
 #include "lindblad/detail/sv_runs.hpp"
 #include "lindblad/detail/sv_sampler.hpp"
+#include "lindblad/detail/sv_settle.hpp"
 #include "lindblad/detail/sv_timing.hpp"
 #include "lindblad/detail/team_model.hpp"
 #include "lindblad/detail/threading_model.hpp"
@@ -790,13 +791,30 @@ struct FusionMeasure {
 };
 
 // The cache entry's key and the size of its calibration state for a run of n
-// qubits under the calling thread's limits.
+// qubits under the calling thread's limits. Under a team model the team the
+// run's passes are pinned to (TeamModel::set_run_choice) is part of it: the
+// passes are timed on that team, and every team the settling weighs prices
+// its own plan.
 FusionCostKey sv_fusion_key(int n, FusionCalibration calibration, int* m) {
     *m = sv_fusion_calibration_qubits(n);
     const std::size_t threads =
         calibration == FusionCalibration::OneThread ? 1 : hw::available_threads();
-    return {static_cast<int>(calibration), threads, detail::parallel_grain(), *m,
-            detail::t_team_model != nullptr ? 1 : 0};
+    int model = 0;
+    if (const detail::TeamModel* tm = detail::t_team_model) {
+        const detail::TeamChoice pinned = tm->run_choice();
+        model = pinned.threads > 0 ? detail::encode_cell(pinned.threads, pinned.layout) : 1;
+    }
+    return {static_cast<int>(calibration), threads, detail::parallel_grain(), *m, model};
+}
+
+// Whether the costs for a run of n qubits, dense blocks up to max_k, are
+// measured already under the calling thread's limits.
+bool sv_fusion_costs_cached(int n, int max_k, FusionCalibration calibration) {
+    int m = 0;
+    const FusionCostKey key = sv_fusion_key(n, calibration, &m);
+    std::lock_guard<std::mutex> lock(sv_fusion_cost_mutex());
+    const auto it = sv_fusion_cost_cache().find(key);
+    return it != sv_fusion_cost_cache().end() && it->second.widest >= max_k;
 }
 
 // One H pass over a state of n qubits, from an H pass over 2^m amplitudes: the
@@ -1280,6 +1298,303 @@ private:
     PhaseTimes times_{};
 };
 
+// =============================================================================
+// SvPlan - the circuit a run executes: the fusion plan, built on the run's team
+// =============================================================================
+// The fusion part of run(), shared with the settling below, which builds one
+// plan per team it weighs. Unset fusion costs are measured, when this process
+// has not measured them for the run's team yet, on the working state before
+// it is written: no memory beyond the state the budget already counts. A
+// buffer measured on is no longer |0...0>, which used_buffer says, and the
+// caller writes the initial state over it. Under the automatic rule a short
+// reading of the H pass comes first: when no stretch could repay composing
+// its blocks, nothing more is measured and the circuit runs as written.
+struct SvPlan {
+    std::optional<QuantumCircuit> fused;  // empty: the circuit runs as written
+    bool used_buffer = false;
+    double calibration_seconds = 0.0;     // spent measuring fusion costs; 0 when cached
+    // What composed the plan, so the settling can compose it again as a run does.
+    bool composed = false;
+    FusionCosts costs;
+    std::optional<FusionPricing> pricing;
+};
+
+//   fuse             = fusion is enabled and some stretch holds a pair
+//   engagement_named = Options::fusion_threshold > 0
+//   runs             = how often the plan's stretches run (FusionRuns)
+//   work             = the run's working state, written only by measurements
+SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, bool fuse,
+                     bool engagement_named, const FusionRuns& runs, Statevector& work,
+                     PhaseClock& clock) {
+    using Clock = std::chrono::steady_clock;
+    const StatevectorSimulator::Options& options = sim.options;
+    SvPlan out;
+    FusionCosts fusion_costs = options.fusion_costs;
+    std::optional<FusionPricing> pricing;
+    if (fuse && fusion_costs.unset()) {
+        const auto c0 = Clock::now();
+        bool used = false;
+        if (!engagement_named) {
+            const double h_estimate = sv_fusion_h_estimate(
+                circuit.n_qubits, options.fusion_calibration, work.real_parts, work.imag_parts,
+                &used);
+            out.used_buffer = out.used_buffer || used;
+            fuse = sv_fusion_may_pay(sim, circuit, options.fusion_max_qubit, h_estimate, runs);
+        }
+        if (fuse) {
+            const bool cached = sv_fusion_costs_cached(circuit.n_qubits, options.fusion_max_qubit,
+                                                       options.fusion_calibration);
+            used = false;
+            const FusionMeasure measure = sv_fusion_costs(
+                circuit.n_qubits, options.fusion_max_qubit, options.fusion_calibration,
+                work.real_parts, work.imag_parts, &used);
+            out.used_buffer = out.used_buffer || used;
+            fusion_costs = measure.costs;
+            if (!engagement_named)
+                pricing = sv_fusion_pricing(sim, measure.h_seconds, options.fusion_max_qubit);
+            if (!cached)
+                out.calibration_seconds = std::chrono::duration<double>(Clock::now() - c0).count();
+        }
+    }
+    clock.charge(&PhaseTimes::setup);
+    if (fuse) {
+        out.fused = sv_fuse_circuit(sim, circuit, options.fusion_max_qubit, fusion_costs,
+                                    pricing ? &*pricing : nullptr, runs);
+        out.composed = true;
+        out.costs = fusion_costs;
+        out.pricing = pricing;
+        clock.charge(&PhaseTimes::fusion);
+    }
+    return out;
+}
+
+// =============================================================================
+// Settling - the run's team chosen on the circuit's own passes (sv_settle.hpp)
+// =============================================================================
+// Each candidate team builds its plan on itself (its fusion costs timed on
+// it), and each plan is timed on the working state in one of two ways:
+//
+//   whole    a plan whose walk is estimated at no more than kSettleWholeSeconds
+//            is timed as a run spends it: its blocks composed again and every
+//            pass walked, per call. A run composes its plan on every call, on
+//            the calling thread, and that thread shares its core with the
+//            team's waiting threads when the team fills a domain's SMT
+//            siblings: on qv n14 composing took 0.59 ms beside a twelve-thread
+//            team packed on one domain and 0.41 ms beside six, while the
+//            passes differed by 0.03 ms. Timing the passes alone ranked the
+//            two teams 2 percent apart, and the run differed by 1.4 times.
+//   sampled  a longer plan, where composing is a small part of a run, is
+//            sampled: up to kSettleWindows windows spread evenly along the
+//            plan, each of up to kSettleWindowPasses consecutive passes, so
+//            that a pass meets the amplitudes where the pass before it left
+//            them, as in the run. A state larger than kSettleMemoryOverLlc
+//            times every L3 together has every pass bound by memory and
+//            nothing carried in cache between passes, and a window is one
+//            pass, so that a sample stays a few passes long. A call times
+//            every window once; the time per call scaled by the plan's passes
+//            over the sampled ones estimates one walk of the plan, so plans of
+//            different lengths compare.
+//
+// The way is chosen once, from the sweep's candidate, and holds for every
+// candidate, so that all are timed alike. A run sampled shot by shot weighs
+// its passes as one walk of the plan.
+//
+// Each candidate's stretch length is fixed once (calls_to_fill, kSettleStretch
+// seconds at least), then kSettleRounds rounds time every candidate once, the
+// order rotated from round to round so drift falls on all alike; the lowest
+// median wins, the sweep's own choice on a tie.
+constexpr int kSettleWindows = 8;
+constexpr int kSettleWindowPasses = 8;
+constexpr int kSettleRounds = 3;
+static_assert(kSettleRounds % 2 == 1, "an odd number of rounds has a middle one");
+constexpr double kSettleStretch = 2e-3;
+constexpr std::size_t kSettleMemoryOverLlc = 2;
+constexpr double kSettleWholeSeconds = 20e-3;
+
+// Where a plan's passes are and how the sample walks them.
+struct SettleSample {
+    std::vector<std::size_t> passes;  // instruction indices that pass over the state
+    std::vector<std::size_t> starts;  // the windows' first entries in `passes`
+    std::size_t length = 0;           // passes per window
+    double scale = 0.0;               // passes in the plan over passes per call
+};
+
+bool sv_pass_over_state(const Instruction& inst) {
+    using GT = Instruction::GateType;
+    return inst.type != GT::MEASURE && inst.type != GT::RESET && inst.type != GT::BARRIER &&
+           !inst.has_condition && inst.param_exprs.empty();
+}
+
+bool sv_state_memory_bound(int n) {
+    const double llc = static_cast<double>(hw::llc_bytes()) * static_cast<double>(hw::llc_instances());
+    return llc > 0.0 && std::ldexp(static_cast<double>(SV_BYTES_PER_AMP), n) >
+                            static_cast<double>(kSettleMemoryOverLlc) * llc;
+}
+
+// The windows a plan of `count` passes is sampled in.
+//   count       = passes in the plan
+//   memory_bound = the state outgrows the caches (one pass per window)
+void sv_sample_windows(std::size_t count, bool memory_bound, std::size_t* windows,
+                       std::size_t* length) {
+    *windows = std::min<std::size_t>(kSettleWindows, count);
+    *length = *windows == 0 ? 0
+              : memory_bound ? 1
+                             : std::max<std::size_t>(1, std::min<std::size_t>(kSettleWindowPasses,
+                                                                               count / *windows));
+}
+
+SettleSample sv_settle_sample(const QuantumCircuit& exec, bool memory_bound) {
+    SettleSample s;
+    for (std::size_t i = 0; i < exec.instructions.size(); ++i)
+        if (sv_pass_over_state(exec.instructions[i])) s.passes.push_back(i);
+    std::size_t windows = 0;
+    sv_sample_windows(s.passes.size(), memory_bound, &windows, &s.length);
+    for (std::size_t w = 0; w < windows; ++w) s.starts.push_back(w * s.passes.size() / windows);
+    if (windows > 0)
+        s.scale = static_cast<double>(s.passes.size()) / static_cast<double>(windows * s.length);
+    return s;
+}
+
+// What settling a run's key costs, for SettleRegistry::ticket, before any of
+// it is spent: the candidates, how many of them still need fusion costs
+// measured on their team, and the sample's length on the run's own circuit.
+detail::SettleCostInputs sv_settle_cost(const QuantumCircuit& circuit,
+                                        const std::vector<detail::TeamChoice>& candidates,
+                                        bool measures_costs,
+                                        const StatevectorSimulator::Options& options,
+                                        detail::TeamModel& model) {
+    detail::SettleCostInputs in;
+    in.candidates = candidates.size();
+    in.sample_seconds_floor = kSettleStretch;
+    in.stretches_per_candidate = 2 + kSettleRounds;  // calls_to_fill takes up to two stretches
+    std::size_t count = 0;
+    for (const Instruction& inst : circuit.instructions) count += sv_pass_over_state(inst) ? 1 : 0;
+    std::size_t windows = 0, length = 0;
+    sv_sample_windows(count, sv_state_memory_bound(circuit.n_qubits), &windows, &length);
+    in.sample_passes = windows * length;
+    if (measures_costs) {
+        const detail::TeamChoice keep = model.run_choice();
+        for (const detail::TeamChoice& c : candidates) {
+            model.set_run_choice(c);
+            if (!sv_fusion_costs_cached(circuit.n_qubits, options.fusion_max_qubit,
+                                        options.fusion_calibration))
+                ++in.uncalibrated;
+        }
+        model.set_run_choice(keep);
+    }
+    return in;
+}
+
+struct SettleOutcome {
+    SvPlan plan;
+    detail::TeamChoice winner;
+    double calibration_seconds = 0.0;  // the dearest single calibration it made
+};
+
+// Settles the run's team among `candidates` (the sweep's shortlist, its own
+// choice first) and leaves the model pinned to the winner, whose plan it
+// returns. The working state is overwritten (plan.used_buffer).
+SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& circuit,
+                             const std::vector<detail::TeamChoice>& candidates, bool fuse,
+                             bool engagement_named, const FusionRuns& runs, Statevector& work,
+                             PhaseClock& clock, detail::TeamModel& model) {
+    struct Candidate {
+        detail::TeamChoice choice;
+        SvPlan plan;
+        SettleSample sample;
+        long calls = 1;
+        std::vector<double> rounds;
+    };
+    std::vector<Candidate> cand(candidates.size());
+    SettleOutcome out;
+    const bool memory_bound = sv_state_memory_bound(circuit.n_qubits);
+    for (std::size_t i = 0; i < cand.size(); ++i) {
+        cand[i].choice = candidates[i];
+        model.set_run_choice(candidates[i]);
+        cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, work, clock);
+        out.calibration_seconds = std::max(out.calibration_seconds, cand[i].plan.calibration_seconds);
+        cand[i].sample =
+            sv_settle_sample(cand[i].plan.fused ? *cand[i].plan.fused : circuit, memory_bound);
+    }
+
+    std::size_t winner = 0;
+    const bool timed = std::all_of(cand.begin(), cand.end(),
+                                   [](const Candidate& c) { return !c.sample.starts.empty(); });
+    if (timed) {
+        // Every amplitude the same finite value: no pass meets a denormal, and
+        // the gates are unitary, so the values stay that size.
+        const detail::CalibrationKernels fill{work.real_parts, work.imag_parts, circuit.n_qubits};
+        std::size_t current = 0;
+        bool whole = false;
+        auto call = [&] {
+            const Candidate& c = cand[current];
+            const QuantumCircuit& exec = c.plan.fused ? *c.plan.fused : circuit;
+            if (whole) {
+                if (c.plan.composed) {
+                    std::optional<QuantumCircuit> again = sv_fuse_circuit(
+                        sim, circuit, sim.options.fusion_max_qubit, c.plan.costs,
+                        c.plan.pricing ? &*c.plan.pricing : nullptr, runs);
+                    (void)again;
+                }
+                for (const std::size_t i : c.sample.passes)
+                    sim.apply_instruction(work, exec.instructions[i], {Validation::Ignore});
+                return;
+            }
+            for (const std::size_t start : c.sample.starts)
+                for (std::size_t j = 0; j < c.sample.length; ++j)
+                    sim.apply_instruction(work, exec.instructions[c.sample.passes[start + j]],
+                                          {Validation::Ignore});
+        };
+        // The way: one sampled call of the sweep's candidate, scaled to a walk.
+        {
+            using Clock = std::chrono::steady_clock;
+            model.set_run_choice(cand[0].choice);
+            fill.fill();
+            call();
+            const auto t0 = Clock::now();
+            call();
+            const double walk = std::chrono::duration<double>(Clock::now() - t0).count() *
+                                cand[0].sample.scale;
+            whole = walk <= kSettleWholeSeconds;
+        }
+        if (whole)
+            for (Candidate& c : cand) c.sample.scale = 1.0;
+        for (std::size_t i = 0; i < cand.size(); ++i) {
+            model.set_run_choice(cand[i].choice);
+            current = i;
+            fill.fill();
+            cand[i].calls = detail::calls_to_fill(call, kSettleStretch);
+        }
+        for (int r = 0; r < kSettleRounds; ++r) {
+            for (std::size_t j = 0; j < cand.size(); ++j) {
+                const std::size_t i = (j + static_cast<std::size_t>(r)) % cand.size();
+                model.set_run_choice(cand[i].choice);
+                current = i;
+                cand[i].rounds.push_back(detail::seconds_per_call(call, cand[i].calls) *
+                                         cand[i].sample.scale);
+            }
+        }
+        double best = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < cand.size(); ++i) {
+            std::vector<double>& v = cand[i].rounds;
+            std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+            const double median = v[v.size() / 2];
+            if (median < best) {
+                best = median;
+                winner = i;
+            }
+        }
+    }
+    model.set_run_choice(cand[winner].choice);
+    out.plan = std::move(cand[winner].plan);
+    out.plan.used_buffer = out.plan.used_buffer || timed ||
+                           std::any_of(cand.begin(), cand.end(),
+                                       [](const Candidate& c) { return c.plan.used_buffer; });
+    out.winner = cand[winner].choice;
+    clock.charge(&PhaseTimes::setup);
+    return out;
+}
+
 }  // namespace
 
 // Every field of Options, for a failed run's record.
@@ -1351,6 +1666,9 @@ static void record_options(detail::FailureCollector& failure,
                                      sizes += (sizes.empty() ? "" : ",") + std::to_string(t);
                                  return sizes;
                              }());
+    failure.add_option("team_settling", o.team_settling == TeamSettling::Auto        ? "Auto"
+                                        : o.team_settling == TeamSettling::FirstCall ? "FirstCall"
+                                                                                     : "Off");
     failure.add_option("record_phase_times", option_value(o.record_phase_times));
 }
 
@@ -1526,44 +1844,101 @@ StatevectorSimulator::Result StatevectorSimulator::run(
 
         auto t_start = std::chrono::high_resolution_clock::now();
 
+        if (fuse && !engagement_named) {
+            fuse = sv_fusion_has_pair(circuit, options.fusion_max_qubit);
+        }
+
+        // The run's team (see the sv_settle.hpp header). Under the automatic
+        // team every pass over the run's state, and the fusion calibration's
+        // passes, run on one team: the state size's from the sweep, or the
+        // team this circuit's structure was settled on. The fusion plan is
+        // therefore priced on the team that runs it.
+        TeamSettlingStatus settle_status = TeamSettlingStatus::GrainRule;
+        int settle_candidates = 0;
+        std::optional<detail::SettleKey> settle_key;
+        detail::SettleTicket ticket;
+        std::vector<detail::TeamChoice> shortlist;
+        detail::TeamModel* const model = team_model ? team_model->model() : nullptr;
+        if (model == nullptr) {
+            settle_status = TeamSettlingStatus::GrainRule;
+        } else if (!model->measured()) {
+            settle_status = TeamSettlingStatus::PinnedCosts;
+        } else if (detail::inside_parallel_region()) {
+            settle_status = TeamSettlingStatus::InsideParallelRegion;
+        } else {
+            shortlist = model->shortlist(detail::gate_work(std::size_t{1} << circuit.n_qubits));
+            if (!shortlist.empty()) model->set_run_choice(shortlist.front());
+            settle_candidates = static_cast<int>(shortlist.size());
+            if (options.team_settling == TeamSettling::Off) {
+                settle_status = TeamSettlingStatus::Off;
+            } else if (per_shot && shots > 1 && options.max_parallel_shots != 1) {
+                settle_status = TeamSettlingStatus::ParallelShots;
+            } else if (shortlist.size() < 2) {
+                settle_status = TeamSettlingStatus::OneCandidate;
+            } else {
+                detail::SettleKeyBuilder kb;
+                kb.add_structure(circuit);
+                kb.add(static_cast<std::uint64_t>(shots));
+                kb.add(per_shot ? 1 : 0);
+                kb.add(static_cast<std::uint64_t>(fusion_runs.prefix != fusion_runs.after ? 1 : 0));
+                kb.add(fuse ? 1 : 0);
+                kb.add(engagement_named ? 1 : 0);
+                kb.add(static_cast<std::uint64_t>(options.fusion_max_qubit));
+                kb.add(static_cast<std::uint64_t>(options.fusion_threshold));
+                kb.add(static_cast<std::uint64_t>(options.fusion_calibration));
+                kb.add(options.fusion_costs.unset() ? 0 : 1);
+                kb.add(observed ? 1 : 0);
+                kb.add(hw::available_threads());
+                kb.add(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(model->table())));
+                settle_key = kb.key();
+                ticket = detail::SettleRegistry::instance().ticket(
+                    *settle_key, options.team_settling,
+                    sv_settle_cost(circuit, shortlist, fuse && options.fusion_costs.unset(),
+                                   options, *model));
+                switch (ticket.step) {
+                    case detail::SettleStep::UseSettled:
+                        model->set_run_choice(ticket.settled);
+                        settle_status = TeamSettlingStatus::Settled;
+                        break;
+                    case detail::SettleStep::Settle:
+                        settle_status = TeamSettlingStatus::SettledNow;
+                        break;
+                    case detail::SettleStep::Pending:
+                        settle_status = TeamSettlingStatus::Pending;
+                        break;
+                    case detail::SettleStep::Busy:
+                        settle_status = TeamSettlingStatus::Busy;
+                        break;
+                }
+            }
+        }
+
         bool fresh = false;
         if (!sv_work || sv_work->n_qubits != circuit.n_qubits) {
             sv_work = std::make_unique<Statevector>(circuit.n_qubits, options.qubit_limit);
             fresh = true;
         }
-        // Unset fusion costs are measured, when this process has not measured
-        // them yet, on the working state before it is written: no memory
-        // beyond the state the budget already counts. A buffer measured on is
-        // no longer |0...0>, so it is cleared below whatever the plan. Under
-        // the automatic rule a short reading of the H pass comes first: when
-        // no stretch could repay composing its blocks, nothing more is
-        // measured and the circuit runs as written.
-        FusionCosts fusion_costs = options.fusion_costs;
-        std::optional<FusionPricing> pricing;
-        if (fuse && !engagement_named) {
-            fuse = sv_fusion_has_pair(circuit, options.fusion_max_qubit);
+        // The plan: the settled winner's when this run settles, else built on
+        // the team pinned above (sv_build_plan says what it measures, and on
+        // what).
+        SvPlan built;
+        if (ticket.step == detail::SettleStep::Settle) {
+            detail::SettleGuard guard(*settle_key);
+            SettleOutcome settled = sv_settle_team(*this, circuit, shortlist, fuse,
+                                                   engagement_named, fusion_runs, *sv_work,
+                                                   clock, *model);
+            guard.done(settled.winner);
+            detail::SettleRegistry::instance().charge_calibration(*settle_key,
+                                                                  settled.calibration_seconds);
+            built = std::move(settled.plan);
+        } else {
+            built = sv_build_plan(*this, circuit, fuse, engagement_named, fusion_runs, *sv_work,
+                                  clock);
+            if (settle_key)
+                detail::SettleRegistry::instance().charge_calibration(*settle_key,
+                                                                      built.calibration_seconds);
         }
-        if (fuse && fusion_costs.unset()) {
-            bool used = false;
-            if (!engagement_named) {
-                const double h_estimate = sv_fusion_h_estimate(
-                    circuit.n_qubits, options.fusion_calibration, sv_work->real_parts,
-                    sv_work->imag_parts, &used);
-                if (used) fresh = false;
-                fuse = sv_fusion_may_pay(*this, circuit, options.fusion_max_qubit, h_estimate,
-                                         fusion_runs);
-            }
-            if (fuse) {
-                used = false;
-                const FusionMeasure measure = sv_fusion_costs(
-                    circuit.n_qubits, options.fusion_max_qubit, options.fusion_calibration,
-                    sv_work->real_parts, sv_work->imag_parts, &used);
-                if (used) fresh = false;
-                fusion_costs = measure.costs;
-                if (!engagement_named)
-                    pricing = sv_fusion_pricing(*this, measure.h_seconds, options.fusion_max_qubit);
-            }
-        }
+        if (built.used_buffer) fresh = false;
         // Writes |0...0> for the default plan, so a reused buffer is cleared on
         // the same call that seeds a supplied initial state. A buffer just
         // constructed already holds |0...0>, and clearing it again would be a
@@ -1598,17 +1973,15 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         // preserves measures, conditions, and their ordering by construction,
         // so the classification is identical.
         const QuantumCircuit* exec = &circuit;
-        clock.charge(&PhaseTimes::setup);
-        if (fuse) {
-            std::optional<QuantumCircuit> fused = sv_fuse_circuit(
-                *this, circuit, options.fusion_max_qubit, fusion_costs,
-                pricing ? &*pricing : nullptr, fusion_runs);
-            if (fused) {
-                fused_storage = std::move(*fused);
-                exec = &fused_storage;
-            }
-            clock.charge(&PhaseTimes::fusion);
+        if (built.fused) {
+            fused_storage = std::move(*built.fused);
+            exec = &fused_storage;
         }
+        clock.charge(&PhaseTimes::setup);
+        // The run's own time, from here to the end, is what a pending key is
+        // charged (SettleRegistry::charge): the settling and the measurements
+        // above are not the circuit's.
+        const auto t_charged = std::chrono::steady_clock::now();
 
         // Anchors resolve against the circuit that actually executes, which is
         // the fused one when fusion survived the check above. This is where an
@@ -1936,6 +2309,15 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         auto t_end = std::chrono::high_resolution_clock::now();
         result.simulation_time_seconds =
             std::chrono::duration<double>(t_end - t_start).count();
+        if (settle_key && (settle_status == TeamSettlingStatus::Pending ||
+                           settle_status == TeamSettlingStatus::Busy)) {
+            double walks = 1.0;
+            if (per_shot) walks = static_cast<double>(shots);
+            detail::SettleRegistry::instance().charge(
+                *settle_key,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_charged).count(),
+                walks * static_cast<double>(exec->instructions.size()));
+        }
 
         // The working buffer becomes Result::final_state: nothing is copied,
         // and the next run of this width on this thread allocates its own
@@ -1969,6 +2351,8 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         if (placement)
             placement->fill_report(result.execution, options.min_amplitudes_per_thread > 0,
                                    !options.threading_costs.unset());
+        result.execution.team_settling = settle_status;
+        result.execution.settling_candidates = settle_candidates;
 
     } catch (...) {
         // The failure path: whatever the run had computed goes into the

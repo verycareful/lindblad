@@ -50,6 +50,14 @@ constexpr double kStretchSeconds = 2e-3;
 
 constexpr const char* kContext = "team model";
 
+// The settling's candidates: the sweep's within kShortlistRatio of its fastest,
+// at most kShortlistMax. The sweep ranks a circuit's fastest team second to
+// fourth on the circuits measured, never slower than 1.6 times the sweep's
+// fastest; past four candidates the settling's cost grows with no candidate
+// seen to win.
+constexpr double kShortlistRatio = 2.0;
+constexpr std::size_t kShortlistMax = 4;
+
 // The measured sweep: kSweepGates one-qubit gates, one diagonal gate and one
 // dense block of kSweepDenseQubits per call, the mix of a fused circuit (the
 // fusion pre-pass builds blocks of up to fusion_max_qubit, 5 by default, and
@@ -128,6 +136,34 @@ double TeamTable::reachable_cache_bytes(int t) const noexcept {
     return llc_bytes_ * static_cast<double>(std::min(llc_instances_, std::max<std::size_t>(needed, 1)));
 }
 
+int TeamTable::window_bucket(const SvWork& work) const noexcept {
+    const int widest = widest_window_qubits(llc_bytes_ * static_cast<double>(llc_instances_));
+    const int bucket = work.amplitudes == 0 ? 0 : static_cast<int>(std::bit_width(work.amplitudes)) - 1;
+    return std::min(bucket, widest);
+}
+
+std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t room_bytes) {
+    std::vector<TeamChoice> out;
+    if (!costs_.unset()) return out;
+    const TeamChoice kept = team(work, room_bytes);
+    if (kept.threads <= 0) return out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int m = window_bucket(work);
+    if (m < 1 || m >= kAmplitudeBuckets) return out;
+    std::vector<Offer> ranked = offers_[static_cast<std::size_t>(m)];
+    out.push_back(kept);
+    if (ranked.empty()) return out;
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const Offer& a, const Offer& b) { return a.seconds < b.seconds; });
+    const double limit = ranked.front().seconds * kShortlistRatio;
+    for (const Offer& o : ranked) {
+        if (out.size() >= kShortlistMax || !(o.seconds <= limit)) break;
+        if (o.choice.threads == kept.threads && o.choice.layout == kept.layout) continue;
+        out.push_back(o.choice);
+    }
+    return out;
+}
+
 int TeamTable::compute(const SvWork& work, std::uint64_t room_bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     return costs_.unset() ? compute_measured(work, room_bytes) : compute_from_costs(work);
@@ -150,9 +186,7 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
     // A placed table is timed only where placement is in force; a call
     // without it that reaches one (none should) leaves the cell for later.
     if (placed_ && !placement_in_force()) return kCellRetry;
-    const int widest = widest_window_qubits(llc_bytes_ * static_cast<double>(llc_instances_));
-    const int bucket = work.amplitudes == 0 ? 0 : static_cast<int>(std::bit_width(work.amplitudes)) - 1;
-    const int m = std::min(bucket, widest);
+    const int m = window_bucket(work);
     // A state of one amplitude has no pass to time.
     if (m < 1) return kCellNoFigure;
     std::int16_t& shared = uniform_[static_cast<std::size_t>(m)];
@@ -208,6 +242,8 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
     const int domain_threads = placed_ ? t_placement->domain_threads() : 0;
     std::vector<TeamLayout> layouts;
     CellRunoff runoff;
+    std::vector<Offer>& offers = offers_[static_cast<std::size_t>(m)];
+    offers.clear();
     for (const int team : sizes) {
         if (team > limit_) break;
         layouts.assign(1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced);
@@ -217,7 +253,9 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);
             calls = 0;
-            runoff.offer(team, layout, fastest(kRounds, kStretchSeconds, sweep)[0]);
+            const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
+            runoff.offer(team, layout, seconds);
+            offers.push_back({TeamChoice{team, layout}, seconds});
         }
     }
     const TeamChoice kept = runoff.sweep_best().threads == 0

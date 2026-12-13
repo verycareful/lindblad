@@ -62,9 +62,12 @@ Fields and defaults:
   `StatevectorSimulator::Options::min_amplitudes_per_thread` and
   `DensityMatrixSimulator::Options::min_amplitudes_per_thread`). The other
   backends have no passes of this kind
-- `thread_placement = ThreadPlacement::Automatic`: whether the statevector and
+- `thread_placement = ThreadPlacement::Auto`: whether the statevector and
   density-matrix backends bind their teams' threads to L3 domains (see
   `StatevectorSimulator::Options::thread_placement`)
+- `team_settling = TeamSettling::Auto`: whether the statevector backend
+  settles its automatic team per circuit on the circuit's own passes (see
+  `StatevectorSimulator::Options::team_settling`)
 - `max_memory_mb = 0`: the most memory a run may use, in MiB (2^20 bytes); 0
   is automatic, the memory the machine reports available (see
   [The memory cap](failures.md#the-memory-cap)). Passed to whichever backend

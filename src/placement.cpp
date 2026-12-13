@@ -370,7 +370,7 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
 // =============================================================================
 
 ScopedPlacement::ScopedPlacement(ThreadPlacement option)
-    : context_(std::make_unique<PlacementContext>(option == ThreadPlacement::Automatic)),
+    : context_(std::make_unique<PlacementContext>(option == ThreadPlacement::Auto)),
       previous_(t_placement) {
     t_placement = context_.get();
 }

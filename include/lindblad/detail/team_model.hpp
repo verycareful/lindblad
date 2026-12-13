@@ -60,6 +60,12 @@
 //                minimises the region's cost plus the pass's time, from those
 //                costs alone; nothing is measured.
 //
+// The sweep's ranking is kept with the cell: shortlist() gives the candidates
+// within kShortlistRatio of the fastest, the run-off's winner first, for the
+// settling that weighs them on a circuit's own passes (sv_settle.hpp). A
+// call's TeamModel can then pin the team of every pass of the call
+// (set_run_choice), whatever its class and size.
+//
 // A cell with no figure (no L3 size detected, a figure missing from costs the
 // caller set, a state of one amplitude) takes the grain rule; the
 // execution report counts those.
@@ -188,6 +194,14 @@ public:
         return decode_cell(value);
     }
 
+    // The (team, layout) candidates of the measured sweep for a state of
+    // `work.amplitudes`, the cell's own choice first and then the others by
+    // sweep time, each within kShortlistRatio of the fastest and at most
+    // kShortlistMax of them. Measures the cell first when it is unknown, as
+    // team() does. Empty for a table made from costs, or where the cell holds
+    // no figure.
+    std::vector<TeamChoice> shortlist(const SvWork& work, std::uint64_t room_bytes);
+
     // The costs a table made from costs decides by; empty for a measured one.
     const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
 
@@ -210,7 +224,13 @@ private:
                static_cast<std::size_t>(bucket);
     }
 
+    struct Offer {
+        TeamChoice choice;
+        double seconds;
+    };
+
     int compute(const SvWork& work, std::uint64_t room_bytes);
+    int window_bucket(const SvWork& work) const noexcept;
     int compute_measured(const SvWork& work, std::uint64_t room_bytes);
     int compute_from_costs(const SvWork& work);
     double reachable_cache_bytes(int t) const noexcept;
@@ -225,6 +245,8 @@ private:
     // The team and layout (encode_cell) a state of each window size was timed
     // to run its passes on, shared by every class (see compute_measured).
     std::array<std::int16_t, kAmplitudeBuckets> uniform_{};
+    // Every candidate's sweep time at each window size, in the order timed.
+    std::array<std::vector<Offer>, kAmplitudeBuckets> offers_{};
     std::unique_ptr<std::atomic<std::int16_t>[]> cells_;
 };
 
@@ -236,7 +258,31 @@ public:
     TeamModel(std::shared_ptr<TeamTable> table, std::uint64_t room_bytes)
         : table_(std::move(table)), room_(room_bytes), limit_(static_cast<int>(hw::available_threads())) {}
 
-    TeamChoice team(const SvWork& work) { return table_->team(work, room_); }
+    TeamChoice team(const SvWork& work) {
+        if (run_choice_.threads > 0) return run_choice_;
+        return table_->team(work, room_);
+    }
+
+    // The sweep's candidates for a state of `work.amplitudes` (TeamTable::
+    // shortlist), with this call's room.
+    std::vector<TeamChoice> shortlist(const SvWork& work) { return table_->shortlist(work, room_); }
+
+    // Pins the team of every pass of the call to `choice`, or lifts the pin
+    // (threads 0). The run's passes over its state, its passes over smaller
+    // arrays (the sampler's, a reduction's partials) and the fusion
+    // calibration's then all run on one team. A run whose passes over smaller
+    // arrays took their own size's team switched teams between passes, which
+    // moves the amplitudes between the caches of the two teams' cores: qft
+    // n14 took 0.21 ms a run that way against 0.15 ms on one team.
+    void set_run_choice(TeamChoice choice) noexcept { run_choice_ = choice; }
+    TeamChoice run_choice() const noexcept { return run_choice_; }
+
+    // True when the table is measured (not made from costs).
+    bool measured() const noexcept { return table_->costs() == nullptr; }
+
+    // The table, as an identity: one per thread limit, processors and
+    // placement, alive for the process.
+    const TeamTable* table() const noexcept { return table_.get(); }
 
     // One decision, for the execution report: the pass class, the team it got
     // and its layout, and whether the grain rule decided because the table
@@ -268,6 +314,7 @@ private:
     std::shared_ptr<TeamTable> table_;
     std::uint64_t room_;
     int limit_;
+    TeamChoice run_choice_{0, TeamLayout::Unplaced};
     std::array<Use, kSvClasses> use_{};
 };
 
@@ -290,6 +337,9 @@ public:
 
     // Writes what the call decided into `report`.
     void fill_report(ExecutionReport& report) const;
+
+    // The call's model, or null when the grain rule decides.
+    TeamModel* model() const noexcept { return model_.get(); }
 
 private:
     std::unique_ptr<TeamModel> model_;

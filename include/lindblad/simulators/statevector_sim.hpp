@@ -173,7 +173,7 @@ public:
         ThreadingCosts threading_costs;
 
         // Whether the automatic team also chooses where its threads run
-        // (ThreadPlacement in types.hpp). Automatic, the default, times each
+        // (ThreadPlacement in types.hpp). Auto, the default, times each
         // kind of pass with its team packed into the fewest L3 domains and
         // spread evenly over them, keeps the faster with the team size, and
         // binds the team's threads to their domains while the pass runs;
@@ -189,7 +189,20 @@ public:
         // either way. A measured fusion plan is timed under the run's
         // placement, as under its thread limit, so it can differ and the
         // results with it in the last bits.
-        ThreadPlacement thread_placement = ThreadPlacement::Automatic;
+        ThreadPlacement thread_placement = ThreadPlacement::Auto;
+
+        // Whether the automatic team is settled per circuit on the circuit's
+        // own passes (TeamSettling in types.hpp). Auto, the default and the
+        // fastest, settles a circuit's team and fusion plan once the time spent
+        // running circuits of its structure in this process repays the
+        // settling; seeded results can then differ in the last bits from the
+        // runs before it, and Result::execution.team_settling names the run
+        // that settled. FirstCall settles at the first run of each structure,
+        // so every run of it repeats the same bits, and pays the settling up
+        // front. Off keeps the state size's team from the sweep. Applies where
+        // the team is automatic: min_amplitudes_per_thread 0 and
+        // threading_costs unset.
+        TeamSettling team_settling = TeamSettling::Auto;
 
         // Whether run() reports where its time went, in Result::phase_times
         // (PhaseTimes in types.hpp). Off reads no clock for it; on reads a few

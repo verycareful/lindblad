@@ -170,7 +170,7 @@ public:
         // Whether the automatic team also chooses where its threads run; see
         // StatevectorSimulator::Options::thread_placement. A width's passes are
         // timed under both layouts with the team sizes and share the fastest.
-        ThreadPlacement thread_placement = ThreadPlacement::Automatic;
+        ThreadPlacement thread_placement = ThreadPlacement::Auto;
         // The most memory a run may use, in MiB (2^20 bytes). 0, the default,
         // is automatic: the memory this machine reports available, or
         // FALLBACK_MEMORY_CAP_MB when it gives no coherent reading.
