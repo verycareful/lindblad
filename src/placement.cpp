@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <mutex>
 #include <unordered_map>
 
 #ifdef _OPENMP
@@ -78,19 +79,69 @@ bool set_mask(long tid, const std::vector<unsigned long>& mask) noexcept {
                                reinterpret_cast<const cpu_set_t*>(mask.data())) == 0;
 }
 
-// Threads bound by a call that has not ended, with the mask each goes back to
-// and how many such calls bound it.
-struct Held {
-    std::vector<unsigned long> mask;
-    int calls = 0;
+// An OpenMP worker's kept binding. `where` is written under bindings_mutex()
+// and read by its own thread without it.
+//   where   the processor (>= 0), a whole domain (kWholeDomain), or kFree
+//   layout  the layout it was bound under; its start mask is what a release
+//           gives back
+constexpr int kFree = -1;
+constexpr int kWholeDomain = -2;
+struct Worker {
+    Worker();
+    ~Worker();
+    long tid = 0;
+    bool seen = false;
+    std::atomic<int> where{kFree};
+    std::shared_ptr<const DomainLayout> layout;
 };
-std::mutex& held_mutex() {
-    static std::mutex m;
-    return m;
+
+// Which worker is bound to each processor. Never freed: workers can end after
+// the process's statics do.
+std::mutex& bindings_mutex() {
+    static std::mutex* const m = new std::mutex;
+    return *m;
 }
-std::unordered_map<long, Held>& held() {
-    static std::unordered_map<long, Held> h;
-    return h;
+std::unordered_map<int, Worker*>& workers_by_cpu() {
+    static auto* const w = new std::unordered_map<int, Worker*>;
+    return *w;
+}
+
+// Takes `w` off its processor's record. Under bindings_mutex().
+void forget(Worker& w) noexcept {
+    const int cpu = w.where.load(std::memory_order_relaxed);
+    if (cpu >= 0) {
+        const auto it = workers_by_cpu().find(cpu);
+        if (it != workers_by_cpu().end() && it->second == &w) workers_by_cpu().erase(it);
+    }
+    w.where.store(kFree, std::memory_order_relaxed);
+}
+
+Worker::Worker() : tid(this_thread_id()) {}
+Worker::~Worker() {
+    std::lock_guard<std::mutex> lock(bindings_mutex());
+    forget(*this);
+}
+Worker& this_worker() {
+    thread_local Worker w;
+    return w;
+}
+
+// Releases the worker bound to `cpu`, unless it is `self`. Under
+// bindings_mutex(). False when the operating system refused. A process made by
+// fork holds its parent's records without the threads they name, whose ids
+// still belong to the parent: they are dropped, never acted on.
+bool vacate(int cpu, const Worker* self) noexcept {
+    static pid_t owner = ::getpid();
+    if (const pid_t now = ::getpid(); now != owner) {
+        workers_by_cpu().clear();
+        owner = now;
+    }
+    const auto it = workers_by_cpu().find(cpu);
+    if (it == workers_by_cpu().end() || it->second == self) return true;
+    Worker& other = *it->second;
+    if (!set_mask(other.tid, other.layout->start_mask)) return false;
+    forget(other);
+    return true;
 }
 
 #endif
@@ -99,8 +150,8 @@ std::unordered_map<long, Held>& held() {
 // allocates nothing after the first time.
 thread_local std::vector<int> t_counts;
 
-// Scratch for a one-processor mask, per thread.
-thread_local std::vector<unsigned long> t_one_cpu;
+// Scratch for the mask of a bind, per thread.
+thread_local std::vector<unsigned long> t_mask;
 
 }  // namespace
 
@@ -228,7 +279,11 @@ PlacementContext::PlacementContext(bool enabled) {
 #endif
 }
 
-PlacementContext::~PlacementContext() { restore(); }
+PlacementContext::~PlacementContext() {
+#if defined(__linux__)
+    if (caller_bound_) (void)set_mask(0, start_mask_);
+#endif
+}
 
 void PlacementContext::count_threads(TeamLayout layout, int threads, int* counts) const noexcept {
     const std::vector<int>& capacity = layout_->capacity;
@@ -307,65 +362,101 @@ int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
     return -1;
 }
 
-bool PlacementContext::bind_calling_thread(int target, bool first_in_call) noexcept {
-#if defined(__linux__)
-    const long tid = this_thread_id();
-    if (first_in_call) {
-        try {
-            {
-                std::lock_guard<std::mutex> lock(held_mutex());
-                Held& h = held()[tid];
-                if (h.calls++ == 0) h.mask = start_mask_;
-            }
-            std::lock_guard<std::mutex> lock(mutex_);
-            touched_.push_back(tid);
-        } catch (...) {
-            // No memory for the record: the thread is left as it is, so there
-            // is nothing to restore.
-            failures_.fetch_add(1, std::memory_order_relaxed);
-            return false;
-        }
-    }
+// The mask `target` stands for and the one processor it holds (*cpu, or -1).
+// False when there is no memory for it.
+bool PlacementContext::mask_of(int target, std::vector<unsigned long>& mask, int* cpu) const noexcept {
     const std::size_t domains = layout_->masks.size();
-    bool ok = false;
-    if (target < 0) {
-        ok = set_mask(0, start_mask_);
-    } else if (static_cast<std::size_t>(target) < domains) {
-        ok = set_mask(0, layout_->masks[static_cast<std::size_t>(target)]);
-    } else {
-        // One processor: the mask is built in this thread's scratch, so a
-        // bind allocates nothing after the thread's first.
-        const std::size_t cpu = layout_->cpus[static_cast<std::size_t>(target) - domains];
-        std::vector<unsigned long>& one = t_one_cpu;
-        one.assign(start_mask_.size(), 0);
-        one[cpu / kBitsPerWord] = 1ul << (cpu % kBitsPerWord);
-        ok = set_mask(0, one);
+    *cpu = -1;
+    try {
+        if (target < 0) {
+            mask = start_mask_;
+        } else if (static_cast<std::size_t>(target) < domains) {
+            mask = layout_->masks[static_cast<std::size_t>(target)];
+        } else {
+            const std::size_t c = layout_->cpus[static_cast<std::size_t>(target) - domains];
+            mask.assign(start_mask_.size(), 0);
+            mask[c / kBitsPerWord] = 1ul << (c % kBitsPerWord);
+            *cpu = static_cast<int>(c);
+        }
+    } catch (...) {
+        return false;
     }
-    if (ok) return true;
+    return true;
+}
+
+void PlacementContext::bind_caller(int target) noexcept {
+#if defined(__linux__)
+    int cpu = -1;
+    bool ok = mask_of(target, t_mask, &cpu);
+    if (ok && cpu >= 0) {
+        std::lock_guard<std::mutex> lock(bindings_mutex());
+        ok = vacate(cpu, nullptr);
+    }
+    if (ok && set_mask(0, t_mask)) {
+        caller_bound_ = target >= 0;
+        return;
+    }
     failures_.fetch_add(1, std::memory_order_relaxed);
-    return false;
 #else
     (void)target;
-    (void)first_in_call;
-    return false;
 #endif
 }
 
-void PlacementContext::restore() noexcept {
+void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
 #if defined(__linux__)
-    if (touched_.empty()) return;
-    std::lock_guard<std::mutex> lock(held_mutex());
-    for (const long tid : touched_) {
-        auto it = held().find(tid);
-        if (it == held().end()) continue;
-        if (--it->second.calls > 0) continue;
-        // A thread that has ended since cannot be restored and needs no
-        // restoring.
-        if (!set_mask(tid, it->second.mask) && errno != ESRCH)
-            failures_.fetch_add(1, std::memory_order_relaxed);
-        held().erase(it);
+    Worker& w = this_worker();
+    const bool seen = w.seen;
+    w.seen = true;
+    const int where = w.where.load(std::memory_order_acquire);
+    if (target < 0 && where == kFree && seen) return;
+    int cpu = -1;
+    if (!mask_of(target, t_mask, &cpu)) {
+        failures_.fetch_add(1, std::memory_order_relaxed);
+        return;
     }
-    touched_.clear();
+    // Where it already is: nothing to ask, unless something outside the
+    // library has moved the thread since.
+    if (cpu >= 0 && where == cpu && w.layout == layout_ && (!first_in_call || ::sched_getcpu() == cpu))
+        return;
+    t_may_hold_binding = true;
+    std::lock_guard<std::mutex> lock(bindings_mutex());
+    bool ok = cpu < 0 || vacate(cpu, &w);
+    if (ok && cpu >= 0) {
+        // Recorded before the bind: a binding with no record could not be
+        // released when another thread needs the processor.
+        try {
+            workers_by_cpu()[cpu] = &w;
+        } catch (...) {
+            ok = false;
+        }
+    }
+    if (ok && set_mask(0, t_mask)) {
+        if (w.where.load(std::memory_order_relaxed) != cpu) forget(w);
+        if (target >= 0) {
+            w.layout = layout_;
+            w.where.store(cpu >= 0 ? cpu : kWholeDomain, std::memory_order_release);
+        }
+        return;
+    }
+    if (cpu >= 0 && w.where.load(std::memory_order_relaxed) != cpu) {
+        const auto it = workers_by_cpu().find(cpu);
+        if (it != workers_by_cpu().end() && it->second == &w) workers_by_cpu().erase(it);
+    }
+    failures_.fetch_add(1, std::memory_order_relaxed);
+#else
+    (void)target;
+    (void)first_in_call;
+#endif
+}
+
+void release_kept_binding() noexcept {
+#if defined(__linux__)
+    Worker& w = this_worker();
+    if (w.where.load(std::memory_order_acquire) == kFree) return;
+    std::lock_guard<std::mutex> lock(bindings_mutex());
+    if (w.where.load(std::memory_order_relaxed) == kFree) return;
+    // Refused, it stays recorded and is asked again in the next region.
+    if (set_mask(0, w.layout->start_mask)) forget(w);
 #endif
 }
 
@@ -374,19 +465,17 @@ void PlacementContext::restore() noexcept {
 // =============================================================================
 namespace {
 
-// Binds the calling thread to `want` (PlacementContext::target_of) unless this
-// call last bound it there.
-void bind_if_moved(PlacementContext& c, int want) noexcept {
+// Takes the calling thread, number `t` of its team, to `want`
+// (PlacementContext::target_of) unless this call last took it there. Thread 0
+// of a region opened outside any other is the thread that made the call.
+void bind_if_moved(PlacementContext& c, int t, int want) noexcept {
     Bound& b = t_bound;
     const bool first = b.epoch != c.epoch();
-    if (first) {
-        if (want < 0) return;  // never bound in this call, and none asked for
-    } else if (b.target == want) {
-        return;
-    }
+    if (!first && b.target == want) return;
     b.epoch = c.epoch();
     b.target = want;
-    c.bind_calling_thread(want, first);
+    if (t != 0) c.bind_worker(want, first);
+    else if (!first || want >= 0) c.bind_caller(want);
 }
 
 }  // namespace
@@ -397,7 +486,8 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
 #ifdef _OPENMP
     if (omp_get_level() != 1) return;
     PlacementContext& c = *region.context;
-    bind_if_moved(c, c.target_of(region.layout, omp_get_thread_num(), omp_get_num_threads()));
+    const int t = omp_get_thread_num();
+    bind_if_moved(c, t, c.target_of(region.layout, t, omp_get_num_threads()));
 #else
     (void)region;
 #endif
@@ -415,7 +505,7 @@ void park_leftover_workers(const TeamChoice& next) noexcept {
 #pragma omp parallel num_threads(limit)
     {
         const int t = omp_get_thread_num();
-        if (t >= next.threads) bind_if_moved(c, c.parking_of(next, t - next.threads));
+        if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads));
     }
 #else
     (void)next;

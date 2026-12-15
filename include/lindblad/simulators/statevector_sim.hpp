@@ -177,8 +177,9 @@ public:
         // kind of pass with its team packed into the fewest L3 domains and
         // spread evenly over them, keeps the faster with the team size, and
         // binds the team's threads to their domains while the pass runs;
-        // every thread is back on the calling thread's mask when the call
-        // returns. It applies where the operating system allows binding
+        // the calling thread is back on its own mask when the call returns,
+        // and OpenMP's worker threads stay bound for the next call until a
+        // library region that is not placed uses them. It applies where the operating system allows binding
         // (Linux), the calling thread may run on two or more L3 domains, the
         // caller has not bound OpenMP's threads itself (OMP_PLACES,
         // OMP_PROC_BIND), min_amplitudes_per_thread is 0 and threading_costs

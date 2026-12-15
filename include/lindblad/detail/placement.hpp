@@ -43,29 +43,46 @@
 // domain's processors (a team larger than the mask), and every thread where
 // the cores cannot be read, is bound to the whole domain.
 //
-// Every parallel region of a call is entered through enter_region (its master
-// takes region_placement before the region starts). A thread compares the
-// processor (or domain) its number in the team calls for with the one it was
-// last bound to in this call, and asks the operating system only when they
-// differ, so a region whose team is placed as the last one was costs no
-// system call. A
-// region that is not placed (Unplaced) returns its threads to the call's
-// starting mask, so a shot team or a calibration after placed passes runs
-// where it would have without them.
+// Every parallel region of the library is entered through enter_region (its
+// master takes region_placement before the region starts). A thread compares
+// the processor (or domain) its number in the team calls for with the one it
+// was last bound to, and asks the operating system only when they differ, so
+// a region whose team is placed as the last one was costs no system call.
 //
-// A call holds a ScopedPlacement. Ending, it gives every thread it bound back
-// the calling thread's mask as the call began: threads the OpenMP runtime
-// started while the calling thread was bound inherit that binding, so a
-// thread's own mask at its first binding is not its original. Two calls
-// running side by side (a batch on several threads) may share threads: a
-// thread is restored when the last call that bound it ends.
+// The calling thread is bound for the length of the call: a ScopedPlacement
+// puts it back on the mask it had when the call began. A thread started
+// afterwards inherits its mask, so a calling thread left on one processor
+// would put every later thread of the program there.
+//
+// OpenMP's worker threads keep their binding when the call returns, and the
+// next call that wants them where they are binds nothing: binding and
+// restoring eleven workers on every call cost about 0.02 ms, a tenth of a
+// 14-qubit QFT. What a kept binding may not do:
+//   - stay in a region that is not placed. A worker entering one (an Unplaced
+//     region of a placed call, or any region of a call without placement) is
+//     given back the mask of the call that bound it first.
+//   - share a processor with another kept one. Layouts differ between calls,
+//     so a processor can be wanted while a worker of an earlier layout is
+//     still bound to it: that worker is released first.
+//   - outlive a change of the calling thread's mask. Bindings are made from
+//     the mask read at the start of the call, and a worker is released to
+//     that mask.
+//   - be taken on trust. A worker's first region of a call checks that it
+//     runs on the processor it is recorded on, and binds again when something
+//     else moved it.
+// A parallel region of the caller's own is out of the library's reach: its
+// workers run where the last placed call left them, one to a processor.
+//
+// A worker the OpenMP runtime starts while the calling thread is bound may
+// inherit that binding, so a worker not seen before is given the call's mask
+// in its first region when that region is not placed.
 //
 // Placement needs Linux (sched_setaffinity), the L3 domains (hw::llc_domains),
 // two or more of them in the calling thread's mask, no OpenMP binding of the
 // caller's own (OMP_PLACES, OMP_PROC_BIND), and a call that is not itself one
-// thread of a parallel region. A bind or restore that the operating system
-// refuses is counted for the execution report and the thread runs on as it
-// was; a restore of a thread that has since ended is not a failure.
+// thread of a parallel region. A bind or release that the operating system
+// refuses in a placed call is counted for the execution report; the thread
+// runs on as it was and is asked again in the next call.
 
 #include "lindblad/types.hpp"
 
@@ -73,7 +90,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <vector>
 
 namespace lindblad {
@@ -122,9 +138,17 @@ struct RegionPlacement {
 
 void enter_region_placed(const RegionPlacement& region) noexcept;
 
+// True once the thread has been a placed team's worker: it may hold a binding
+// kept from an earlier call.
+inline thread_local bool t_may_hold_binding = false;
+
+// Gives the calling thread's kept binding up, if it holds one.
+void release_kept_binding() noexcept;
+
 // Called first by every thread of a region (master included).
 inline void enter_region(const RegionPlacement& region) noexcept {
     if (region.context != nullptr) enter_region_placed(region);
+    else if (t_may_hold_binding) release_kept_binding();
 }
 
 // Moves the OpenMP workers a team of `next` leaves out to the L3 domains that
@@ -141,7 +165,7 @@ inline void enter_region(const RegionPlacement& region) noexcept {
 void park_leftover_workers(const TeamChoice& next) noexcept;
 
 // =============================================================================
-// PlacementContext - one call's domains and the threads it bound
+// PlacementContext - one call's domains and the calling thread's binding
 // =============================================================================
 class PlacementContext {
 public:
@@ -180,26 +204,28 @@ public:
 
     // Used by enter_region_placed and park_leftover_workers.
     std::uint64_t epoch() const noexcept { return epoch_; }
-    bool bind_calling_thread(int target, bool first_in_call) noexcept;
+    // Binds the thread that made the call to `target` (target_of), and one of
+    // its team's workers. Both count what the operating system refuses.
+    void bind_caller(int target) noexcept;
+    void bind_worker(int target, bool first_in_call) noexcept;
 
 private:
     void count_threads(TeamLayout layout, int threads, int* counts) const noexcept;
-    void restore() noexcept;
+    bool mask_of(int target, std::vector<unsigned long>& mask, int* cpu) const noexcept;
 
     PlacementStatus status_ = PlacementStatus::Unavailable;
     std::uint64_t epoch_ = 0;
     std::shared_ptr<const DomainLayout> layout_;            // null unless Placed
     std::vector<unsigned long> start_mask_;                 // the calling thread's mask at the start
-    std::mutex mutex_;
-    std::vector<long> touched_;                             // thread ids this call bound
+    bool caller_bound_ = false;
     std::atomic<std::uint64_t> failures_{0};
 };
 
 // =============================================================================
 // ScopedPlacement - placement for the length of one simulator call
 // =============================================================================
-// Makes a context the calling thread's and restores every thread it bound
-// when it ends, however the call ends. A context whose status is not Placed
+// Makes a context the calling thread's and gives the calling thread its mask
+// back when it ends, however the call ends. A context whose status is not Placed
 // binds nothing; it is installed all the same, so that a call nested in a
 // placed one (a simulator run from inside another's call on the same thread)
 // does not inherit the outer layout. The previous context comes back.

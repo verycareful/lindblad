@@ -892,7 +892,7 @@ struct ThreadingCosts {
 //                       evenly over them (spread); the rest ran unplaced.
 //   placement           whether the run could bind its teams' threads to L3
 //                       domains, and if not, why (PlacementStatus).
-//   placement_failures  binds and restores the operating system refused; the
+//   placement_failures  binds and releases the operating system refused; the
 //                       threads concerned ran on as they were.
 //   placement_per_core  true when the run placed its teams one thread to a
 //                       logical processor, a domain's physical cores before
