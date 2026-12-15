@@ -278,6 +278,27 @@ bool PlacementContext::layouts_differ(int threads) const noexcept {
     return packed != spread;
 }
 
+int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
+    if (team.layout == TeamLayout::Unplaced || !layout_) return -1;
+    const std::vector<int>& capacity = layout_->capacity;
+    std::vector<int>& counts = t_counts;
+    if (counts.size() < capacity.size()) counts.resize(capacity.size());
+    count_threads(team.layout, team.threads, counts.data());
+    int free = 0;
+    for (std::size_t d = 0; d < capacity.size(); ++d)
+        if (counts[d] == 0) free += capacity[d];
+    if (free == 0) return -1;
+    int slot = i % free;
+    for (std::size_t d = 0; d < capacity.size(); ++d) {
+        if (counts[d] != 0) continue;
+        if (slot < capacity[d])
+            return layout_->per_core ? static_cast<int>(capacity.size()) + layout_->first_cpu[d] + slot
+                                     : static_cast<int>(d);
+        slot -= capacity[d];
+    }
+    return -1;
+}
+
 bool PlacementContext::bind_calling_thread(int target, bool first_in_call) noexcept {
 #if defined(__linux__)
     const long tid = this_thread_id();
@@ -343,13 +364,11 @@ void PlacementContext::restore() noexcept {
 // =============================================================================
 // enter_region_placed
 // =============================================================================
-// Only a region opened outside any other is placed: a nested region runs on
-// the thread that opened it, which belongs to its outer team's layout.
-void enter_region_placed(const RegionPlacement& region) noexcept {
-#ifdef _OPENMP
-    if (omp_get_level() != 1) return;
-    PlacementContext& c = *region.context;
-    const int want = c.target_of(region.layout, omp_get_thread_num(), omp_get_num_threads());
+namespace {
+
+// Binds the calling thread to `want` (PlacementContext::target_of) unless this
+// call last bound it there.
+void bind_if_moved(PlacementContext& c, int want) noexcept {
     Bound& b = t_bound;
     const bool first = b.epoch != c.epoch();
     if (first) {
@@ -360,8 +379,38 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
     b.epoch = c.epoch();
     b.target = want;
     c.bind_calling_thread(want, first);
+}
+
+}  // namespace
+
+// Only a region opened outside any other is placed: a nested region runs on
+// the thread that opened it, which belongs to its outer team's layout.
+void enter_region_placed(const RegionPlacement& region) noexcept {
+#ifdef _OPENMP
+    if (omp_get_level() != 1) return;
+    PlacementContext& c = *region.context;
+    bind_if_moved(c, c.target_of(region.layout, omp_get_thread_num(), omp_get_num_threads()));
 #else
     (void)region;
+#endif
+}
+
+// =============================================================================
+// park_leftover_workers
+// =============================================================================
+void park_leftover_workers(const TeamChoice& next) noexcept {
+#ifdef _OPENMP
+    if (!placement_in_force()) return;
+    PlacementContext& c = *t_placement;
+    const int limit = omp_get_max_threads();
+    if (next.threads >= limit || c.parking_of(next, 0) < 0) return;
+#pragma omp parallel num_threads(limit)
+    {
+        const int t = omp_get_thread_num();
+        if (t >= next.threads) bind_if_moved(c, c.parking_of(next, t - next.threads));
+    }
+#else
+    (void)next;
 #endif
 }
 

@@ -123,6 +123,19 @@ inline void enter_region(const RegionPlacement& region) noexcept {
     if (region.context != nullptr) enter_region_placed(region);
 }
 
+// Moves the OpenMP workers a team of `next` leaves out to the L3 domains that
+// team does not use, so the team can be timed as it runs when it is the only
+// one. A worker waits for its next region by spinning (200 ms by default under
+// LLVM's OpenMP runtime), and one left over from a larger team waits on the
+// SMT sibling of a core the smaller team works on: on qv n14 a six-thread run
+// took 0.97 ms right after a twelve-thread one and 0.73 ms once the six
+// workers left over were elsewhere. Every worker up to the calling thread's
+// thread limit is moved; the region this takes costs 0.02 to 0.4 ms. Called
+// outside any parallel region. Does nothing without placement in force, for
+// an Unplaced team, for a team of the thread limit, and where the team uses
+// every domain: its leftover workers then have nowhere to go.
+void park_leftover_workers(const TeamChoice& next) noexcept;
+
 // =============================================================================
 // PlacementContext - one call's domains and the threads it bound
 // =============================================================================
@@ -153,10 +166,15 @@ public:
     // The most processors one domain offers in the calling thread's mask.
     int domain_threads() const noexcept;
 
+    // Where leftover worker `i` (0 for the first one past the team) waits while
+    // `team` runs: the processors of the domains the team does not use, in
+    // turn, or -1 when it uses every domain.
+    int parking_of(const TeamChoice& team, int i) const noexcept;
+
     // True when threads are bound one to a processor (the cores were read).
     bool per_core() const noexcept { return layout_ && layout_->per_core; }
 
-    // Used by enter_region_placed.
+    // Used by enter_region_placed and park_leftover_workers.
     std::uint64_t epoch() const noexcept { return epoch_; }
     bool bind_calling_thread(int target, bool first_in_call) noexcept;
 

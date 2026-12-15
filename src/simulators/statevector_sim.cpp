@@ -1403,6 +1403,12 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
 // seconds at least), then kSettleRounds rounds time every candidate once, the
 // order rotated from round to round so drift falls on all alike; the lowest
 // median wins, the sweep's own choice on a tie.
+//
+// Before a candidate's plan is built (its fusion costs are timed there) and
+// before each of its stretches, the workers its team leaves out are moved to
+// the L3 domains it does not use (park_leftover_workers). Left where a larger
+// candidate put them, they spin on the team's cores for longer than a stretch
+// lasts, and the smaller team is timed beside a load its runs do not have.
 constexpr int kSettleWindows = 8;
 constexpr int kSettleWindowPasses = 8;
 constexpr int kSettleRounds = 3;
@@ -1511,6 +1517,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
     for (std::size_t i = 0; i < cand.size(); ++i) {
         cand[i].choice = candidates[i];
         model.set_run_choice(candidates[i]);
+        detail::park_leftover_workers(candidates[i]);
         cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, work, clock);
         out.calibration_seconds = std::max(out.calibration_seconds, cand[i].plan.calibration_seconds);
         cand[i].sample =
@@ -1549,6 +1556,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
         {
             using Clock = std::chrono::steady_clock;
             model.set_run_choice(cand[0].choice);
+            detail::park_leftover_workers(cand[0].choice);
             fill.fill();
             call();
             const auto t0 = Clock::now();
@@ -1561,6 +1569,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
             for (Candidate& c : cand) c.sample.scale = 1.0;
         for (std::size_t i = 0; i < cand.size(); ++i) {
             model.set_run_choice(cand[i].choice);
+            detail::park_leftover_workers(cand[i].choice);
             current = i;
             fill.fill();
             cand[i].calls = detail::calls_to_fill(call, kSettleStretch);
@@ -1569,6 +1578,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
             for (std::size_t j = 0; j < cand.size(); ++j) {
                 const std::size_t i = (j + static_cast<std::size_t>(r)) % cand.size();
                 model.set_run_choice(cand[i].choice);
+                detail::park_leftover_workers(cand[i].choice);
                 current = i;
                 cand[i].rounds.push_back(detail::seconds_per_call(call, cand[i].calls) *
                                          cand[i].sample.scale);
