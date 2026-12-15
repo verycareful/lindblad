@@ -51,6 +51,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,11 @@ constexpr ThreadingParts operator|(ThreadingParts a, ThreadingParts b) {
 // available, sorted and distinct. Where the topology is unknown the machine is
 // one domain of every thread available, and the sizes are 1, 2, 4 and that.
 std::vector<int> threading_team_sizes();
+
+// How long after its last region an OpenMP worker is asleep, in seconds, read
+// from the runtime (its block time and a margin). Empty where the runtime does
+// not say, or where its workers never sleep.
+std::optional<double> worker_spin_seconds();
 
 // The bytes MemoryBound's scratch state takes, or 0 when it cannot be measured
 // on this machine (no L3 size detected).

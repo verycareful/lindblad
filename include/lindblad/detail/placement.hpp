@@ -159,10 +159,17 @@ inline void enter_region(const RegionPlacement& region) noexcept {
 // took 0.97 ms right after a twelve-thread one and 0.73 ms once the six
 // workers left over were elsewhere. Every worker up to the calling thread's
 // thread limit is moved; the region this takes costs 0.02 to 0.4 ms. Called
-// outside any parallel region. Does nothing without placement in force, for
-// an Unplaced team, for a team of the thread limit, and where the team uses
-// every domain: its leftover workers then have nowhere to go.
-void park_leftover_workers(const TeamChoice& next) noexcept;
+// outside any parallel region.
+//
+// Returns whether no leftover worker is left in the team's way: true when they
+// were moved or a team of the thread limit leaves none, false when there is
+// nowhere to move them (no placement in force, as on a machine with one L3
+// domain, or a team that uses every domain). The caller can then wait until
+// they sleep (worker_spin_seconds, threading_model.hpp).
+bool park_leftover_workers(const TeamChoice& next) noexcept;
+
+// What park_leftover_workers would return, without moving anything.
+bool leftover_workers_can_park(const TeamChoice& next) noexcept;
 
 // =============================================================================
 // PlacementContext - one call's domains and the calling thread's binding

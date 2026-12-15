@@ -496,19 +496,31 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
 // =============================================================================
 // park_leftover_workers
 // =============================================================================
-void park_leftover_workers(const TeamChoice& next) noexcept {
+bool leftover_workers_can_park(const TeamChoice& next) noexcept {
 #ifdef _OPENMP
-    if (!placement_in_force()) return;
-    PlacementContext& c = *t_placement;
+    if (next.threads >= omp_get_max_threads()) return true;
+    return placement_in_force() && t_placement->parking_of(next, 0) >= 0;
+#else
+    (void)next;
+    return true;
+#endif
+}
+
+bool park_leftover_workers(const TeamChoice& next) noexcept {
+#ifdef _OPENMP
+    if (!leftover_workers_can_park(next)) return false;
     const int limit = omp_get_max_threads();
-    if (next.threads >= limit || c.parking_of(next, 0) < 0) return;
+    if (next.threads >= limit) return true;
+    PlacementContext& c = *t_placement;
 #pragma omp parallel num_threads(limit)
     {
         const int t = omp_get_thread_num();
         if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads));
     }
+    return true;
 #else
     (void)next;
+    return true;
 #endif
 }
 

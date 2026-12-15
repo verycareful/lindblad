@@ -95,6 +95,7 @@ struct SettleCostInputs {
     double sample_seconds_floor = 0.0;    // the shortest timed stretch
     std::size_t sample_passes = 0;        // passes in one timed call
     int stretches_per_candidate = 0;      // the warm-up stretch and the rounds
+    double wait_seconds = 0.0;            // spent waiting for leftover workers to sleep
 };
 
 class SettleRegistry {

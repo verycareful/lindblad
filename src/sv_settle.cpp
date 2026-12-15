@@ -80,7 +80,7 @@ SettleTicket SettleRegistry::ticket(const SettleKey& key, TeamSettling mode,
             std::max(cost.sample_seconds_floor, e.pass_seconds * static_cast<double>(cost.sample_passes));
         const double estimate = static_cast<double>(cost.candidates) *
                                     static_cast<double>(cost.stretches_per_candidate) * stretch +
-                                static_cast<double>(cost.uncalibrated) * e.calibration_seconds;
+                                static_cast<double>(cost.uncalibrated) * e.calibration_seconds + cost.wait_seconds;
         now = e.accumulated_seconds >= estimate;
     }
     if (!now) return {SettleStep::Pending, {}};

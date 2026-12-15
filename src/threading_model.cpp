@@ -462,6 +462,12 @@ std::string bad_entries(const char* name, const std::vector<double>& v, std::siz
 
 std::vector<int> threading_team_sizes() { return sample_sizes(); }
 
+std::optional<double> worker_spin_seconds() {
+    const std::optional<int> block = read_block_time_ms();
+    if (!block_time_is_finite(block)) return std::nullopt;
+    return cold_wait_seconds(*block);
+}
+
 std::uint64_t threading_memory_scratch_bytes() {
     const int m = memory_scratch_qubits();
     return m == 0 ? 0 : static_cast<std::uint64_t>(kBytesPerAmplitude) << m;
