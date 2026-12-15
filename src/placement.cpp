@@ -115,7 +115,10 @@ namespace {
 // in binding order. Rank 0 of every core (cores by their lowest processor),
 // then rank 1, and so on, ranks counted over the core's allowed processors
 // only, so a mask that leaves one sibling of a core still puts that core in
-// the first round. Without a coherent core reading covering every allowed
+// the first round. In the first domain the siblings of its first core come
+// after everything else: thread 0 of every team, the calling thread, is bound
+// to that core, and between regions it does the call's serial work there
+// while the team's other threads wait by spinning. Without a coherent core reading covering every allowed
 // processor there is no order and threads bind to whole domains.
 std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long>& start_mask,
                                                  const std::vector<std::vector<std::size_t>>& domains) {
@@ -161,13 +164,18 @@ std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long
             list.push_back(cpu);
         }
         first.push_back(static_cast<int>(cpus.size()));
-        const std::size_t end = cpus.size() + here.size();
+        const std::vector<std::size_t>& callers = by_core[core_ids.front()];
+        const bool callers_last = first.size() == 1;
+        const std::size_t end =
+            cpus.size() + here.size() - (callers_last ? callers.size() - 1 : 0);
         for (std::size_t rank = 0; cpus.size() < end; ++rank) {
             for (const std::size_t c : core_ids) {
+                if (callers_last && rank > 0 && c == core_ids.front()) continue;
                 const std::vector<std::size_t>& list = by_core[c];
                 if (rank < list.size()) cpus.push_back(list[rank]);
             }
         }
+        if (callers_last) cpus.insert(cpus.end(), callers.begin() + 1, callers.end());
     }
     out->cpus = std::move(cpus);
     out->first_cpu = std::move(first);

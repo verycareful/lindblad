@@ -30,7 +30,11 @@
 //
 // Within its domain each thread is bound to one logical processor, by its
 // position in the domain's block: one processor of every physical core first,
-// then the cores' SMT siblings (hw::core_processors). A thread bound to the
+// then the cores' SMT siblings (hw::core_processors). The siblings of the
+// calling thread's core come last in its domain: the calling thread does the
+// call's serial work (composing a fused block, drawing samples) while the
+// team's other threads wait by spinning, and a thread spinning on its core
+// slowed that work by 1.5x (qv n14: 0.59 ms against 0.40). A thread bound to the
 // whole domain lets the operating system put two of a team's threads on one
 // core while another core idles, and a team of one domain's threads then pays
 // for the shared core at every region where its passes alternate (a sweep of
