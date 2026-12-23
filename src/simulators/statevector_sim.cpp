@@ -968,6 +968,7 @@ Instruction sv_compose_block(StatevectorSimulator& sim, const Instruction* membe
     std::vector<Complex128> colM(d * d, Complex128(0.0, 0.0));  // column-major
     for (std::size_t c = 0; c < d; ++c) colM[c * d + c] = Complex128(1.0, 0.0);
 
+    const detail::ScopedWatchPause pause;
     Statevector col(k);
     for (std::size_t g = 0; g < count; ++g) {
         Instruction local = members[g];

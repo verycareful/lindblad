@@ -126,6 +126,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace lindblad {
@@ -395,6 +396,10 @@ public:
     // way when a thread of its team was found blocked, binds again when a
     // release has lasted long enough, and says whether the team is to look.
     bool before_region() noexcept;
+    // While paused, regions leave the watching out (ScopedWatchPause). Returns
+    // whether it was paused already.
+    bool pause_watch(bool paused) noexcept { return std::exchange(watch_paused_, paused); }
+    bool watch_paused() const noexcept { return watch_paused_; }
     // Called by a thread of a team that is to look, bound to `target`.
     void look(int target, TeamLayout layout, int threads) noexcept;
 
@@ -440,6 +445,7 @@ private:
     bool confined_ = false;        // a split worker's context: it never moves
     double grace_ = GRACE_SECONDS;
     bool holds_ = false;
+    bool watch_paused_ = false;
     bool released_ = false;        // no thread is bound for now
     bool gave_way_ = false;
     std::uint64_t moves_ = 0;
@@ -504,9 +510,33 @@ inline bool placement_in_force() noexcept { return t_placement != nullptr && t_p
 // placement in force it holds no context, and enter_region does nothing.
 inline RegionPlacement region_placement(TeamLayout layout) noexcept {
     if (!placement_in_force()) return {nullptr, layout};
-    const bool look = t_placement->before_region();
+    const bool look = !t_placement->watch_paused() && t_placement->before_region();
     return {t_placement, layout, look};
 }
+
+// =============================================================================
+// ScopedWatchPause - serial work made of many tiny regions
+// =============================================================================
+// Leaves the watching for blocked threads out of the calling thread's regions
+// for the length of a scope. Composing a fused block applies its gates to
+// every column of a matrix of at most 64 rows, thousands of one-thread regions
+// a run (3000 on qv n14). Preparing to watch before each costs 3 percent of the
+// run, and a look taken there is one the team's other threads miss: their
+// counts start over, and a blocked thread goes unnoticed for seconds.
+class ScopedWatchPause {
+public:
+    ScopedWatchPause() noexcept
+        : context_(t_placement), previous_(context_ != nullptr && context_->pause_watch(true)) {}
+    ~ScopedWatchPause() {
+        if (context_ != nullptr) context_->pause_watch(previous_);
+    }
+    ScopedWatchPause(const ScopedWatchPause&) = delete;
+    ScopedWatchPause& operator=(const ScopedWatchPause&) = delete;
+
+private:
+    PlacementContext* context_;
+    bool previous_;
+};
 
 }  // namespace detail
 }  // namespace lindblad
