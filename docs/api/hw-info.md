@@ -110,6 +110,27 @@ process confined to part of the machine still sees the machine's domains; use
 `threads_per_llc` for the confined figure. Detected once and cached
 thread-safely, like `llc_bytes`.
 
+### `llc_domain_bytes`
+
+```cpp
+const std::vector<std::size_t>& llc_domain_bytes();
+```
+
+The size in bytes of each L3 cache instance, in the order of `llc_domains`. A part can carry extra cache on
+one chiplet only; `llc_bytes` is then processor 0's figure and this list tells the instances apart. Read on
+Linux; empty on other platforms and where any size is unknown. Detected once and cached.
+
+### `processor_ratings`
+
+```cpp
+const std::vector<std::size_t>& processor_ratings();
+```
+
+How fast the operating system rates each logical processor, indexed by its number: higher is faster, and only
+the figures of one machine compare. Read on Linux from the first of these that every listed processor has:
+`cpufreq/amd_pstate_prefcore_ranking`, `acpi_cppc/highest_perf`, `cpufreq/cpuinfo_max_freq`. `0` for a number
+no processor has; empty on other platforms and where none is published. Detected once and cached.
+
 ### `core_processors`
 
 ```cpp

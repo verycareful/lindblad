@@ -77,10 +77,45 @@
 // inherit that binding, so a worker not seen before is given the call's mask
 // in its first region when that region is not placed.
 //
+// A bound thread cannot leave a processor another program is using: the
+// operating system alternates the two, a few milliseconds each, and the team
+// waits for the thread at the end of every region (qft n14 ran in 3.0 ms
+// beside one busy process on one of its cores, against 0.14 ms alone). So the
+// threads watch for it. About once a WATCH_SECONDS the calling thread asks the
+// team of its next region to look, and each thread bound to a processor reads
+// how long it has waited for one (/proc/thread-self/schedstat, BlockedWatch).
+// When a thread is blocked, the calling thread gives way before its next
+// region, since only it may change the placement and only while no team runs:
+//   - it moves to the next L3 domain, when the team fits in one, the domains
+//     are alike (as many processors and cores, as large an L3: the team was
+//     timed on such a domain) and it has not just moved;
+//   - otherwise it is released: every thread runs on the call's starting mask,
+//     with the teams chosen as before.
+// It goes back to the domain it starts on after a wait of REBIND_SECONDS,
+// doubled each time it is blocked there again before it has lasted as long as
+// the wait before. A move between domains the operating system rates alike is
+// for good.
+//
+// A calling thread starts on the domain whose processors the operating system
+// rates fastest (hw::processor_ratings, the mean over the mask's), when the
+// domains are alike otherwise: the slower chiplet of one part measured ran
+// circuits of 8 to 18 qubits 5 to 8 percent slower. Where they rate the same
+// or have no rating it is the one the thread is running in, which on a machine
+// in use is the one with room; where the domains are not alike, the first.
+// What a calling thread learnt is kept from call to call (its Seat,
+// placement.cpp), and each has its own, as it has its own OpenMP workers.
+//
+// A team, or a split run, on every processor of the mask does not look: it
+// shares with whatever else runs, and unbound it would find no processor free
+// either.
+// None of it changes a result: a thread computes the same share wherever it
+// runs.
+//
 // Placement needs Linux (sched_setaffinity), the L3 domains (hw::llc_domains),
 // two or more of them in the calling thread's mask, no OpenMP binding of the
 // caller's own (OMP_PLACES, OMP_PROC_BIND), and a call that is not itself one
-// thread of a parallel region. A bind or release that the operating system
+// thread of a parallel region, and an operating system that reports a thread's
+// waiting time. A bind or release that the operating system
 // refuses in a placed call is counted for the execution report; the thread
 // runs on as it was and is asked again in the next call.
 
@@ -90,6 +125,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace lindblad {
@@ -115,6 +151,10 @@ class PlacementContext;
 //   cpus        with per_core: every domain's processors in binding order,
 //               domain d's from cpus[first_cpu[d]], capacity[d] of them
 //   per_core    the cores were read and cover every processor in the mask
+//   alike       every domain offers as many processors and cores in the mask
+//               as the others and has as large an L3
+//   numbers     the domains' numbers in hw::llc_domains, in filling order
+//   ratings     each domain's mean rating (hw::processor_ratings), 0 without
 struct DomainLayout {
     std::vector<unsigned long> start_mask;
     std::vector<std::vector<unsigned long>> masks;
@@ -122,6 +162,118 @@ struct DomainLayout {
     std::vector<std::size_t> cpus;
     std::vector<int> first_cpu;
     bool per_core = false;
+    bool alike = false;
+    std::vector<int> numbers;
+    std::vector<double> ratings;
+};
+
+// How often the bound threads look (the team waits for the slowest look, about
+// 10 us at twelve threads: every millisecond it cost 1.3 percent of a run), and when a thread is blocked: it waited for
+// BLOCKED_SHARE of a whole window of its own time (running or waiting to run,
+// so time asleep between calls counts for nothing). Beside a busy process it
+// waits for half of it or more; one interruption of a few milliseconds by a
+// system task does not. A thread that has just joined its team, or changed processor,
+// is not judged for GRACE_SECONDS: unbound threads of others, and workers of
+// the caller's own that had to make room, stay on a processor until the
+// operating system's balancing takes them off it, which takes some ticks. The
+// short stretches a sweep times its teams for are within it. The waits before
+// binding again start at REBIND_SECONDS.
+inline constexpr double WATCH_SECONDS = 10e-3;
+inline constexpr double BLOCKED_SHARE = 0.25;
+inline constexpr double BLOCKED_WINDOW_SECONDS = 50e-3;
+inline constexpr double GRACE_SECONDS = 50e-3;
+// A split run (shot_split.hpp) brings threads with OpenMP teams of their own,
+// and when they end, their workers go on spinning for the runtime's block time
+// (worker_spin_seconds) on processors the next team is bound to. That waiting
+// is the run's own: a split worker's threads have the block time as further
+// grace, and no thread of the caller's looks for as long after a split run.
+// Runs too short for that are judged together, over SPLIT_WINDOW_SECONDS: in
+// split runs with the machine to themselves the most delayed thread waited 6 to
+// 10 percent of the time, and beside a busy processor nine tenths of it. The
+// block time counts for at most SPIN_GRACE_MAX_SECONDS, since it can be
+// endless.
+inline constexpr double SPLIT_WINDOW_SECONDS = 0.5;
+inline constexpr double SPIN_GRACE_MAX_SECONDS = 1.0;
+inline constexpr double REBIND_SECONDS = 1.0;
+inline constexpr double REBIND_MAX_SECONDS = 64.0;
+
+// One thread's waiting on one processor, while it is in its team at every look:
+// one a smaller team leaves out goes on spinning for a time, and what it waits
+// then says nothing about the team it joins again.
+class BlockedWatch {
+public:
+    // Whether the count goes on at look number `n` on `cpu`: the thread took
+    // the look before it, on the same processor.
+    bool goes_on(int cpu, std::uint64_t n) noexcept {
+        const bool on = cpu == cpu_ && n == last_ + 1;
+        last_ = n;
+        return on;
+    }
+    // Starts over on `cpu`, from the totals read there, with the grace.
+    void restart(int cpu, double ran, double waited) noexcept {
+        cpu_ = cpu;
+        grace_ = true;
+        ran_ = ran;
+        waited_ = waited;
+    }
+    int cpu() const noexcept { return cpu_; }
+    // Where the open window began.
+    double ran_from() const noexcept { return ran_; }
+    double waited_from() const noexcept { return waited_; }
+    // The thread's totals now, in seconds. True when it is blocked.
+    bool look(double ran, double waited, double grace = GRACE_SECONDS) noexcept {
+        const double wait = waited - waited_;
+        const double total = wait + (ran - ran_);
+        if (total < (grace_ ? grace : BLOCKED_WINDOW_SECONDS)) return false;
+        const bool blocked = !grace_ && wait >= BLOCKED_SHARE * total;
+        grace_ = false;
+        ran_ = ran;
+        waited_ = waited;
+        return blocked;
+    }
+
+private:
+    int cpu_ = -1;
+    bool grace_ = true;
+    std::uint64_t last_ = 0;
+    double ran_ = 0.0;
+    double waited_ = 0.0;
+};
+
+// When a calling thread gives way and comes back, in seconds of any clock.
+class GiveWay {
+public:
+    enum class Step { Move, Release };
+    // The team is blocked. `can_move` when it could run in another domain,
+    // `prefers` when the domain it starts on is faster than that one.
+    Step blocked(double now, bool can_move, bool prefers) noexcept;
+    bool released() const noexcept { return released_; }
+    // Whether a thread that is released, or away from the domain it prefers,
+    // goes back now.
+    bool back(double now) noexcept;
+
+private:
+    bool released_ = false;
+    bool away_ = false;
+    double moved_ = -REBIND_SECONDS;
+    double bound_ = 0.0;   // when it last went back
+    double wait_ = 0.0;    // the last wait; 0 before the first
+    double again_ = 0.0;   // when it goes back next
+};
+
+// What a calling thread keeps between calls.
+struct Seat {
+    std::vector<unsigned long> start_mask;
+    int home = 0;            // the domain filled first, of those the mask offers
+    double looked = 0.0;     // when its team was last asked to look
+    std::uint64_t looks = 0; // how often it was
+    // A split run's threads end with it, and a short one ends before any of
+    // them has waited long enough to count as blocked. What the most delayed
+    // thread of each such run had run and waited is added up here, up to
+    // SPLIT_WINDOW_SECONDS of the two.
+    double split_ran = 0.0;
+    double split_waited = 0.0;
+    GiveWay way;
 };
 
 // The processors one worker of a split shot loop runs on (shot_split.hpp).
@@ -146,6 +298,7 @@ inline thread_local TeamLayout t_forced_layout = TeamLayout::Unplaced;
 struct RegionPlacement {
     PlacementContext* context = nullptr;
     TeamLayout layout = TeamLayout::Unplaced;
+    bool look = false;  // the team's threads read how long they have waited
 };
 
 void enter_region_placed(const RegionPlacement& region) noexcept;
@@ -228,8 +381,27 @@ public:
     // is above 1.
     std::vector<ProcessorGroup> groups(int per_domain) const;
 
-    // Adds what a worker's context counted to this call's failures.
-    void add_failures(std::uint64_t n) noexcept { failures_.fetch_add(n, std::memory_order_relaxed); }
+    // Takes over what the contexts of a split run's workers counted, and gives
+    // way for the calls that follow when a worker had to, or when the waiting
+    // of this and earlier split runs amounts to it.
+    void absorb(const std::vector<std::unique_ptr<PlacementContext>>& workers) noexcept;
+
+    // Every processor the call may use, over all its domains.
+    int processors() const noexcept;
+    // Keeps the context's threads bound whatever else runs.
+    void hold() noexcept { holds_ = true; }
+
+    // Called by the thread the context belongs to before each region: gives
+    // way when a thread of its team was found blocked, binds again when a
+    // release has lasted long enough, and says whether the team is to look.
+    bool before_region() noexcept;
+    // Called by a thread of a team that is to look, bound to `target`.
+    void look(int target, TeamLayout layout, int threads) noexcept;
+
+    std::uint64_t moves() const noexcept { return moves_; }
+    std::uint64_t releases() const noexcept { return releases_; }
+    // True when the threads ran unbound for some of the call.
+    bool gave_way() const noexcept { return gave_way_; }
 
     // The most processors one domain offers in the calling thread's mask.
     int domain_threads() const noexcept;
@@ -253,8 +425,30 @@ private:
     void count_threads(TeamLayout layout, int threads, int* counts) const noexcept;
     bool mask_of(int target, std::vector<unsigned long>& mask, int* cpu) const noexcept;
 
+    void give_way(bool can_move, double now) noexcept;
+    void release() noexcept;
+    // Fills the domains from the seat's home on.
+    void settle_in() noexcept;
+
+    // What a blocked thread writes: its team can move to one domain, or not.
+    enum Found : int { kNone = 0, kFitsOne = 1, kSpans = 2 };
+
     PlacementStatus status_ = PlacementStatus::Unavailable;
     std::uint64_t epoch_ = 0;
+    Seat own_seat_;                // a split worker's, which ends with it
+    Seat* seat_ = &own_seat_;      // else the calling thread's
+    bool confined_ = false;        // a split worker's context: it never moves
+    double grace_ = GRACE_SECONDS;
+    bool holds_ = false;
+    bool released_ = false;        // no thread is bound for now
+    bool gave_way_ = false;
+    std::uint64_t moves_ = 0;
+    std::uint64_t releases_ = 0;
+    std::atomic<int> found_{kNone};
+    // A split worker's: the open window of its most delayed thread.
+    std::mutex delayed_mutex_;
+    double delayed_ran_ = 0.0;
+    double delayed_waited_ = 0.0;
     std::shared_ptr<const DomainLayout> layout_;            // null unless Placed
     std::vector<unsigned long> start_mask_;                 // the calling thread's mask at the start
     bool caller_bound_ = false;
@@ -309,7 +503,9 @@ inline bool placement_in_force() noexcept { return t_placement != nullptr && t_p
 // Taken by a region's master before the region starts. Outside a call with
 // placement in force it holds no context, and enter_region does nothing.
 inline RegionPlacement region_placement(TeamLayout layout) noexcept {
-    return {placement_in_force() ? t_placement : nullptr, layout};
+    if (!placement_in_force()) return {nullptr, layout};
+    const bool look = t_placement->before_region();
+    return {t_placement, layout, look};
 }
 
 }  // namespace detail

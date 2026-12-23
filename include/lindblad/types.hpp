@@ -897,6 +897,9 @@ struct ThreadingCosts {
 //                       domains, and if not, why (PlacementStatus).
 //   placement_failures  binds and releases the operating system refused; the
 //                       threads concerned ran on as they were.
+//   placement_moves     how many times the run moved its teams to another L3
+//                       domain because other work held a thread's processor.
+//   placement_releases  how many times it unbound them for that reason.
 //   placement_per_core  true when the run placed its teams one thread to a
 //                       logical processor, a domain's physical cores before
 //                       their SMT siblings; false when the cores could not be
@@ -946,6 +949,9 @@ enum class TeamRule { Grain, Auto, None };
 //                         (kernel_teams says how many decisions each way;
 //                         placement_per_core says whether to one processor
 //                         each or to a whole domain).
+//   GaveWay               the run's threads were unbound for some of the run or
+//                         all of it, because other work held the processors
+//                         they had been bound to; they are bound again later.
 //   Off                   thread_placement was None.
 //   GrainRule             min_amplitudes_per_thread was set: the grain rule
 //                         sizes the passes and chooses no layout.
@@ -958,7 +964,9 @@ enum class TeamRule { Grain, Auto, None };
 //   InsideParallelRegion  the run was called from a thread of a parallel
 //                         region, whose own regions run on one thread.
 //   Unavailable           this platform has no way to bind threads, or the
-//                         L3 domains could not be read.
+//                         L3 domains could not be read, or the operating
+//                         system does not say how long a thread has waited
+//                         for its processor.
 //   Unsupported           the backend threads no gates and so places no team
 //                         (Clifford, MPS).
 enum class ThreadPlacement { Auto, None };
@@ -974,6 +982,7 @@ constexpr const char* to_string(ThreadPlacement p) noexcept {
 
 enum class PlacementStatus {
     Placed,
+    GaveWay,
     Off,
     GrainRule,
     PinnedCosts,
@@ -1091,6 +1100,8 @@ struct ExecutionReport {
     std::vector<KernelTeamUse> kernel_teams;
     PlacementStatus placement = PlacementStatus::Unavailable;
     std::uint64_t placement_failures = 0;
+    std::uint64_t placement_moves = 0;
+    std::uint64_t placement_releases = 0;
     bool placement_per_core = false;
     TeamSettlingStatus team_settling = TeamSettlingStatus::Unsupported;
     int settling_candidates = 0;

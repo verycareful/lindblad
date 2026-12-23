@@ -9,11 +9,15 @@
 
 #include "lindblad/detail/placement.hpp"
 
+#include "lindblad/detail/threading_model.hpp"
 #include "lindblad/hw_info.hpp"
 
 #include <algorithm>
 #include <climits>
+#include <cstdlib>
+#include <map>
 #include <mutex>
+#include <numeric>
 #include <unordered_map>
 
 #ifdef _OPENMP
@@ -22,6 +26,8 @@
 
 #if defined(__linux__)
 #include <cerrno>
+#include <ctime>
+#include <fcntl.h>
 #include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -144,7 +150,67 @@ bool vacate(int cpu, const Worker* self) noexcept {
     return true;
 }
 
+// How long the calling thread has run and has waited for a processor, from its
+// own schedstat file, kept open since a read then costs half a microsecond. A
+// process made by fork opens its own: an inherited one names the parent's
+// thread.
+class OwnTimes {
+public:
+    ~OwnTimes() { close(); }
+    // False when the file cannot be read, or reports nothing: a kernel that
+    // does not keep the figures writes zeros, and a thread that asks has run.
+    bool read(double* ran, double* waited) noexcept {
+        if (const pid_t now = ::getpid(); fd_ < 0 || now != owner_) {
+            close();
+            fd_ = ::open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
+            owner_ = now;
+        }
+        if (fd_ < 0) return false;
+        char text[96];
+        const ssize_t n = ::pread(fd_, text, sizeof text - 1, 0);
+        if (n <= 0) return false;
+        text[n] = '\0';
+        char* end = nullptr;
+        const unsigned long long run_ns = std::strtoull(text, &end, 10);
+        if (end == text || run_ns == 0) return false;
+        const char* const second = end;
+        const unsigned long long wait_ns = std::strtoull(second, &end, 10);
+        if (end == second) return false;
+        *ran = static_cast<double>(run_ns) * 1e-9;
+        *waited = static_cast<double>(wait_ns) * 1e-9;
+        return true;
+    }
+
+private:
+    void close() noexcept {
+        if (fd_ >= 0) ::close(fd_);
+        fd_ = -1;
+    }
+    int fd_ = -1;
+    pid_t owner_ = 0;
+};
+thread_local OwnTimes t_times;
+thread_local BlockedWatch t_watch;
+
+bool waiting_is_reported() {
+    static const bool reported = [] {
+        double ran = 0.0, waited = 0.0;
+        return t_times.read(&ran, &waited);
+    }();
+    return reported;
+}
+
+// The scheduler tick's time: a few nanoseconds to read, once before every
+// region, and as fine as the tick (1 to 10 ms).
+double coarse_seconds() noexcept {
+    timespec t{};
+    (void)::clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
+    return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
+}
+
 #endif
+
+thread_local Seat t_seat;
 
 // Scratch for a layout's per-domain counts, per thread, so entering a region
 // allocates nothing after the first time.
@@ -166,13 +232,16 @@ namespace {
 // in binding order. Rank 0 of every core (cores by their lowest processor),
 // then rank 1, and so on, ranks counted over the core's allowed processors
 // only, so a mask that leaves one sibling of a core still puts that core in
-// the first round. In the first domain the siblings of its first core come
-// after everything else: thread 0 of every team, the calling thread, is bound
-// to that core, and between regions it does the call's serial work there
-// while the team's other threads wait by spinning. Without a coherent core reading covering every allowed
-// processor there is no order and threads bind to whole domains.
+// the first round. The domains are filled from place `home` on, of those the
+// mask offers, and the others follow in turn. In the first domain filled the
+// siblings of its first core come after everything else: thread 0 of every
+// team, the calling thread, is bound to that core, and between regions it does
+// the call's serial work there while the team's other threads wait by
+// spinning. Without a coherent core reading covering every allowed processor
+// there is no order and threads bind to whole domains.
 std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long>& start_mask,
-                                                 const std::vector<std::vector<std::size_t>>& domains) {
+                                                 const std::vector<std::vector<std::size_t>>& domains,
+                                                 int home) {
     auto out = std::make_shared<DomainLayout>();
     out->start_mask = start_mask;
     const std::size_t words = start_mask.size();
@@ -181,7 +250,16 @@ std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long
         return w < words && (start_mask[w] & (1ul << (cpu % kBitsPerWord))) != 0;
     };
     std::vector<std::vector<std::size_t>> members;  // per kept domain, its allowed processors
-    for (const std::vector<std::size_t>& d : domains) {
+    std::vector<int> offered;
+    for (std::size_t d = 0; d < domains.size(); ++d)
+        if (std::any_of(domains[d].begin(), domains[d].end(), allowed))
+            offered.push_back(static_cast<int>(d));
+    if (!offered.empty())
+        std::rotate(offered.begin(),
+                    offered.begin() + home % static_cast<std::ptrdiff_t>(offered.size()), offered.end());
+    out->numbers = offered;
+    for (const int number : offered) {
+        const std::vector<std::size_t>& d = domains[static_cast<std::size_t>(number)];
         std::vector<unsigned long> mask(words, 0);
         std::vector<std::size_t> here;
         for (const std::size_t cpu : d) {
@@ -204,6 +282,7 @@ std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long
     }
     std::vector<std::size_t> cpus;
     std::vector<int> first;
+    std::vector<std::size_t> widths;  // physical cores per domain
     for (const std::vector<std::size_t>& here : members) {
         std::vector<std::size_t> core_ids;
         std::unordered_map<std::size_t, std::vector<std::size_t>> by_core;
@@ -215,6 +294,7 @@ std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long
             list.push_back(cpu);
         }
         first.push_back(static_cast<int>(cpus.size()));
+        widths.push_back(core_ids.size());
         const std::vector<std::size_t>& callers = by_core[core_ids.front()];
         const bool callers_last = first.size() == 1;
         const std::size_t end =
@@ -231,6 +311,19 @@ std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long
     out->cpus = std::move(cpus);
     out->first_cpu = std::move(first);
     out->per_core = true;
+    const std::vector<std::size_t>& ratings = hw::processor_ratings();
+    for (const std::vector<std::size_t>& here : members) {
+        double sum = 0.0;
+        for (const std::size_t cpu : here)
+            sum += cpu < ratings.size() ? static_cast<double>(ratings[cpu]) : 0.0;
+        out->ratings.push_back(sum / static_cast<double>(here.size()));
+    }
+    const std::vector<std::size_t>& bytes = hw::llc_domain_bytes();
+    out->alike = bytes.size() == domains.size();
+    for (std::size_t i = 1; out->alike && i < members.size(); ++i)
+        out->alike = out->capacity[i] == out->capacity[0] && widths[i] == widths[0] &&
+                     bytes[static_cast<std::size_t>(offered[i])] ==
+                         bytes[static_cast<std::size_t>(offered[0])];
     return out;
 }
 
@@ -297,16 +390,53 @@ std::vector<ProcessorGroup> build_groups(const DomainLayout& from, int per_domai
     return out;
 }
 
-// The last layout built, reused while the starting mask stays the same, so a
-// call pays for the topology walk once per process and not on every run.
+// The layouts of the last starting mask, one for each home asked for, reused
+// while the mask stays the same, so a call pays for the topology walk once per
+// process and not on every run.
 std::shared_ptr<const DomainLayout> layout_for(const std::vector<unsigned long>& start_mask,
-                                               const std::vector<std::vector<std::size_t>>& domains) {
+                                               const std::vector<std::vector<std::size_t>>& domains,
+                                               int home) {
     static std::mutex m;
-    static std::shared_ptr<const DomainLayout> last;
+    static std::map<int, std::shared_ptr<const DomainLayout>> last;
     std::lock_guard<std::mutex> lock(m);
-    if (!last || last->start_mask != start_mask) last = build_layout(start_mask, domains);
-    return last;
+    if (!last.empty() && last.begin()->second->start_mask != start_mask) last.clear();
+    std::shared_ptr<const DomainLayout>& layout = last[home];
+    if (!layout) {
+        try {
+            layout = build_layout(start_mask, domains, home);
+        } catch (...) {
+            last.erase(home);
+            throw;
+        }
+    }
+    return layout;
 }
+
+// How long the workers of ended threads may still spin (SPIN_GRACE_MAX_SECONDS).
+double spin_grace() {
+    return std::min(worker_spin_seconds().value_or(0.0), SPIN_GRACE_MAX_SECONDS);
+}
+
+#if defined(__linux__)
+// The place, in `layout`'s filling order, of the domain a calling thread
+// starts on: the fastest by rating, the one it is running in where several
+// share the best (or none has a rating). 0 where the domains are not alike.
+int first_choice(const DomainLayout& layout) {
+    if (!layout.alike) return 0;
+    const double best = *std::max_element(layout.ratings.begin(), layout.ratings.end());
+    const int cpu = ::sched_getcpu();
+    int choice = -1;
+    for (std::size_t d = 0; d < layout.masks.size(); ++d) {
+        if (layout.ratings[d] < best) continue;
+        if (choice < 0) choice = static_cast<int>(d);
+        const std::size_t c = static_cast<std::size_t>(std::max(cpu, 0));
+        if (cpu >= 0 && c / kBitsPerWord < layout.masks[d].size() &&
+            ((layout.masks[d][c / kBitsPerWord] >> (c % kBitsPerWord)) & 1ul) != 0)
+            return static_cast<int>(d);
+    }
+    return choice;
+}
+#endif
 
 }  // namespace
 
@@ -329,12 +459,26 @@ PlacementContext::PlacementContext(bool enabled) {
         status_ = PlacementStatus::Unavailable;
         return;
     }
-    layout_ = layout_for(start_mask_, domains);
+    if (t_seat.start_mask != start_mask_) {
+        const std::shared_ptr<const DomainLayout> plain = layout_for(start_mask_, domains, 0);
+        Seat fresh;
+        fresh.start_mask = start_mask_;
+        fresh.home = first_choice(*plain);
+        t_seat = std::move(fresh);
+    }
+    seat_ = &t_seat;
+    layout_ = layout_for(start_mask_, domains, seat_->home);
     if (layout_->masks.size() < 2) {
         status_ = PlacementStatus::OneDomain;
         layout_.reset();
         return;
     }
+    if (!waiting_is_reported()) {
+        status_ = PlacementStatus::Unavailable;
+        layout_.reset();
+        return;
+    }
+    released_ = gave_way_ = seat_->way.released();
     epoch_ = g_next_epoch.fetch_add(1, std::memory_order_relaxed);
     status_ = PlacementStatus::Placed;
 #else
@@ -345,8 +489,153 @@ PlacementContext::PlacementContext(bool enabled) {
 PlacementContext::PlacementContext(const PlacementContext& parent, const ProcessorGroup& group)
     : status_(PlacementStatus::Placed),
       epoch_(g_next_epoch.fetch_add(1, std::memory_order_relaxed)),
+      confined_(true),
+      grace_(GRACE_SECONDS + spin_grace()),
+      released_(parent.released_),
+      gave_way_(parent.released_),
       layout_(group.layout),
       start_mask_(parent.start_mask_) {}
+
+// =============================================================================
+// GiveWay
+// =============================================================================
+
+GiveWay::Step GiveWay::blocked(double now, bool can_move, bool prefers) noexcept {
+    // Blocked where it went to: the wait set when it left still counts.
+    if (!away_) {
+        const bool lasted = wait_ == 0.0 || now - bound_ >= wait_;
+        wait_ = lasted ? REBIND_SECONDS : std::min(2.0 * wait_, REBIND_MAX_SECONDS);
+    }
+    again_ = now + wait_;
+    const bool move = can_move && !away_ && now - moved_ >= REBIND_SECONDS;
+    if (move) moved_ = now;
+    away_ = move && prefers;
+    released_ = !move;
+    return move ? Step::Move : Step::Release;
+}
+
+bool GiveWay::back(double now) noexcept {
+    if ((!released_ && !away_) || now < again_) return false;
+    released_ = away_ = false;
+    bound_ = now;
+    return true;
+}
+
+// =============================================================================
+// Giving way
+// =============================================================================
+// Only the thread a context belongs to changes it, and only between regions:
+// the threads of the next region read the change after the region has started.
+// The new epoch makes each of them compare its place again.
+
+bool PlacementContext::before_region() noexcept {
+#if defined(__linux__)
+    // A nested region opens on the thread of an outer team and places nothing.
+    if (omp_get_level() != 0) return false;
+    const int found = found_.load(std::memory_order_relaxed);
+    const double now = coarse_seconds();
+    if (found != kNone) {
+        found_.store(kNone, std::memory_order_relaxed);
+        if (!released_) give_way(found == kFitsOne && layout_->alike && !confined_, now);
+    }
+    if (now - seat_->looked < WATCH_SECONDS) return false;
+    seat_->looked = now;
+    ++seat_->looks;
+    // A split worker stays as it is for as long as it lives.
+    if (confined_ || !seat_->way.back(now)) return !released_ && !holds_;
+    released_ = false;
+    seat_->home = (seat_->home + first_choice(*layout_)) % static_cast<int>(layout_->masks.size());
+    settle_in();
+    return false;
+#else
+    return false;
+#endif
+}
+
+void PlacementContext::give_way(bool can_move, double now) noexcept {
+    const bool prefers = can_move && layout_->ratings[0] > layout_->ratings[1];
+    if (seat_->way.blocked(now, can_move, prefers) == GiveWay::Step::Release) {
+        release();
+        return;
+    }
+    ++moves_;
+    seat_->home = (seat_->home + 1) % static_cast<int>(layout_->masks.size());
+    settle_in();
+}
+
+void PlacementContext::settle_in() noexcept {
+    try {
+        layout_ = layout_for(start_mask_, hw::llc_domains(), seat_->home);
+        epoch_ = g_next_epoch.fetch_add(1, std::memory_order_relaxed);
+        ++seat_->looks;  // a gap: every thread's count starts over
+        seat_->split_ran = seat_->split_waited = 0.0;
+    } catch (...) {
+        // No memory for the layout: the call runs unbound, the next asks again.
+        release();
+    }
+}
+
+void PlacementContext::release() noexcept {
+    ++releases_;
+    released_ = gave_way_ = true;
+    epoch_ = g_next_epoch.fetch_add(1, std::memory_order_relaxed);
+#if defined(__linux__)
+    if (caller_bound_ && !set_mask(0, start_mask_)) failures_.fetch_add(1, std::memory_order_relaxed);
+    caller_bound_ = false;
+#endif
+}
+
+void PlacementContext::look(int target, TeamLayout layout, int threads) noexcept {
+#if defined(__linux__)
+    const int first = static_cast<int>(layout_->masks.size());
+    double ran = 0.0, waited = 0.0;
+    if (target < first || threads >= processors() || !t_times.read(&ran, &waited)) return;
+    const int cpu = static_cast<int>(layout_->cpus[static_cast<std::size_t>(target - first)]);
+    if (!t_watch.goes_on(cpu, seat_->looks)) {
+        t_watch.restart(cpu, ran, waited);
+        return;
+    }
+    if (!t_watch.look(ran, waited, grace_)) {
+        if (!confined_) return;
+        const std::lock_guard<std::mutex> lock(delayed_mutex_);
+        if (const double wait = waited - t_watch.waited_from(); wait > delayed_waited_) {
+            delayed_waited_ = wait;
+            delayed_ran_ = ran - t_watch.ran_from();
+        }
+        return;
+    }
+    const bool one = layout == TeamLayout::Packed && threads <= layout_->capacity.front();
+    found_.store(one ? kFitsOne : kSpans, std::memory_order_relaxed);
+#else
+    (void)target;
+    (void)layout;
+    (void)threads;
+#endif
+}
+
+void PlacementContext::absorb(const std::vector<std::unique_ptr<PlacementContext>>& workers) noexcept {
+    bool gave_way = false;
+    const PlacementContext* delayed = nullptr;
+    for (const std::unique_ptr<PlacementContext>& w : workers) {
+        failures_.fetch_add(w->failures(), std::memory_order_relaxed);
+        gave_way = gave_way || w->releases() > 0;
+        if (delayed == nullptr || w->delayed_waited_ > delayed->delayed_waited_) delayed = w.get();
+    }
+#if defined(__linux__)
+    if (released_ || delayed == nullptr) return;
+    const double now = coarse_seconds();
+    seat_->looked = now + spin_grace();
+    ++seat_->looks;
+    seat_->split_ran += delayed->delayed_ran_;
+    seat_->split_waited += delayed->delayed_waited_;
+    const double total = seat_->split_ran + seat_->split_waited;
+    if (total >= SPLIT_WINDOW_SECONDS) {
+        gave_way = gave_way || seat_->split_waited >= BLOCKED_SHARE * total;
+        seat_->split_ran = seat_->split_waited = 0.0;
+    }
+    if (gave_way) give_way(false, now);
+#endif
+}
 
 std::vector<ProcessorGroup> PlacementContext::groups(int per_domain) const {
     if (!layout_ || per_domain < 1) return {};
@@ -401,7 +690,7 @@ void PlacementContext::count_threads(TeamLayout layout, int threads, int* counts
 }
 
 int PlacementContext::target_of(TeamLayout layout, int t, int threads) const noexcept {
-    if (layout == TeamLayout::Unplaced || !layout_) return -1;
+    if (layout == TeamLayout::Unplaced || !layout_ || released_) return -1;
     const std::vector<int>& capacity = layout_->capacity;
     std::vector<int>& counts = t_counts;
     if (counts.size() < capacity.size()) counts.resize(capacity.size());
@@ -413,6 +702,11 @@ int PlacementContext::target_of(TeamLayout layout, int t, int threads) const noe
     if (layout_->per_core && slot < capacity[d])
         return static_cast<int>(capacity.size()) + layout_->first_cpu[d] + slot;
     return static_cast<int>(d);
+}
+
+int PlacementContext::processors() const noexcept {
+    if (!layout_) return 0;
+    return std::accumulate(layout_->capacity.begin(), layout_->capacity.end(), 0);
 }
 
 int PlacementContext::domain_threads() const noexcept {
@@ -429,7 +723,7 @@ bool PlacementContext::layouts_differ(int threads) const noexcept {
 }
 
 int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
-    if (team.layout == TeamLayout::Unplaced || !layout_) return -1;
+    if (team.layout == TeamLayout::Unplaced || !layout_ || released_) return -1;
     const std::vector<int>& capacity = layout_->capacity;
     std::vector<int>& counts = t_counts;
     if (counts.size() < capacity.size()) counts.resize(capacity.size());
@@ -574,7 +868,10 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
     if (omp_get_level() != 1) return;
     PlacementContext& c = *region.context;
     const int t = omp_get_thread_num();
-    bind_if_moved(c, t, c.target_of(region.layout, t, omp_get_num_threads()));
+    const int threads = omp_get_num_threads();
+    const int want = c.target_of(region.layout, t, threads);
+    bind_if_moved(c, t, want);
+    if (region.look) c.look(want, region.layout, threads);
 #else
     (void)region;
 #endif
@@ -627,7 +924,10 @@ void ScopedPlacement::fill_report(ExecutionReport& report, bool grain_rule, bool
     PlacementStatus s = context_->status();
     if (s == PlacementStatus::Placed && grain_rule) s = PlacementStatus::GrainRule;
     else if (s == PlacementStatus::Placed && pinned_costs) s = PlacementStatus::PinnedCosts;
+    if (s == PlacementStatus::Placed && context_->gave_way()) s = PlacementStatus::GaveWay;
     report.placement = s;
+    report.placement_moves = context_->moves();
+    report.placement_releases = context_->releases();
     report.placement_failures = context_->failures();
     report.placement_per_core = s == PlacementStatus::Placed && context_->per_core();
 }

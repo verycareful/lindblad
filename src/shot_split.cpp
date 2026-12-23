@@ -131,6 +131,8 @@ int run_split(const SplitShape& shape, const std::function<void(int)>& body,
     for (int t = 0; t < shape.workers; ++t)
         contexts.push_back(
             std::make_unique<PlacementContext>(*outer, groups[static_cast<std::size_t>(t)]));
+    if (shape.workers * shape.threads >= outer->processors())
+        for (const auto& context : contexts) context->hold();
 
     int count = 1;
     {
@@ -169,7 +171,7 @@ int run_split(const SplitShape& shape, const std::function<void(int)>& body,
         for (std::thread& thread : threads) thread.join();
         t_placement = outer;
     }
-    for (const auto& context : contexts) outer->add_failures(context->failures());
+    outer->absorb(contexts);
     return count;
 }
 
@@ -264,12 +266,19 @@ std::vector<SplitShape> split_contenders(const SplitQuery& query) {
         if (!query.at_once && cell.asked_seconds < cost) return {};
         // The scratch states answer to the memory the run has left.
         if (static_cast<std::uint64_t>(most_workers) * query.scratch_bytes > query.room_bytes) return {};
+        // The figures are kept for the process: none is taken while other work
+        // has the run off its processors.
+        if (t_placement->gave_way()) return {};
         // The workers of a wider team before this spin on the shapes' cores.
         if (spin) std::this_thread::sleep_for(std::chrono::duration<double>(*spin));
         for (const SplitShape& s : untimed) {
             const std::vector<double> seconds = time_split(s, kRounds, query.make_sweep);
             // A shape that could not be timed now is asked again.
             if (seconds.empty()) return {};
+            if (t_placement->gave_way()) {
+                cell.asked_seconds = 0.0;
+                return {};
+            }
             cell.seconds[{s.workers, s.threads}] = seconds.front();
         }
         cell.asked_seconds = 0.0;

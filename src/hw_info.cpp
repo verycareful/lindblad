@@ -295,6 +295,51 @@ std::size_t uniform_width(const std::vector<std::vector<std::size_t>>& groups) {
 
 #endif
 
+std::vector<std::size_t> detect_processor_ratings() {
+#if defined(__linux__)
+    for (const char* const source : {"/cpufreq/amd_pstate_prefcore_ranking", "/acpi_cppc/highest_perf",
+                                     "/cpufreq/cpuinfo_max_freq"}) {
+        std::vector<std::size_t> out;
+        bool all = !llc_domains().empty();
+        for (const std::vector<std::size_t>& domain : llc_domains()) {
+            for (const std::size_t cpu : domain) {
+                std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + source);
+                std::size_t rating = 0;
+                if (!(file >> rating) || rating == 0) {
+                    all = false;
+                    break;
+                }
+                if (out.size() <= cpu) out.resize(cpu + 1, 0);
+                out[cpu] = rating;
+            }
+            if (!all) break;
+        }
+        if (all) return out;
+    }
+#endif
+    return {};
+}
+
+// The sizes of llc_domains()' instances, each from its lowest processor.
+std::vector<std::size_t> detect_llc_domain_bytes() {
+    std::vector<std::size_t> out;
+#if defined(__linux__)
+    for (const std::vector<std::size_t>& domain : llc_domains()) {
+        std::size_t bytes = 0;
+        for (int idx = 0; idx < 8 && bytes == 0; ++idx) {
+            const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(domain.front()) +
+                                     "/cache/index" + std::to_string(idx);
+            std::string text;
+            if (!read_first_line(base + "/level", text) || text != "3") continue;
+            if (read_first_line(base + "/size", text)) bytes = parse_sysfs_size(text);
+        }
+        if (bytes == 0) return {};
+        out.push_back(bytes);
+    }
+#endif
+    return out;
+}
+
 std::vector<std::vector<std::size_t>> detect_llc_domains() {
 #if defined(_WIN32)
     // One RelationCache record per cache instance; its mask names the
@@ -701,6 +746,16 @@ namespace hw {
 
 const std::vector<std::vector<std::size_t>>& llc_domains() {
     static const std::vector<std::vector<std::size_t>> cached = detect_llc_domains();  // magic static: thread-safe
+    return cached;
+}
+
+const std::vector<std::size_t>& processor_ratings() {
+    static const std::vector<std::size_t> cached = detect_processor_ratings();  // magic static: thread-safe
+    return cached;
+}
+
+const std::vector<std::size_t>& llc_domain_bytes() {
+    static const std::vector<std::size_t> cached = detect_llc_domain_bytes();  // magic static: thread-safe
     return cached;
 }
 
