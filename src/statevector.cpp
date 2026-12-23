@@ -20,7 +20,10 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <array>
 #include <cstring>
+#include <mutex>
+#include <new>
 #include <random>
 #include <stdexcept>
 #include <numeric>
@@ -63,6 +66,95 @@ std::size_t state_alignment(std::size_t count) {
     const bool usable = page >= CACHE_LINE_SIZE && (page & (page - 1)) == 0;
     return usable && count * sizeof(double) >= page ? page : CACHE_LINE_SIZE;
 }
+
+// =============================================================================
+// AmplitudePool - freed amplitude arrays kept for the next state
+// =============================================================================
+// A run hands its working state to the caller and the next run allocates its
+// own. When the allocator returns the memory to the operating system in
+// between, every page of the new state faults in again: up to a tenth of a
+// short run at 18 qubits, and whether it happens depends on what else sits on
+// the heap. The arrays freed last are therefore kept and handed out again.
+//
+// What is kept never exceeds the L3 caches together (nothing where their size
+// is unknown): past that, a pass over the state costs far more than the faults,
+// and the memory is worth more to the caller. The oldest array leaves first. An
+// allocation that fails empties the pool and is tried once more.
+//
+// One pool serves the process, since a state may be freed on another thread
+// than the one that made it. It is never destroyed: a Statevector of static
+// storage duration is freed after any other static would be gone.
+class AmplitudePool {
+public:
+    static AmplitudePool& instance() {
+        static AmplitudePool* const pool = new AmplitudePool;
+        return *pool;
+    }
+
+    // An array of `count` doubles, its contents indeterminate.
+    double* take(std::size_t count, std::size_t alignment) {
+        if (count >= kMinCount) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            // The array freed last is the likeliest to be in cache.
+            for (std::size_t i = used_; i-- > 0;)
+                if (kept_[i].count == count) return remove(i).data;
+        }
+        try {
+            return aligned_alloc_doubles(count, alignment);
+        } catch (const std::bad_alloc&) {
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                if (used_ == 0) throw;
+                while (used_ > 0) aligned_free(remove(0).data);
+            }
+            return aligned_alloc_doubles(count, alignment);
+        }
+    }
+
+    // Takes back an array of `count` doubles from take(); null is ignored.
+    void give(double* data, std::size_t count) noexcept {
+        if (data == nullptr) return;
+        if (count < kMinCount || count > cap_ / sizeof(double)) {
+            aligned_free(data);
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        while (used_ == kept_.size() || bytes_ + count * sizeof(double) > cap_)
+            aligned_free(remove(0).data);
+        kept_[used_++] = {data, count};
+        bytes_ += count * sizeof(double);
+    }
+
+private:
+    struct Kept {
+        double* data = nullptr;
+        std::size_t count = 0;
+    };
+    // Smaller arrays stay with the allocator, which keeps blocks of that size
+    // itself (glibc returns blocks of 128 KiB and up).
+    static constexpr std::size_t kMinCount = (std::size_t{128} << 10) / sizeof(double);
+    static constexpr std::size_t kMaxKept = 64;
+
+    AmplitudePool() : cap_(hw::llc_bytes() * hw::llc_instances()) {}
+
+    // Takes entry i out, the others keeping their order. Called with the lock
+    // held.
+    Kept remove(std::size_t i) noexcept {
+        const Kept out = kept_[i];
+        std::move(kept_.begin() + static_cast<std::ptrdiff_t>(i) + 1,
+                  kept_.begin() + static_cast<std::ptrdiff_t>(used_),
+                  kept_.begin() + static_cast<std::ptrdiff_t>(i));
+        --used_;
+        bytes_ -= out.count * sizeof(double);
+        return out;
+    }
+
+    std::mutex mutex_;
+    std::array<Kept, kMaxKept> kept_{};  // oldest first
+    std::size_t used_ = 0;
+    std::size_t bytes_ = 0;
+    const std::size_t cap_;
+};
 } // namespace
 
 Statevector::Statevector(int n_qubits, QubitLimit limit)
@@ -72,13 +164,13 @@ Statevector::Statevector(int n_qubits, QubitLimit limit)
     , imag_parts(nullptr)
 {
     const std::size_t alignment = state_alignment(dim);
-    real_parts = aligned_alloc_doubles(dim, alignment);
+    real_parts = AmplitudePool::instance().take(dim, alignment);
     // A constructor that throws runs no destructor, so the first buffer is
     // freed here when the second cannot be had.
     try {
-        imag_parts = aligned_alloc_doubles(dim, alignment);
+        imag_parts = AmplitudePool::instance().take(dim, alignment);
     } catch (...) {
-        aligned_free(real_parts);
+        AmplitudePool::instance().give(real_parts, dim);
         throw;
     }
 
@@ -86,8 +178,8 @@ Statevector::Statevector(int n_qubits, QubitLimit limit)
 }
 
 Statevector::~Statevector() {
-    aligned_free(real_parts);
-    aligned_free(imag_parts);
+    AmplitudePool::instance().give(real_parts, dim);
+    AmplitudePool::instance().give(imag_parts, dim);
 }
 
 // =============================================================================
@@ -108,8 +200,8 @@ Statevector::Statevector(Statevector&& other) noexcept
 
 Statevector& Statevector::operator=(Statevector&& other) noexcept {
     if (this != &other) {
-        aligned_free(real_parts);
-        aligned_free(imag_parts);
+        AmplitudePool::instance().give(real_parts, dim);
+        AmplitudePool::instance().give(imag_parts, dim);
 
         n_qubits = other.n_qubits;
         dim = other.dim;

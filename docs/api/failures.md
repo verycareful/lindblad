@@ -249,6 +249,12 @@ the end of the run. Going over raises `RuntimeFailure` naming the allocation,
 its size, the peak it would reach and the cap. The budget counts what Lindblad
 allocates, not the workspace a factorisation kernel below it uses.
 
+The amplitude arrays of a freed `Statevector` are kept for the next one, so that
+a loop of runs does not fault its state in again each time. What is kept never
+exceeds the size of the last-level caches together (64 MiB on a part with two of
+32 MiB), is not counted against a run's cap, and is given up when an allocation
+fails.
+
 ### Why an out-of-memory kill cannot be caught
 
 On Linux an allocation can succeed and the kernel's out-of-memory killer can end
