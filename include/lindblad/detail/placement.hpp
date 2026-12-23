@@ -193,6 +193,12 @@ inline constexpr double GRACE_SECONDS = 50e-3;
 // 10 percent of the time, and beside a busy processor nine tenths of it. The
 // block time counts for at most SPIN_GRACE_MAX_SECONDS, since it can be
 // endless.
+//
+// The workers park_leftover_workers moves out of a team's way spin as long.
+// Until they sleep no processor of the machine is free, so a system task that
+// would run on an idle one shares a processor of the team, for 14 to 20 ms of a
+// window on a desktop. The team would find those processors just as busy in
+// another domain, so nothing is judged until then either.
 inline constexpr double SPLIT_WINDOW_SECONDS = 0.5;
 inline constexpr double SPIN_GRACE_MAX_SECONDS = 1.0;
 inline constexpr double REBIND_SECONDS = 1.0;
@@ -400,6 +406,9 @@ public:
     // whether it was paused already.
     bool pause_watch(bool paused) noexcept { return std::exchange(watch_paused_, paused); }
     bool watch_paused() const noexcept { return watch_paused_; }
+    // Called when workers without a team are left spinning on the processors
+    // the team does not use: no thread looks until they sleep.
+    void rest_watch() noexcept;
     // Called by a thread of a team that is to look, bound to `target`.
     void look(int target, TeamLayout layout, int threads) noexcept;
 

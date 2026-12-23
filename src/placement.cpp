@@ -585,6 +585,13 @@ void PlacementContext::release() noexcept {
 #endif
 }
 
+void PlacementContext::rest_watch() noexcept {
+#if defined(__linux__)
+    seat_->looked = coarse_seconds() + spin_grace();
+    ++seat_->looks;  // a gap: every thread's count starts over
+#endif
+}
+
 void PlacementContext::look(int target, TeamLayout layout, int threads) noexcept {
 #if defined(__linux__)
     const int first = static_cast<int>(layout_->masks.size());
@@ -624,8 +631,7 @@ void PlacementContext::absorb(const std::vector<std::unique_ptr<PlacementContext
 #if defined(__linux__)
     if (released_ || delayed == nullptr) return;
     const double now = coarse_seconds();
-    seat_->looked = now + spin_grace();
-    ++seat_->looks;
+    rest_watch();
     seat_->split_ran += delayed->delayed_ran_;
     seat_->split_waited += delayed->delayed_waited_;
     const double total = seat_->split_ran + seat_->split_waited;
@@ -901,6 +907,7 @@ bool park_leftover_workers(const TeamChoice& next) noexcept {
         const int t = omp_get_thread_num();
         if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads));
     }
+    c.rest_watch();
     return true;
 #else
     (void)next;
