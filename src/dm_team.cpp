@@ -304,8 +304,7 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
         bool improved = false;
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);
-            sweep.calls = 0;
-            const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
+            const double seconds = fastest_walk(sweep, kRounds, kStretchSeconds);
             runoff.offer(team, layout, seconds);
             offers.push_back({TeamChoice{team, layout}, seconds});
             if (seconds < best_seconds) {
@@ -319,7 +318,7 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
     // The two fastest meet again in a run-off (cell_runoff.hpp).
     const TeamChoice kept = runoff.sweep_best().threads == 0
                                 ? TeamChoice{1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced}
-                                : runoff.settle(sweep, sweep.calls, kStretchSeconds, kContext);
+                                : runoff.settle(sweep, kStretchSeconds, kContext);
     const std::int16_t cell = encode_cell(kept.threads, kept.layout);
     uniform_[static_cast<std::size_t>(n)] = cell;
     return cell;

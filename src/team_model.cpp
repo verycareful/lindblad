@@ -38,10 +38,11 @@ constexpr std::size_t kWindowOverLlc = 2;
 constexpr int kFallbackWindowQubits = 22;
 
 // Rounds and stretch length of one candidate team's timing. A pass over a
-// state held in cache is short, so a stretch is filled to kStretchSeconds; a
-// pass over memory lasts longer than that and a stretch is one call. A
-// stretch of a few sweep calls ranks a team spread over both L3 domains first
-// by noise at about 2^18 amplitudes, where circuits run on it two to three
+// state held in cache is short, so a stretch is filled to kStretchSeconds with
+// whole walks over the targets (fastest_walk); over a large state one walk
+// lasts longer than that and a stretch is one walk. A stretch of a few hundred
+// microseconds ranks a team spread over both L3 domains first by noise at about
+// 2^18 amplitudes, where circuits run on it two to three
 // times slower than packed into one domain; from 2 ms the ranking follows the
 // circuits, and longer stretches pick the same teams at a dearer first run.
 constexpr int kRounds = 3;
@@ -66,6 +67,12 @@ int widest_window_qubits(double llc_total_bytes) {
     int m = 1;
     while (static_cast<double>(kBytesPerAmplitude << m) < want) ++m;
     return m;
+}
+
+// Whether a state of 2^m amplitudes is larger than every L3 instance together.
+bool outgrows_llc(int m) {
+    const double llc = static_cast<double>(hw::llc_bytes()) * static_cast<double>(hw::llc_instances());
+    return llc > 0.0 && static_cast<double>(kBytesPerAmplitude << m) > llc;
 }
 
 }  // namespace
@@ -95,6 +102,7 @@ SvSweep::SvSweep(int m)
       m_(m),
       tiled_((std::size_t{1} << m) >= (static_cast<std::size_t>(kLanes) << kSweepDenseQubits)),
       k_(tiled_ ? kSweepDenseQubits : std::min(m, 2)),
+      walk_(outgrows_llc(m) ? 1u : static_cast<unsigned>((m + kSweepGates - 1) / kSweepGates)),
       matrix_(CalibrationKernels::dft(k_)) {
     CalibrationKernels{scratch_.real_parts, scratch_.imag_parts, m_}.fill();
 }
@@ -112,7 +120,11 @@ void SvSweep::operator()() {
                                   static_cast<int>((c / static_cast<unsigned>(m_ - 1)) %
                                                    static_cast<unsigned>(span)));
     }
-    const std::vector<int> t = moving_targets(k_, m_, c % static_cast<unsigned>(m_));
+    // From the top qubit down: a walk is about a stride of the block's targets
+    // long, so its blocks reach every qubit about once, the top one included,
+    // which is the one a team over two L3 domains pays most for.
+    std::vector<int> t = moving_targets(k_, m_, c % static_cast<unsigned>(m_));
+    for (int& q : t) q = m_ - 1 - q;
     if (tiled_)
         apply_dense(kernels.re, kernels.im, dim, t, matrix_);
     else
@@ -267,15 +279,14 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
         ScopedThreadCap cap(team, kContext);
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);
-            sweep.calls = 0;
-            const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
+            const double seconds = fastest_walk(sweep, kRounds, kStretchSeconds);
             runoff.offer(team, layout, seconds);
             offers.push_back({TeamChoice{team, layout}, seconds});
         }
     }
     const TeamChoice kept = runoff.sweep_best().threads == 0
                                 ? TeamChoice{1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced}
-                                : runoff.settle(sweep, sweep.calls, kStretchSeconds, kContext);
+                                : runoff.settle(sweep, kStretchSeconds, kContext);
     shared = encode_cell(kept.threads, kept.layout);
     return shared;
 }

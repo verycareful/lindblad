@@ -76,6 +76,54 @@ std::array<double, sizeof...(F)> fastest(int rounds, double seconds, F&... f) {
     return best;
 }
 
+// Seconds `walks` whole walks of `pass` take, from the walk's first call. A
+// sweep pass moves its targets with pass.calls, and pass.walk() calls stand for
+// all of them. What a call costs depends on its targets (a gate on
+// a high qubit moves amplitudes between the L3 domains of a wide team, one on a
+// low qubit does not), so two teams compare only over the same whole walks.
+template <class Pass>
+double walks_seconds(Pass& pass, long walks) {
+    using Clock = std::chrono::steady_clock;
+    pass.calls = 0;
+    const long calls = walks * static_cast<long>(pass.walk());
+    const auto t0 = Clock::now();
+    for (long c = 0; c < calls; ++c) pass();
+    return std::chrono::duration<double>(Clock::now() - t0).count();
+}
+
+// A stretch of whole walks at least as long as asked, and what it took.
+struct WalkStretch {
+    long walks = 1;
+    double seconds = 0.0;
+};
+
+template <class Pass>
+WalkStretch walks_to_fill(Pass& pass, double seconds) {
+    WalkStretch s;
+    for (;; s.walks *= 2) {
+        s.seconds = walks_seconds(pass, s.walks);
+        if (s.seconds >= seconds) return s;
+    }
+}
+
+// The fastest per-call time of `pass` over at most `rounds` stretches of whole
+// walks, each at least `seconds` long, after one untimed call that brings the
+// state into the team's caches. A pass whose walk is longer than a stretch is
+// timed fewer times: no further stretch starts once rounds * seconds are spent.
+template <class Pass>
+double fastest_walk(Pass& pass, int rounds, double seconds) {
+    pass();
+    const WalkStretch first = walks_to_fill(pass, seconds);
+    double best = first.seconds;
+    double spent = first.seconds;
+    for (int round = 1; round < rounds && spent < rounds * seconds; ++round) {
+        const double took = walks_seconds(pass, first.walks);
+        best = std::min(best, took);
+        spent += took;
+    }
+    return best / (static_cast<double>(first.walks) * static_cast<double>(pass.walk()));
+}
+
 // The qubits k targets of a dense block take on m qubits, spread across the
 // register and moved by `shift`, so that consecutive blocks differ: a circuit
 // changes its targets from gate to gate, which moves amplitudes between the

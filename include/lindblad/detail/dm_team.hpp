@@ -140,13 +140,15 @@ inline constexpr std::int16_t kDmCellRetry = -2;      // no room to measure now;
 // One call is the ket and bra multiplies of a gate and its channel's
 // superoperator pass, on one qubit and on two (two only where the register has
 // them), on a scratch matrix of its own of m >= 1 qubits. The targets cycle
-// with `calls` as SvSweep's do.
+// with `calls` as SvSweep's do. A call works on the row and the column qubits of
+// one and two targets, which evens out what the targets cost: one call is a walk.
 class DmSweep {
 public:
     static constexpr int kPassesPerGate = 3;
 
     explicit DmSweep(int m);
     void operator()();
+    unsigned walk() const noexcept { return 1; }
 
     unsigned calls = 0;
 

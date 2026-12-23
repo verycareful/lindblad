@@ -170,13 +170,17 @@ inline TeamChoice decode_cell(int value) noexcept {
 // of a fused circuit, on a scratch state of its own of 2^m amplitudes (m >= 1).
 // The targets move from call to call as a circuit's gates change them, and
 // depend on `calls` alone, so a stretch that starts it at 0 walks the same
-// ones. kPasses is the passes in a call.
+// ones. kPasses is the passes in a call, walk() the calls after which the
+// one-qubit gates have been on every qubit and the blocks on the top one as
+// often as over the whole cycle of targets. A state larger than every L3
+// together is read from memory whatever the targets, and one call is a walk.
 class SvSweep {
 public:
     static constexpr int kPasses = 5;
 
     explicit SvSweep(int m);
     void operator()();
+    unsigned walk() const noexcept { return walk_; }
 
     unsigned calls = 0;
 
@@ -185,6 +189,7 @@ private:
     int m_;
     bool tiled_;
     int k_;
+    unsigned walk_;
     std::vector<Complex128> matrix_;
 };
 
