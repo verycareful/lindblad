@@ -38,6 +38,7 @@
 #include "lindblad/detail/chunk_observers.hpp"
 #include "lindblad/detail/shot_loop.hpp"
 #include "lindblad/detail/thread_cap.hpp"
+#include "lindblad/detail/threading_model.hpp"
 #include "lindblad/gates.hpp"
 #include "lindblad/hw_info.hpp"
 
@@ -2041,23 +2042,26 @@ static std::uint64_t mps_thread_bound_bytes(int n_qubits, int max_bond_dim, bool
     return detail::saturating_add(chain, transient);
 }
 
-static void record_options(detail::FailureCollector& failure, const MPSSimulator& sim,
+static void record_options(detail::FailureCollector& failure, const MPSSimulator::Options& o,
                            int max_bond_dim) {
     using detail::option_value;
     failure.add_option("max_bond_dim", option_value(max_bond_dim));
-    failure.add_option("svd_method", option_value(sim.svd_method));
-    failure.add_option("svd_rejection", option_value(sim.svd_rejection));
-    failure.add_option("svd_accept_gram", option_value(sim.svd_accept_gram));
-    failure.add_option("svd_report", option_value(sim.svd_report));
-    failure.add_option("canonical_form", option_value(sim.canonical_form));
-    failure.add_option("unchecked_gates", option_value(sim.unchecked_gates));
-    failure.add_option("qubit_limit", option_value(sim.qubit_limit));
-    failure.add_option("max_memory_mb", option_value(sim.max_memory_mb));
-    failure.add_option("max_parallel_shots", option_value(sim.max_parallel_shots));
-    failure.add_option("shot_memory", option_value(sim.shot_memory));
-    failure.add_option("shot_counting", option_value(sim.shot_counting));
+    failure.add_option("svd_method", option_value(o.svd_method));
+    failure.add_option("svd_rejection", option_value(o.svd_rejection));
+    failure.add_option("svd_accept_gram", option_value(o.svd_accept_gram));
+    failure.add_option("svd_report", option_value(o.svd_report));
+    failure.add_option("canonical_form", option_value(o.canonical_form));
+    failure.add_option("unchecked_gates", option_value(o.unchecked_gates));
+    failure.add_option("qubit_limit", option_value(o.qubit_limit));
+    failure.add_option("max_parallel_threads", option_value(o.max_parallel_threads));
+    failure.add_option("threading_costs", option_value(o.threading_costs));
+    failure.add_option("max_memory_mb", option_value(o.max_memory_mb));
+    failure.add_option("prefix_reuse", option_value(o.prefix_reuse));
+    failure.add_option("max_parallel_shots", option_value(o.max_parallel_shots));
+    failure.add_option("shot_memory", option_value(o.shot_memory));
+    failure.add_option("shot_counting", option_value(o.shot_counting));
     failure.add_option("shot_counting_distinct_fraction",
-                       option_value(sim.shot_counting_distinct_fraction));
+                       option_value(o.shot_counting_distinct_fraction));
 }
 
 MPSSimulator::Result MPSSimulator::run(
@@ -2071,23 +2075,28 @@ MPSSimulator::Result MPSSimulator::run(
     // this call. The argument order differs from StatevectorSimulator::run
     // (circuit, shots, seed), so run(qc, 0, 0) meaning shots is a live way to
     // arrive here.
-    detail::check_shot_counting("MPSSimulator::run", shot_counting_distinct_fraction);
+    detail::check_shot_counting("MPSSimulator::run", options.shot_counting_distinct_fraction);
+    // Every parallel region of the run is a shot loop's; the caller's own
+    // setting is back on return.
+    const detail::ScopedThreadCap threads(options.max_parallel_threads, "MPSSimulator::run");
+    detail::check_threading_costs("MPSSimulator::run", options.threading_costs);
     detail::check_require(max_bond_dim >= 1, "MPSSimulator::run",
                           "max_bond_dim must be >= 1 (got " +
                               std::to_string(max_bond_dim) + ")");
     Result result(circuit_in.n_qubits);
+    detail::report_unthreaded_backend(result.execution);
     // Every chain this run builds starts as a copy of this one, which is the
     // one place the simulator's settings are copied onto a chain: the
     // constructor carries the bond cap and the cutoff, and the rest are
     // assigned here.
     MPSState prototype(circuit_in.n_qubits, max_bond_dim);
-    prototype.svd_method = svd_method;
-    prototype.svd_rejection = svd_rejection;
-    prototype.svd_accept_gram = svd_accept_gram;
-    prototype.svd_report = svd_report;
-    prototype.canonical_form = canonical_form;
-    prototype.unchecked_gates = unchecked_gates;
-    prototype.qubit_limit = qubit_limit;
+    prototype.svd_method = options.svd_method;
+    prototype.svd_rejection = options.svd_rejection;
+    prototype.svd_accept_gram = options.svd_accept_gram;
+    prototype.svd_report = options.svd_report;
+    prototype.canonical_form = options.canonical_form;
+    prototype.unchecked_gates = options.unchecked_gates;
+    prototype.qubit_limit = options.qubit_limit;
     result.final_state = prototype;
 
     // Everything the instructions decide on their own, operand indices first,
@@ -2095,7 +2104,7 @@ MPSSimulator::Result MPSSimulator::run(
     // would refuse at this width.
     detail::preflight_instructions(
         circuit_in, "MPSSimulator::run",
-        [limit = qubit_limit](const Instruction& inst, int n) {
+        [limit = options.qubit_limit](const Instruction& inst, int n) {
             return mps_rejection(inst, n, limit);
         });
     // Under Repair::Attempt a repaired copy is executed and the caller's
@@ -2166,7 +2175,7 @@ MPSSimulator::Result MPSSimulator::run(
         // (MPSState::budget_link) and reports its own size as `state`; chains the
         // run keeps but is not evolving are `held`. An MPS run has no fixed
         // footprint to refuse before the first gate, so the cap is met here.
-        const std::uint64_t cap_bytes = detail::resolve_memory_cap_bytes(max_memory_mb);
+        const std::uint64_t cap_bytes = detail::resolve_memory_cap_bytes(options.max_memory_mb);
         detail::RunBudget budget(cap_bytes, 0, "MPSSimulator::run");
         runner->set_budget(&budget);
 
@@ -2222,8 +2231,9 @@ MPSSimulator::Result MPSSimulator::run(
         const detail::ShotChunks chunks = detail::chunk_shots(shots);
         detail::ShotTeamRequest request;
         request.entry_point = "MPSSimulator::run";
-        request.max_parallel_shots = max_parallel_shots;
-        request.memory = shot_memory;
+        request.costs = &options.threading_costs;
+        request.max_parallel_shots = options.max_parallel_shots;
+        request.memory = options.shot_memory;
         request.cache_rule = false;
         request.cap_bytes = cap_bytes;
         // Every refusal shot_team can make without a size to compare (a
@@ -2256,7 +2266,8 @@ MPSSimulator::Result MPSSimulator::run(
             // rerun. The start's splits are counted once, as performed, and each
             // trajectory adds only its own. An observed run reruns every shot, so
             // each anchor fires once per shot with that shot's index.
-            const bool reuse = !watcher && shots > 1;
+            const bool reuse = !watcher && shots > 1 &&
+                               options.prefix_reuse != PrefixReuse::Off;
             std::size_t prefix_end = 0;
             MPSState& start = start_slot.emplace(prototype);
             if (reuse) {
@@ -2463,12 +2474,18 @@ MPSSimulator::Result MPSSimulator::run(
             // qubit register sampled from its end state.
             detail::OrderedCounts chunk_counts("MPSSimulator::run", chunks.count,
                                                has_measure ? n_clbits : circuit.n_qubits,
-                                               shot_counting,
-                                               shot_counting_distinct_fraction);
+                                               options.shot_counting,
+                                               options.shot_counting_distinct_fraction);
             detail::ChunkFailures chunk_failures(chunks.count);
             const int owner = detail::run_shot_chunks(chunks, team, base_seed, 0,
                                                       chunk_counts, chunk_failures,
                                                       make_worker);
+            detail::report_shot_team(
+                result.execution, team, options.threading_costs,
+                std::max(1, static_cast<int>(std::count_if(
+                                chains.begin(), chains.end(),
+                                [](const auto& chain) { return chain.has_value(); }))),
+                1);
             if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
                 // The serial record: the shots before the failing one, and that
                 // shot's chain, whichever thread ran it.
@@ -2604,6 +2621,7 @@ MPSSimulator::Result MPSSimulator::run(
                                                static_cast<std::uint64_t>(nq + key_width)));
                     sampling.work_per_shot = mps_sample_work(nq, widest);
                     const detail::ShotTeam team = detail::shot_team(sampling, chunks);
+                    detail::report_shot_costs(result.execution, team, options.threading_costs);
 
                     struct SampleWorker {
                         const MPSState* chain;
@@ -2645,8 +2663,8 @@ MPSSimulator::Result MPSSimulator::run(
                     };
 
                     detail::OrderedCounts chunk_counts("MPSSimulator::run", chunks.count,
-                                                       key_width, shot_counting,
-                                                       shot_counting_distinct_fraction);
+                                                       key_width, options.shot_counting,
+                                                       options.shot_counting_distinct_fraction);
                     detail::ChunkFailures chunk_failures(chunks.count);
                     const MPSState* const sampled = &result.final_state;
                     const std::vector<std::pair<int, int>>* const measured = &meas;
@@ -2700,7 +2718,7 @@ MPSSimulator::Result MPSSimulator::run(
                 std::vector<std::string> notes;
                 if (runner) runner->flush_on_failure(notes);
                 for (auto& text : notes) failure.note(std::move(text));
-                record_options(failure, *this, max_bond_dim);
+                record_options(failure, options, max_bond_dim);
             } catch (...) {
                 // These allocate, and may fail under the memory pressure that
                 // failed the run; the run's own failure is what the caller

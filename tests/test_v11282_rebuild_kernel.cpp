@@ -142,7 +142,7 @@ MPSState seeded_under(std::shared_ptr<const Statevector> sv, SVDMethod method) {
     RunPlan plan;
     plan.initial = InitialState::from(sv);
     MPSSimulator sim;
-    sim.svd_method = method;
+    sim.options.svd_method = method;
     return sim.run(QuantumCircuit(sv->n_qubits), kCap, kShots, kSeed, plan).final_state;
 }
 

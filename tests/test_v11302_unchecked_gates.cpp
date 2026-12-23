@@ -119,7 +119,7 @@ double norm_tol(double norm_sq) { return kSlack * kEps * norm_sq; }
 TEST(V11302UncheckedGates, EveryChainAndTheSimulatorDefaultToTrack) {
     EXPECT_EQ(MPSState(3).unchecked_gates, UncheckedGates::Track);
     EXPECT_EQ(QuditMPS(3, 3).unchecked_gates, UncheckedGates::Track);
-    EXPECT_EQ(MPSSimulator().unchecked_gates, UncheckedGates::Track);
+    EXPECT_EQ(MPSSimulator().options.unchecked_gates, UncheckedGates::Track);
     EXPECT_STREQ(to_string(UncheckedGates::Track), "Track");
     EXPECT_STREQ(to_string(UncheckedGates::AssumeUnitary), "AssumeUnitary");
 }
@@ -303,7 +303,7 @@ TEST(V11302UncheckedGates, ARunJudgesACircuitMatrixForTheRecordsUnderItsOwnPolic
     EXPECT_FALSE(r.final_state.fidelity_estimate().has_value());
 
     MPSSimulator trusting;
-    trusting.unchecked_gates = UncheckedGates::AssumeUnitary;
+    trusting.options.unchecked_gates = UncheckedGates::AssumeUnitary;
     const auto t = trusting.run(scaled_qubit_circuit({Validation::Ignore}), 8, 0, 1);
     EXPECT_EQ(t.final_state.unchecked_gates, UncheckedGates::AssumeUnitary);
     EXPECT_TRUE(t.final_state.fidelity_estimate().has_value())

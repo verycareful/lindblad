@@ -30,6 +30,9 @@ struct BackendResult {
     double simulation_time_seconds = 0.0;
     std::string backend_name;
     int shots = 0;
+    // The report of the simulator the run reached (ExecutionReport in
+    // types.hpp).
+    ExecutionReport execution;
 };
 
 // =============================================================================
@@ -61,9 +64,16 @@ public:
         // teams' threads on L3 domains; see StatevectorSimulator::Options::
         // thread_placement.
         ThreadPlacement thread_placement = ThreadPlacement::Auto;
-        // Whether the statevector backend settles its automatic team per
-        // circuit; see StatevectorSimulator::Options::team_settling.
+        // Whether the statevector and density-matrix backends settle their
+        // automatic team per circuit; see StatevectorSimulator::Options::
+        // team_settling.
         TeamSettling team_settling = TeamSettling::Auto;
+        // The costs the automatic teams are decided from, on whichever backend
+        // the run reaches: the passes' and the shots' on the statevector and
+        // density-matrix backends, the shots' on Clifford and MPS. Default
+        // constructed, each measures what it needs; see StatevectorSimulator::
+        // Options::threading_costs.
+        ThreadingCosts threading_costs;
         // The memory cap, passed to whichever backend the run reaches; see
         // StatevectorSimulator::Options::max_memory_mb. 0 is automatic.
         uint64_t max_memory_mb = 0;
@@ -83,6 +93,20 @@ public:
         // shot_counting_distinct_fraction.
         ShotCounting shot_counting = ShotCounting::Auto;
         double shot_counting_distinct_fraction = 0.0;
+        // Whether a per-shot run keeps a snapshot of the stretch its shots
+        // share, on whichever backend the run reaches; see PrefixReuse in
+        // types.hpp.
+        PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+        // The statevector backend's gate fusion; see the options of the same
+        // names in StatevectorSimulator::Options. Setting fusion_costs fixes
+        // the fusion plan, so that a seeded run repeats the same bits in every
+        // process.
+        bool fusion_enable = true;
+        int fusion_threshold = 0;
+        int fusion_max_qubit = 5;
+        StatevectorSimulator::FusionCosts fusion_costs;
+        StatevectorSimulator::FusionCalibration fusion_calibration =
+            StatevectorSimulator::FusionCalibration::Hybrid;
         int mps_bond_dim = 64;
         // Passed to the backend the run reaches: the statevector limit (30
         // qubits under Enforce, 59 under Lift) and the MPS dense-fallback limit

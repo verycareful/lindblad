@@ -20,12 +20,15 @@
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/chunk_observers.hpp"
 #include "lindblad/detail/shot_loop.hpp"
+#include "lindblad/detail/thread_cap.hpp"
+#include "lindblad/detail/threading_model.hpp"
 
 #include <optional>
 #include <variant>
 #include <memory>
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <random>
 #include <stdexcept>
@@ -1505,7 +1508,10 @@ static void record_options(detail::FailureCollector& failure,
                                                                      : "Plain";
     failure.add_option("sampling", detail::json_escape(sampling));
     failure.add_option("elimination", detail::json_escape(elimination));
+    failure.add_option("max_parallel_threads", detail::option_value(o.max_parallel_threads));
+    failure.add_option("threading_costs", detail::option_value(o.threading_costs));
     failure.add_option("max_memory_mb", detail::option_value(o.max_memory_mb));
+    failure.add_option("prefix_reuse", detail::option_value(o.prefix_reuse));
     failure.add_option("max_parallel_shots", detail::option_value(o.max_parallel_shots));
     failure.add_option("shot_memory", detail::option_value(o.shot_memory));
     failure.add_option("shot_team_min_cached_states",
@@ -1524,6 +1530,10 @@ CliffordSimulator::Result CliffordSimulator::run(
     detail::check_circuit_has_qubits(circuit_in.n_qubits, "CliffordSimulator::run");
     detail::check_shot_counting("CliffordSimulator::run",
                                 options.shot_counting_distinct_fraction);
+    // Every parallel region of the run is a shot loop's; the caller's own
+    // setting is back on return.
+    const detail::ScopedThreadCap threads(options.max_parallel_threads, "CliffordSimulator::run");
+    detail::check_threading_costs("CliffordSimulator::run", options.threading_costs);
     // Everything the instructions decide on their own, operand indices first,
     // including every gate with no tableau form, before any state is touched.
     detail::preflight_instructions(
@@ -1535,6 +1545,7 @@ CliffordSimulator::Result CliffordSimulator::run(
     const std::uint64_t cap_bytes = detail::require_memory_budget(
         three_tableaux, options.max_memory_mb, "CliffordSimulator::run");
     Result result(circuit_in.n_qubits);
+    detail::report_unthreaded_backend(result.execution);
 
     // Under Repair::Attempt a repaired copy is executed and the caller's
     // circuit is left exactly as it was handed over; Repair::None binds
@@ -1562,6 +1573,13 @@ CliffordSimulator::Result CliffordSimulator::run(
     std::optional<FailedRun::State> adopted_state;
 
     try {
+        const auto t_start = std::chrono::steady_clock::now();
+        // Hands the state over and stops the timer.
+        const auto finish = [&](StabilizerState& state) {
+            result.final_state = std::move(state);
+            result.simulation_time_seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+        };
         const int n_clbits = circuit.n_clbits > 0 ? circuit.n_clbits : circuit.n_qubits;
 
         const uint64_t base_seed =
@@ -1757,6 +1775,7 @@ CliffordSimulator::Result CliffordSimulator::run(
             const detail::ShotChunks chunks = detail::chunk_shots(shots);
             detail::ShotTeamRequest request;
             request.entry_point = "CliffordSimulator::run";
+            request.costs = &options.threading_costs;
             request.key_bits = key_width;
             request.sampling = true;
             request.max_parallel_shots = options.max_parallel_shots;
@@ -1850,7 +1869,7 @@ CliffordSimulator::Result CliffordSimulator::run(
                     (void)base.measure(inst.qubits[0], true, rng);
                 }
                 runner->end_run();
-                result.final_state = std::move(base);
+                finish(base);
                 return result;
             }
 
@@ -1915,6 +1934,7 @@ CliffordSimulator::Result CliffordSimulator::run(
 
                 request.work_per_shot = clifford_slab_work(slab.dim, W, measured.size());
                 const detail::ShotTeam team = detail::shot_team(request, chunks);
+                detail::report_shot_costs(result.execution, team, options.threading_costs);
                 detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts, chunk_failures,
                     [&](int) {
                         return SlabWorker{&slab, &measured, W, key_width,
@@ -1958,6 +1978,7 @@ CliffordSimulator::Result CliffordSimulator::run(
 
                 request.work_per_shot = clifford_pershot_work(circuit.n_qubits, measured.size());
                 const detail::ShotTeam team = detail::shot_team(request, chunks);
+                detail::report_shot_costs(result.execution, team, options.threading_costs);
                 const int n_qubits = circuit.n_qubits;
                 detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts, chunk_failures,
                     [&](int) {
@@ -1980,7 +2001,7 @@ CliffordSimulator::Result CliffordSimulator::run(
             failure.set_shots_completed(shots);
 
             runner->end_run();
-            result.final_state = std::move(base);
+            finish(base);
             return result;
         }
 
@@ -2012,7 +2033,8 @@ CliffordSimulator::Result CliffordSimulator::run(
         // random streams, so the seeded counts, are those of a rerun. A tableau is
         // small beside the gates it saves. An observed run reruns every shot, so
         // each anchor fires once per shot with that shot's index.
-        const bool reuse = !watcher && trajectories > 1;
+        const bool reuse = !watcher && trajectories > 1 &&
+                           options.prefix_reuse != PrefixReuse::Off;
         std::size_t prefix_end = 0;
         if (reuse) {
             while (prefix_end < circuit.instructions.size()) {
@@ -2041,6 +2063,7 @@ CliffordSimulator::Result CliffordSimulator::run(
         const detail::ShotChunks chunks = detail::chunk_shots(shots);
         detail::ShotTeamRequest request;
         request.entry_point = "CliffordSimulator::run";
+        request.costs = &options.threading_costs;
         request.key_bits = has_measure ? n_clbits : circuit.n_qubits;
         request.max_parallel_shots = options.max_parallel_shots;
         request.memory = options.shot_memory;
@@ -2209,6 +2232,11 @@ CliffordSimulator::Result CliffordSimulator::run(
         detail::ChunkFailures chunk_failures(chunks.count);
         const int owner = detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts,
                                                   chunk_failures, make_worker);
+        detail::report_shot_team(
+            result.execution, team, options.threading_costs,
+            1 + static_cast<int>(std::count_if(own.begin(), own.end(),
+                                               [](const auto& state) { return state != nullptr; })),
+            1);
         if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
             // The serial record: the shots before the failing one, and that
             // shot's tableau, whichever thread ran it.
@@ -2236,7 +2264,7 @@ CliffordSimulator::Result CliffordSimulator::run(
         // The last trajectory's tableau leaves its slot only once nothing after
         // it can fail, so a failure in end_run() still finds it there for the
         // failed-run record. trajectories >= 1, so the slot is always filled.
-        result.final_state = std::move(*state_slot);
+        finish(*state_slot);
         state_slot.reset();
         return result;
     } catch (...) {

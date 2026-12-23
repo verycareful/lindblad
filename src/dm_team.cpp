@@ -203,9 +203,21 @@ int DmTeamTable::sweep_qubits(int n_qubits) const noexcept {
 }
 
 double DmTeamTable::sweep_seconds(const DmWork& work, std::uint64_t room_bytes) {
-    if (!costs_.unset() || team(work, room_bytes).threads <= 0) return 0.0;
+    if (!costs_.unset()) return 0.0;
+    const TeamChoice kept = team(work, room_bytes);
+    if (kept.threads <= 0) return 0.0;
     std::lock_guard<std::mutex> lock(mutex_);
-    return uniform_seconds_[static_cast<std::size_t>(slot(work))];
+    for (const TeamOffer& o : offers_[static_cast<std::size_t>(slot(work))])
+        if (o.choice.threads == kept.threads && o.choice.layout == kept.layout) return o.seconds;
+    return 0.0;
+}
+
+std::vector<TeamChoice> DmTeamTable::shortlist(const DmWork& work, std::uint64_t room_bytes) {
+    if (!costs_.unset()) return {};
+    const TeamChoice kept = team(work, room_bytes);
+    if (kept.threads <= 0) return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    return shortlist_of(kept, offers_[static_cast<std::size_t>(slot(work))]);
 }
 
 int DmTeamTable::compute(const DmWork& work, std::uint64_t room_bytes) {
@@ -279,7 +291,8 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
     const std::vector<int> sizes = threading_team_sizes();
     std::vector<TeamLayout> layouts;
     CellRunoff runoff;
-    std::vector<std::pair<TeamChoice, double>> offers;
+    std::vector<TeamOffer>& offers = offers_[static_cast<std::size_t>(n)];
+    offers.clear();
     double best_seconds = std::numeric_limits<double>::infinity();
     int slower_in_a_row = 0;
     for (const int team : sizes) {
@@ -309,9 +322,6 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
                                 : runoff.settle(sweep, sweep.calls, kStretchSeconds, kContext);
     const std::int16_t cell = encode_cell(kept.threads, kept.layout);
     uniform_[static_cast<std::size_t>(n)] = cell;
-    for (const auto& [choice, seconds] : offers)
-        if (choice.threads == kept.threads && choice.layout == kept.layout)
-            uniform_seconds_[static_cast<std::size_t>(n)] = seconds;
     return cell;
 }
 

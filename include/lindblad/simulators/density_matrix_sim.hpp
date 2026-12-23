@@ -171,6 +171,15 @@ public:
         // StatevectorSimulator::Options::thread_placement. A width's passes are
         // timed under both layouts with the team sizes and share the fastest.
         ThreadPlacement thread_placement = ThreadPlacement::Auto;
+        // Whether the automatic team is settled per circuit on the circuit's
+        // own passes, and a run sampled shot by shot on whole shots of it
+        // (TeamSettling in types.hpp). Auto, the default, settles a circuit
+        // once the time spent running circuits of its structure in this
+        // process repays the settling; FirstCall settles at the first run of
+        // each structure; Off keeps the register width's team from the sweep.
+        // Results are the same bits either way. Applies where the team is
+        // automatic: min_amplitudes_per_thread 0 and threading_costs unset.
+        TeamSettling team_settling = TeamSettling::Auto;
         // The most memory a run may use, in MiB (2^20 bytes). 0, the default,
         // is automatic: the memory this machine reports available, or
         // FALLBACK_MEMORY_CAP_MB when it gives no coherent reading.
@@ -192,10 +201,12 @@ public:
         // feedforward), where each shot thread holds its own density matrix
         // beside the run's and shot_memory says how those matrices meet
         // max_memory_mb, and the sampling of terminal measurements, where a
-        // shot thread holds only its counts. While trajectories run on more
-        // than one thread, each kernel runs on one. A run with an observer, or
-        // one called from inside a parallel region, runs its shots on one
-        // thread. Seeded counts, the final state and a failed run's record are
+        // shot thread holds only its counts. A trajectory's kernels run on its
+        // shot thread, or on a kernel team of their own where a few shots at a
+        // time, each in its own L3 domain, run faster. A named team is never
+        // more than max_parallel_threads allows. A run called from inside a
+        // parallel region, or with an observer attached that cannot be cloned
+        // (see Observer::clone), runs its trajectories on one thread. Seeded counts, the final state and a failed run's record are
         // the same whatever the team. Negative values are refused.
         int max_parallel_shots = 0;
         // How the shot threads share the memory cap; see ShotMemory in
@@ -219,6 +230,9 @@ public:
     };
 
     Options options;
+
+    DensityMatrixSimulator() = default;
+    explicit DensityMatrixSimulator(const Options& opts) : options(opts) {}
 
     struct Result {
         DensityMatrix final_state;

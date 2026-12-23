@@ -133,12 +133,12 @@ MEASURE, RESET or conditioned instruction (on the density-matrix backend, first
 MEASURE or conditioned instruction, since RESET and noise are channels there) is
 the same in every shot and draws nothing. An unobserved run of more than one
 shot computes it once and starts every shot from a copy, so the counts for a
-seed are exactly those of a run that repeats it. The MPS and Clifford backends
-always do this, since a chain or a tableau is small beside the gates it saves;
-the statevector and density-matrix backends do it as `Options::prefix_reuse`
-says (`PrefixReuse::Hardware` by default: take the copy when the operating
-system reports at least twice its size available and the run with it fits
-`max_memory_mb`; `Manual`: when it fits `max_memory_mb`; `Off`: never). An
+seed are exactly those of a run that repeats it. `Options::prefix_reuse`
+decides. On the statevector and density-matrix backends `PrefixReuse::Hardware`,
+the default, takes the copy when the operating system reports at least twice its
+size available and the run with it fits `max_memory_mb`, and `Manual` when it
+fits `max_memory_mb`. On the MPS and Clifford backends both take it, since a
+chain or a tableau is small beside the gates it saves. `Off` never does. An
 observed run repeats the prefix in every shot, so each anchor fires once per
 shot with that shot's index. On the MPS backend the profile figures count what
 was performed: the shared start's splits once, each trajectory's own per shot.
@@ -163,6 +163,10 @@ failed run names the lowest-numbered failing shot, and its counts hold exactly
 the shots before it, as a run on one thread would. A seed reproduces a run's
 counts within one release of the library, not across releases.
 
+A named team is never more than the threads the call may start:
+`Options::max_parallel_threads`, else OpenMP's own limit. `ShotMemory::Exact`
+above that limit is refused with `InvalidArgument`.
+
 The team comes from `Options::max_parallel_shots` (0, automatic, by default),
 `Options::shot_team_min_cached_states` and `Options::shot_memory`, each extra
 thread holding a state of its own (a thread sampling terminal measurements
@@ -184,8 +188,8 @@ takes a few milliseconds to measure them. A run too small to fill two threads'
 grains stays on one thread without measuring anything; a run whose caller set
 `min_amplitudes_per_thread` takes the grain rule alone; and where the machine's
 costs hold no figure, the grain rule decides. `Options::threading_costs`, when
-set, replaces the measurement for the statevector and density-matrix simulators
-(the merge is then priced as free).
+set, replaces the measurement on every simulator (the merge is then priced as
+free).
 
 After a shot team ends, the OpenMP runtime keeps its idle threads spinning for a
 while (libomp for 200 ms by default). A single-threaded stretch that follows
@@ -385,8 +389,8 @@ struct Options {
   on a kernel team ([split shot loops](#split-shot-loops)). The team then grows with the run's work, as
   a gate kernel's does. `1` is serial,
   with every gate threaded as usual; `k >= 2` is at most `k` threads, never more
-  than the run has chunks. The counts do not depend on it. A negative value is
-  refused with `InvalidArgument`
+  than the run has chunks nor than `max_parallel_threads` allows. The counts do
+  not depend on it. A negative value is refused with `InvalidArgument`
 - **shot_team_min_cached_states**: how many states must fit one last-level-cache
   instance before an automatic team (`max_parallel_shots = 0`) puts the shots
   across threads. `0`, the default, is `SHOT_TEAM_MIN_CACHED_STATES` (8). A
@@ -609,15 +613,13 @@ long enough to repay it (at the first run under `TeamSettling::FirstCall`); unti
 thread for a named team.
 
 The sweep is not the circuit, and where a state just fills one cache it can rank
-the shapes wrong. The statevector simulator therefore settles the shape on the
-circuit itself, as it settles a team ([team settling](#team-settling), and the
+the shapes wrong. The simulator therefore settles the shape on the circuit itself, as it settles a team ([team settling](#team-settling), and the
 same `Options::team_settling`): each shape whose sweep time comes within twice
-the best, at most four, builds its fusion plan and runs whole shots of the
-circuit on every shot thread at once, and the one with the lowest median keeps
+the best, at most four, runs whole shots of the circuit (on the statevector
+simulator with the fusion plan the shape builds) on every shot thread at once, and the one with the lowest median is kept for
 the circuit's structure for the process. The trial's outcomes are dropped, so
 the counts do not change. It needs one more state per shot thread, and a run
-without memory for them keeps the sweep's choice. The density-matrix simulator
-takes the sweep's.
+without memory for them keeps the sweep's choice.
 
 A split needs thread placement in force
 ([thread placement](#thread-placement)): a machine with one L3 domain, a
@@ -636,6 +638,8 @@ matrix, than one shot at a time.
 
 The team a state size gets comes from a sweep of mixed passes (see `min_amplitudes_per_thread`), and the sweep is not the circuit. On the circuits measured on a part with two L3 domains of 12 threads each, it ranked the circuit's fastest team second to fourth, and the fusion plan built on its team differed from the one the faster team builds. Settling weighs the sweep's candidates on the circuit itself and keeps the winner for the circuit's structure.
 
+The statevector and density-matrix simulators settle. The steps below are the statevector's; the density matrix has no fusion plan, so its candidates all run the same passes (step 2 falls away), a short walk is timed from the run's starting state, and its results are the same bits whichever team wins. The Clifford and MPS simulators run a gate on one thread and have no team to settle.
+
 How a circuit is settled:
 
 1. The candidates are the sweep's (team size, layout) pairs within twice the sweep's fastest time, at most four, the sweep's own choice first. With one candidate there is nothing to weigh (`OneCandidate`).
@@ -645,7 +649,7 @@ How a circuit is settled:
 
 Before a candidate is timed, the OpenMP worker threads its team leaves out are moved to the L3 domains it does not use. A worker waits for its next region by spinning for a while (200 ms by default under LLVM's OpenMP runtime), and one left over from a larger candidate would otherwise spin on the second hardware thread of a core the smaller team works on: a quantum volume circuit of 14 qubits took 0.97 ms on six threads right after a run on twelve, and 0.73 ms with the leftover workers moved. Where there is nowhere to move them (a machine with one L3 domain, a team spread over every domain, a run that is not placed) settling waits until they sleep, as long as the OpenMP runtime says its threads spin; confined to one domain of that part, the 14-qubit circuit then settled at 0.67 ms, against 0.83 without the wait. A runtime that does not report that time (GCC's) is not waited for. An untimed call before each timed stretch moves the state into the team's caches, so the order the candidates are timed in does not decide between them. The same sharing is why a team that fills a domain's second hardware threads can lose to a smaller one: composing the fusion plan is serial work on the calling thread, and on that circuit it took 0.59 ms beside a spinning worker on the same core against 0.40 ms alone.
 
-The winner is kept for every later run in the process of a circuit with the same structure: the same gates on the same qubits in the same order, the same conditions, the same shot count and execution path, the same fusion options, thread limit and team table. Angles and matrix entries are not part of it, so a variational loop that changes only its angles settles once. The plan itself is always built from the circuit being run, on the settled team. A settled structure is never forgotten.
+The winner is kept for every later run in the process of a circuit with the same structure: the same gates on the same qubits in the same order, the same conditions, the same shot count and execution path, the same fusion options (on the density matrix, the same noise channels on the same instructions), thread limit and team table. Angles and matrix entries are not part of it, so a variational loop that changes only its angles settles once. The plan itself is always built from the circuit being run, on the settled team. A settled structure is never forgotten.
 
 Every pass of a run, settled or not, runs on the run's one team: the passes over the state, the run's passes over smaller arrays (the sampler's, a reduction's partials) and the passes its fusion costs are timed on. A pass over a smaller array on that size's own team would switch teams between passes and move the amplitudes between the caches of the two teams' cores (qft n14 took 0.21 ms a run that way against 0.15 ms on one team).
 
@@ -665,18 +669,18 @@ What settling does not see:
 
 ### Execution Report
 
-`Result::execution` is an `ExecutionReport` (declared in `lindblad/types.hpp`), filled on every run from values the run already holds, so asking costs nothing. It is the account of what the run was given and what it decided.
+`Result::execution` is an `ExecutionReport` (declared in `lindblad/types.hpp`), filled on every run of every simulator, and handed on as `BackendResult::execution` by `LocalBackend`, from values the run already holds, so asking costs nothing. It is the account of what the run was given and what it decided.
 
 - **threads_available**: the most threads a parallel region of the run could start: OpenMP's limit for the calling thread when the run began, which `OMP_NUM_THREADS` and `Options::max_parallel_threads` both set.
 - **parallel_grain**: the amplitudes each thread must get before a gate kernel of the run goes parallel under the grain rule (`Options::min_amplitudes_per_thread`, or its default; the grain a pass without a figure falls back on when the team is automatic).
 - **threading_costs**: set when a decision of the run was made from threading costs, which is when `Options::threading_costs` was set, with the costs it used; empty when none was.
-- **team_rule**: `TeamRule::Auto` when `min_amplitudes_per_thread` was 0, `TeamRule::Grain` when it was set.
+- **team_rule**: `TeamRule::Auto` when `min_amplitudes_per_thread` was 0, `TeamRule::Grain` when it was set, `TeamRule::None` on the Clifford and MPS simulators, whose gates run on one thread.
 - **kernel_teams**: one `KernelTeamUse` per pass class the run met (`Gate`, `Diagonal`, `Dense1` to `Dense6`, in that order): `decisions` (how many times a pass asked for a team), `min_team` and `max_team` (the smallest and largest team chosen), `histogram` (how many decisions got each team size, indexed by team size), `grain_fallbacks` (how many of the decisions had no figure and took the grain rule; 0 under the grain rule), and `packed` and `spread` (how many of the decisions placed their team packed into the fewest L3 domains or spread over them; the rest ran unplaced).
-- **placement**: a `PlacementStatus`: `Placed` when the run's teams were placed as their timing chose, otherwise why not (`Off`, `GrainRule`, `PinnedCosts`, `CallerBinding`, `OneDomain`, `InsideParallelRegion`, `Unavailable`; see [Thread Placement](#thread-placement)).
+- **placement**: a `PlacementStatus`: `Placed` when the run's teams were placed as their timing chose, otherwise why not (`Off`, `GrainRule`, `PinnedCosts`, `CallerBinding`, `OneDomain`, `InsideParallelRegion`, `Unavailable`; see [Thread Placement](#thread-placement)). `Unsupported` on the Clifford and MPS simulators.
 - **placement_failures**: binds and releases the operating system refused during the run. The threads concerned ran on as they were, and the next run asks again.
 - **placement_per_core**: `true` when the run's placed threads were bound one to a logical processor, physical cores before their second hardware threads; `false` when the cores could not be read and each placed thread was bound to its whole domain, and whenever `placement` is not `Placed`. A pass that runs serially is a decision of one thread. A run called from a shot loop's own thread starts no team and records nothing.
-- **team_settling**: a `TeamSettlingStatus`: `SettledNow` when this run settled its circuit's team before its first gate, `Settled` when an earlier run had, `Pending` when the circuit's runs have not yet repaid settling under `TeamSettling::Auto`, `Busy` when another thread was settling the same circuit, and otherwise why nothing is settled (`OneCandidate`, `ParallelShots`, `Off`, `GrainRule`, `PinnedCosts`, `InsideParallelRegion`; see [Team Settling](#team-settling)). `Unsupported` on every other backend.
-- **shot_threads**, **threads_per_shot**: how many threads walked the shots of a run sampled shot by shot, and the most kernel threads each shot could use. 1 and `threads_available` for shots one after another, the team and 1 for one shot per thread, both above 1 for a [split shot loop](#split-shot-loops), 0 and 0 for a run that evolved its state once
+- **team_settling**: a `TeamSettlingStatus`: `SettledNow` when this run settled its circuit's team before its first gate, `Settled` when an earlier run had, `Pending` when the circuit's runs have not yet repaid settling under `TeamSettling::Auto`, `Busy` when another thread was settling the same circuit, and otherwise why nothing is settled (`OneCandidate`, `ParallelShots`, `Off`, `GrainRule`, `PinnedCosts`, `InsideParallelRegion`; see [Team Settling](#team-settling)). `Unsupported` on the Clifford and MPS simulators.
+- **shot_threads**, **threads_per_shot**: how many threads walked the shots of a run sampled shot by shot, and the most kernel threads each shot could use. 1 and `threads_available` for shots one after another, the team and 1 for one shot per thread, both above 1 for a [split shot loop](#split-shot-loops), 0 and 0 for a run that evolved its state once.
 - **settling_candidates**: how many (team, layout) pairs the settling weighs for the run's state size: the sweep's within twice its fastest, at most four. 0 where there is no automatic measured team.
 
 ### Workflow
@@ -912,6 +916,7 @@ struct Options {
     std::size_t min_amplitudes_per_thread = 0;         // 0 = automatic
     ThreadingCosts threading_costs;                    // unset = measured on this machine
     ThreadPlacement thread_placement = ThreadPlacement::Auto;
+    TeamSettling team_settling = TeamSettling::Auto;
     uint64_t max_memory_mb = 0;                        // MiB; 0 = automatic
     PrefixReuse prefix_reuse = PrefixReuse::Hardware;
     int max_parallel_shots = 0;                        // shot threads; 0 = automatic, 1 = serial
@@ -940,6 +945,12 @@ struct Options {
   [Thread Placement](#thread-placement)). A register width's sweep is timed at
   each team size packed and spread, the two fastest pairs are timed again
   against each other, and every pass class of that width shares the winner
+- **team_settling**: whether the automatic team is settled per circuit on the
+  circuit's own passes, and a run sampled shot by shot on whole shots of it,
+  as for the statevector simulator (see [Team Settling](#team-settling)).
+  `Auto`, the default, settles once the runs repay it, `FirstCall` at the first
+  run of each structure, and `Off` keeps the register width's team. The results
+  are the same bits under all three
 - **max_memory_mb**: the most memory a run may use, in MiB (2^20 bytes). 0,
   the default, is automatic: the memory the machine reports available, else
   4096 MiB; `NO_MEMORY_CAP` means no cap (see
@@ -964,7 +975,8 @@ struct Options {
   32 MiB cache, and the team then grows with the run's work. Terminal sampling
   holds no matrix per thread, so its team grows with the shot count alone. `1`
   is serial, with every kernel threaded as usual; `k >= 2` is at most `k`
-  threads, never more than the run has chunks. The counts do not depend on it.
+  threads, never more than the run has chunks nor than `max_parallel_threads`
+  allows. The counts do not depend on it.
   A negative value is refused with `InvalidArgument`
 - **shot_team_min_cached_states**: the margin of the automatic trajectory team,
   as for the statevector simulator: how many density matrices must fit one
@@ -991,7 +1003,7 @@ With `threading_costs` set nothing is timed, and the team is decided for each pa
 
 Results do not depend on the team. A pass writes each entry from one thread, and the trace is a sum in fixed segments (a number of segments that depends on the register's width alone, partials folded in segment order), so a run's final matrix, counts and expectation values have the same bits on one thread and on every thread, under every rule. `expectation_value_sparse` is that sum; a reduction clause would have left its order to the OpenMP runtime.
 
-`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go one to a thread, each thread's passes run on that thread alone and record nothing; in a [split shot loop](#split-shot-loops) every shot thread's passes are counted. `shot_threads` and `threads_per_shot` give the shape, as for the statevector simulator. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)). `team_settling` is `Unsupported`: the density-matrix simulator settles nothing per circuit.
+`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go one to a thread, each thread's passes run on that thread alone and record nothing; in a [split shot loop](#split-shot-loops) every shot thread's passes are counted. `shot_threads` and `threads_per_shot` give the shape, as for the statevector simulator. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)), and `team_settling` and `settling_candidates` (see [Team Settling](#team-settling)).
 
 ### DensityMatrixSimulator Workflow
 
@@ -1188,7 +1200,10 @@ there rather than being skipped.
 CliffordSimulator sim;
 sim.options.sampling = CliffordSimulator::Options::Sampling::Auto;
 sim.options.elimination = StabilizerState::Elimination::Plain;
+sim.options.max_parallel_threads = 0;  // 0 = OpenMP's own limit
+sim.options.threading_costs = {};  // unset = measured on this machine
 sim.options.max_memory_mb = 0;  // MiB; 0 = automatic
+sim.options.prefix_reuse = PrefixReuse::Hardware;
 sim.options.max_parallel_shots = 0;  // shot threads; 0 = automatic, 1 = serial
 sim.options.shot_memory = ShotMemory::Shrink;
 sim.options.shot_team_min_cached_states = 0;  // 0 = default (8)
@@ -1204,10 +1219,26 @@ refused before any is allocated. At ordinary widths it never binds. A
 conversion an observer asks for, a dense statevector of $16 \cdot 2^n$ bytes,
 is checked against it while the run goes on.
 
+`max_parallel_threads` is the most OpenMP threads the run may use, as for the
+statevector simulator. A tableau's gates run on one thread, so what it caps is
+the shot loops. A negative value is refused with `InvalidArgument`.
+
+`threading_costs` is what an automatic shot team is sized from in place of
+measuring the machine (`ThreadingCosts`, see
+[Threading Costs](#threading-costs)). A set value that is not coherent is
+refused with `InvalidArgument` before the first gate.
+
+`prefix_reuse` is whether a per-shot run evolves the stretch before its first
+MEASURE, RESET or conditioned instruction once, into a tableau every shot
+copies. That tableau is one of the three the run is checked for, so `Hardware`
+(the default) and `Manual` both take it; `Off` reruns the stretch in every shot.
+The counts are the same.
+
 `max_parallel_shots` is how many threads a run's shots run on (see
 [Execution Semantics](#execution-semantics-frozen-in-r112)), as for the
 statevector simulator: `0`, the default, is automatic, `1` is serial, and
-`k >= 2` is at most `k` threads, never more than the run has chunks. A tableau
+`k >= 2` is at most `k` threads, never more than the run has chunks nor than
+`max_parallel_threads` allows. A tableau
 is small beside a last-level cache, so the automatic team grows with the run's
 work alone. The counts and `final_state` do not depend on it. A negative value
 is refused with `InvalidArgument`.
@@ -1440,7 +1471,7 @@ What a rejection gets is set by three fields:
   unverified use is counted either way.
 
 Each setting that is not its default emits a short one-time note per MPS layer
-saying it is in force. `MPSSimulator` carries the same fields, with
+saying it is in force. `MPSSimulator::Options` carries the same fields, with
 `svd_method` and `canonical_form`, and copies them onto every chain it builds.
 
 That identity is an equality for a true truncated SVD, so the allowance above
@@ -1866,7 +1897,7 @@ enum class UncheckedGates { Track, AssumeUnitary };
 
 UncheckedGates MPSState::unchecked_gates = UncheckedGates::Track;
 UncheckedGates QuditMPS::unchecked_gates = UncheckedGates::Track;
-UncheckedGates MPSSimulator::unchecked_gates = UncheckedGates::Track;
+UncheckedGates MPSSimulator::Options::unchecked_gates = UncheckedGates::Track;
 ```
 
 - `Track` (the default) measures the matrix for the chain's records. The caller
@@ -1998,7 +2029,7 @@ Statevector MPSState::to_statevector() const {
 using namespace lindblad;
 
 // `circuit` is any QuantumCircuit ending in terminal measurements.
-MPSSimulator sim;  // canonical_form = Always, svd_method = BDC
+MPSSimulator sim;  // options.canonical_form = Always, options.svd_method = BDC
 auto result = sim.run(circuit, /*max_bond_dim=*/64, /*shots=*/1024, /*seed=*/42);
 
 // result.counts holds the bitstrings (qubit 0 rightmost). The chain behind
@@ -2012,7 +2043,7 @@ if (const auto bound = chain.fidelity_lower_bound()) {
 }
 ```
 
-`MPSSimulator` has only its default constructor: the chain is built inside
+`MPSSimulator` takes nothing but its `Options`: the chain is built inside
 `run()`, and the register width comes from the circuit. Note the argument
 order, `run(circuit, max_bond_dim, shots, seed)`, which differs from the other
 simulators' `run(circuit, shots, seed)`.
@@ -2062,7 +2093,7 @@ simulators' `run(circuit, shots, seed)`.
     the budget, nothing extra is discarded
 - **svd_method** (`SVDMethod`, default `BDC`): the kernel every bond split asks
   for first; `Jacobi`, `EigenBDC` and `EigenJacobi` are selectable (see the
-  kernel table under `MPSState`). Set on `MPSSimulator` for `run()` or on an
+  kernel table under `MPSState`). Set on `MPSSimulator::options` for `run()` or on an
   `MPSState` driven directly
 - **svd_rejection** (`SvdRejection`, default `Fix`): what a factorisation the
   verify rung rejects gets: repaired down the ladder (`Fix`), the end of the run
@@ -2074,14 +2105,27 @@ simulators' `run(circuit, shots, seed)`.
   repeat count), or only counted (`Silent`)
 - **canonical_form** (`CanonicalForm`, default `Always`): which bond splits
   first move the orthogonality centre onto their block; `Auto` moves it only
-  where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator` for
+  where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator::options` for
   `run()` or on an `MPSState` driven directly
 - **qubit_limit** (`QubitLimit`, default `Enforce`): the chain's dense limit,
   25 qubits under `Enforce` and 31 under `Lift`, which a gate over three or
   more qubits, `MCX` with more than two controls, `MCP`, `PERMUTATION` and
   `to_statevector()` need (see [QubitLimit](failures.md#qubitlimit)). Set on
-  `MPSSimulator` for `run()`, which copies it onto every chain it builds, or on
+  `MPSSimulator::options` for `run()`, which copies it onto every chain it builds, or on
   an `MPSState` driven directly
+- **max_parallel_threads** (`int`, default `0`, OpenMP's own limit): the most
+  OpenMP threads the run may use. A chain's gates run on one thread, so what it
+  caps is the shot loops. A negative value is refused with `InvalidArgument`
+- **threading_costs** (`ThreadingCosts`, default unset): what an automatic shot
+  team is sized from in place of measuring the machine (see
+  [Threading Costs](#threading-costs)). A set value that is not coherent is
+  refused with `InvalidArgument` before the first gate
+- **prefix_reuse** (`PrefixReuse`, default `Hardware`): whether a per-shot run
+  evolves the stretch before its first MEASURE, RESET or conditioned instruction
+  once, into a chain every shot copies. A chain is small beside the gates it
+  saves, so `Hardware` and `Manual` both take it; `Off` reruns the stretch in
+  every shot, with the same counts, and the profile then counts its splits once
+  per shot
 - **max_memory_mb** (`uint64_t`, default `0`, automatic): the run's memory cap
   (see [The memory cap](failures.md#the-memory-cap)). An MPS run has no fixed
   footprint to refuse up front; every two-site update, dense fallback, dense
@@ -2091,7 +2135,7 @@ simulators' `run(circuit, shots, seed)`.
 - **max_parallel_shots** (`int`, default `0`, automatic): how many threads a
   run's shots run on (see [Execution Semantics](#execution-semantics-frozen-in-r112)).
   `1` is serial and `k >= 2` is at most `k` threads, never more than the run has
-  chunks of shots. It covers the trajectories of a circuit with mid-circuit
+  chunks of shots nor than `max_parallel_threads` allows. It covers the trajectories of a circuit with mid-circuit
   measurement, feedforward or a RESET, where every shot evolves a chain of its
   own, and the sequential sampling of terminal measurements, where every thread
   reads the one final chain. Automatic grows the team with the run's work, a
@@ -2099,8 +2143,9 @@ simulators' `run(circuit, shots, seed)`.
   of microseconds each are enough to pay for the threads. Measured on a
   24-thread machine, a team of 2 already won at 2 shots of 170 microseconds, and
   trajectory runs of 32 or more shots were 5 to 16 times faster on 24 threads
-  than on one. An observer attached to the run, or a
-  call from inside a parallel region, keeps the trajectories on one thread;
+  than on one. An observer that cannot be cloned (see
+  [Observation](observation.md#observers-on-a-shot-team)), or a call from inside
+  a parallel region, keeps the trajectories on one thread;
   sampling terminal measurements fires no observer and is not held to one.
   Seeded counts, the returned chain's tensors, its profile tallies and a failed
   run's record are the same whatever the team. A negative value is refused with

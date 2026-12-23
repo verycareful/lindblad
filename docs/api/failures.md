@@ -180,11 +180,11 @@ a run that fails or by `load_failed_run()`.
 |---|---|---|
 | `response` | `RunPlan::Options` | `Response::Auto` |
 | `ValidationOptions` | each instruction or call | `Validation::Throw` |
-| `svd_rejection` | `MPSSimulator`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
-| `svd_accept_gram` | `MPSSimulator`, `MPSState`, `QuditMPS` | `false` |
-| `svd_report` | `MPSSimulator`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
-| `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator`, `LocalBackend::Config` | `QubitLimit::Enforce` |
-| `max_memory_mb` | the statevector, density-matrix and Clifford `Options`, `MPSSimulator`, `LocalBackend::Config` | `0` (automatic) |
+| `svd_rejection` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
+| `svd_accept_gram` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `false` |
+| `svd_report` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
+| `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator::Options`, `LocalBackend::Config` | `QubitLimit::Enforce` |
+| `max_memory_mb` | every simulator's `Options`, `LocalBackend::Config` | `0` (automatic) |
 | `save_failed_runs` | `RunPlan::Options` | `SaveFailedRuns::Save` |
 | `failed_run_dir` | `RunPlan::Options` | empty (the default folder) |
 

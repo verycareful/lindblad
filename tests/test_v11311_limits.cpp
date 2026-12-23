@@ -87,7 +87,7 @@ std::string over_cap(std::uint64_t need, std::uint64_t cap_mb) {
 
 TEST(V11311QubitLimit, TheDefaultsAndTheLiftedCeilings) {
     EXPECT_EQ(StatevectorSimulator::Options{}.qubit_limit, QubitLimit::Enforce);
-    EXPECT_EQ(MPSSimulator{}.qubit_limit, QubitLimit::Enforce);
+    EXPECT_EQ(MPSSimulator{}.options.qubit_limit, QubitLimit::Enforce);
     EXPECT_EQ(backends::LocalBackend::Config{}.qubit_limit, QubitLimit::Enforce);
     EXPECT_EQ(max_statevector_qubits(QubitLimit::Enforce), ENFORCED_MAX_QUBITS);
     EXPECT_EQ(max_statevector_qubits(QubitLimit::Lift), LIFTED_MAX_QUBITS);
@@ -197,8 +197,8 @@ TEST(V11311QubitLimit, LiftedTheDenseFallbackIsChargedToTheRunBudget) {
     RunPlan plan;
     plan.options.failed_run_dir = dir.path();
     MPSSimulator sim;
-    sim.qubit_limit = QubitLimit::Lift;
-    sim.max_memory_mb = 1;
+    sim.options.qubit_limit = QubitLimit::Lift;
+    sim.options.max_memory_mb = 1;
     (void)take_failed_run();
     const auto e = v11311::thrown<RuntimeFailure>([&] { (void)sim.run(dense_route(n), 8, 0, 1, plan); });
     ASSERT_TRUE(e.has_value());
@@ -216,7 +216,7 @@ TEST(V11311QubitLimit, LiftedTheDenseFallbackIsChargedToTheRunBudget) {
 TEST(V11311QubitLimit, NothingLiftsTheMpsDenseFallbackPastItsCeiling) {
     const int n = LIFTED_MPS_DENSE_MAX_QUBITS + 1;
     MPSSimulator sim;
-    sim.qubit_limit = QubitLimit::Lift;
+    sim.options.qubit_limit = QubitLimit::Lift;
     const auto e = v11311::thrown<InvalidArgument>([&] { (void)sim.run(dense_route(n), 8, 0, 1); });
     ASSERT_TRUE(e.has_value());
     EXPECT_EQ(std::string(e->what()),
@@ -343,7 +343,7 @@ TEST(V11311RunBudget, AChainThatOutgrowsTheCapFailsMidRunAndKeepsItsWork) {
     RunPlan plan;
     plan.options.failed_run_dir = dir.path();
     MPSSimulator sim;
-    sim.max_memory_mb = 1;
+    sim.options.max_memory_mb = 1;
     (void)take_failed_run();
     const auto e = v11311::thrown<RuntimeFailure>([&] { (void)sim.run(qc, 64, 0, 1, plan); });
     ASSERT_TRUE(e.has_value());

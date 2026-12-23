@@ -21,6 +21,8 @@ Fields:
 - `simulation_time_seconds`: wall-clock execution time
 - `backend_name`: name of simulator used (`"lindblad_local_simulator"`)
 - `shots`: number of samples collected
+- `execution`: the `ExecutionReport` of the simulator the run reached (see
+  [Execution Report](simulators.md#execution-report))
 
 A run that fails throws rather than returning a result (see
 [Failures](failures.md)), so every result `run()` returns is an answer.
@@ -65,9 +67,12 @@ Fields and defaults:
 - `thread_placement = ThreadPlacement::Auto`: whether the statevector and
   density-matrix backends bind their teams' threads to L3 domains (see
   `StatevectorSimulator::Options::thread_placement`)
-- `team_settling = TeamSettling::Auto`: whether the statevector backend
-  settles its automatic team per circuit on the circuit's own passes (see
-  `StatevectorSimulator::Options::team_settling`)
+- `team_settling = TeamSettling::Auto`: whether the statevector and
+  density-matrix backends settle their automatic team per circuit on the
+  circuit's own passes (see [Team Settling](simulators.md#team-settling))
+- `threading_costs` (`ThreadingCosts`, unset): the costs the automatic teams
+  are decided from, on whichever backend the run reaches; unset, each measures
+  what it needs (see [Threading Costs](simulators.md#threading-costs))
 - `max_memory_mb = 0`: the most memory a run may use, in MiB (2^20 bytes); 0
   is automatic, the memory the machine reports available (see
   [The memory cap](failures.md#the-memory-cap)). Passed to whichever backend
@@ -91,6 +96,13 @@ Fields and defaults:
   [Options](simulators.md#options)). The counts
   are the same in every mode. A fraction that is not 0 and not in (0, 1] is
   refused with `InvalidArgument` whichever backend the run would reach
+- `prefix_reuse = PrefixReuse::Hardware`: whether a per-shot run keeps a
+  snapshot of the stretch its shots share, on whichever backend the run reaches
+- `fusion_enable = true`, `fusion_threshold = 0`, `fusion_max_qubit = 5`,
+  `fusion_costs` (unset), `fusion_calibration = Hybrid`: the statevector
+  backend's gate fusion (see the statevector [Options](simulators.md#options)).
+  Setting `fusion_costs` fixes the fusion plan, so a seeded run repeats the same
+  bits in every process
 - `mps_bond_dim = 64`: bond dimension for MPS simulator
 - `qubit_limit = QubitLimit::Enforce`: passed to the statevector simulator (30
   qubits, or 59 under `QubitLimit::Lift`) and to the MPS simulator's dense
@@ -176,7 +188,7 @@ Parameters:
 
 - `circuits`: vector of quantum circuits
 - `shots`: samples per circuit (default 1024)
-- `seed`: base RNG seed (incremented per circuit)
+- `seed`: RNG seed, the same for every circuit (0 draws a fresh one for each)
 
 Returns:
 
@@ -184,8 +196,9 @@ Returns:
 
 Behavior:
 
-- Distributes circuits across threads if `max_parallel_threads > 1`
-- Each circuit uses independent RNG stream (seed + circuit index)
+- Runs the circuits one after another, each with the whole of
+  `max_parallel_threads`
+- Gives each circuit the result `run()` gives it with the same shots and seed
 - Returns results in same order as input
 
 ## Properties
@@ -353,8 +366,9 @@ for (int layer = 0; layer < num_layers; ++layer) {
 
 **Thread Scaling**:
 
-- `max_parallel_threads = 0` (default): system CPU count
-- `max_parallel_threads = 1`: single-threaded (reproducible, lower overhead)
+- `max_parallel_threads = 0` (default): OpenMP's own limit (`OMP_NUM_THREADS`,
+  else every core)
+- `max_parallel_threads = 1`: single-threaded
 - `max_parallel_threads = N`: limit to N threads
 
 **Memory Requirements**:

@@ -110,6 +110,29 @@ ShotRng prefix_stream(std::uint64_t base_seed, std::uint32_t salt) {
     return seeded_stream(base_seed, salt, 0, kPrefixTag);
 }
 
+int shot_threads_asked(int max_parallel_shots) {
+    return std::min(max_parallel_shots,
+                    static_cast<int>(std::max<std::size_t>(hw::available_threads(), 1)));
+}
+
+void report_unthreaded_backend(ExecutionReport& report) {
+    report.threads_available = hw::available_threads();
+    report.team_rule = TeamRule::None;
+    report.placement = PlacementStatus::Unsupported;
+    report.team_settling = TeamSettlingStatus::Unsupported;
+}
+
+void report_shot_costs(ExecutionReport& report, const ShotTeam& team, const ThreadingCosts& costs) {
+    if (team.from_costs && !costs.unset()) report.threading_costs = costs;
+}
+
+void report_shot_team(ExecutionReport& report, const ShotTeam& team, const ThreadingCosts& costs,
+                      int threads, int per_shot) {
+    report.shot_threads = threads;
+    report.threads_per_shot = per_shot;
+    report_shot_costs(report, team, costs);
+}
+
 ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
     const int k = req.max_parallel_shots;
     if (k < 0) {
@@ -121,6 +144,14 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
     if (exact && k == 0) {
         raise<InvalidArgument>(req.entry_point,
             "ShotMemory::Exact needs max_parallel_shots set to the team it should hold");
+    }
+
+    const int asked = shot_threads_asked(k);
+    if (exact && asked < k && !in_parallel_region()) {
+        raise<InvalidArgument>(req.entry_point,
+            "ShotMemory::Exact asks for " + std::to_string(k) + " shot threads, over the " +
+                std::to_string(hw::available_threads()) +
+                " this call may start (max_parallel_threads, else OpenMP's own limit)");
     }
 
     const std::uint64_t room =
@@ -142,11 +173,12 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
         }
         return serial();
     }
-    if (req.serial_only || chunks.count <= 1 || k == 1) return serial();
+    if (req.serial_only || chunks.count <= 1 || asked == 1) return serial();
 
     std::size_t wanted = 0;
-    if (k >= 2) {
-        wanted = static_cast<std::size_t>(k);
+    bool from_costs = false;
+    if (asked >= 2) {
+        wanted = static_cast<std::size_t>(asked);
     } else {
         const bool one_thread_each =
             !req.cache_rule || states_fit_cache(req.per_thread_bytes, req.min_cached_states);
@@ -176,12 +208,19 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
                 std::min<std::uint64_t>(threads, resident),
                 static_cast<std::uint64_t>(chunks.count)));
             const int team = modelled_shot_team(in, req.costs);
-            if (team > 0) wanted = static_cast<std::size_t>(team);
+            if (team > 0) {
+                wanted = static_cast<std::size_t>(team);
+                from_costs = true;
+            }
         }
         wanted = std::max<std::size_t>(wanted, 1);
     }
     wanted = std::min(wanted, static_cast<std::size_t>(chunks.count));
-    if (wanted <= 1) return serial();
+    if (wanted <= 1) {
+        ShotTeam one = serial();
+        one.from_costs = from_costs;
+        return one;
+    }
 
     const std::uint64_t per = req.per_thread_bytes;
     // Bytes the extra threads' states need beside the one the run holds.
@@ -190,6 +229,7 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
     };
 
     ShotTeam t;
+    t.from_costs = from_costs;
     switch (req.memory) {
         case ShotMemory::Shrink: {
             const std::uint64_t fit = per == 0 ? wanted : 1 + room / per;

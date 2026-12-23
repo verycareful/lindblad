@@ -120,5 +120,9 @@ double threading_interpolate(const std::vector<int>& sizes, const std::vector<do
 // every entry finite and positive, `memory_bound` either whole or empty.
 std::string threading_costs_problem(const ThreadingCosts& costs);
 
+// Refuses (InvalidArgument, naming entry_point) an Options::threading_costs that
+// is set but not coherent. Called before the run's first gate.
+void check_threading_costs(const char* entry_point, const ThreadingCosts& costs);
+
 }  // namespace detail
 }  // namespace lindblad

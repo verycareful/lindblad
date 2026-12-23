@@ -467,8 +467,8 @@ constexpr const char* to_string(UncheckedGates g) noexcept {
 // random stream, and so the seeded counts, exactly those of a rerun. What the
 // snapshot costs is one more full state held for the run: 16 * 2^n bytes for
 // the statevector simulator, 16 * 4^n for the density-matrix simulator. The
-// MPS and Clifford backends take their snapshot whenever no observer is
-// attached, since a chain or a tableau is small beside the gates it saves.
+// MPS and Clifford backends take their snapshot under Hardware and Manual
+// alike, since a chain or a tableau is small beside the gates it saves.
 //
 //   Hardware = take it when the memory the operating system reports available
 //              at that moment (hw::available_memory_bytes) is at least twice
@@ -864,9 +864,9 @@ struct ThreadingCosts {
 // =============================================================================
 // ExecutionReport - what a run was given
 // =============================================================================
-// Filled on every run of a backend that reports it (StatevectorSimulator::
-// Result::execution), from values the run already holds, so asking costs
-// nothing.
+// Filled on every run of every simulator (Result::execution) and carried
+// through LocalBackend (BackendResult::execution), from values the run already
+// holds, so asking costs nothing.
 //
 //   threads_available   the most threads a parallel region of the run could
 //                       start: OpenMP's limit for the calling thread when the
@@ -882,7 +882,8 @@ struct ThreadingCosts {
 //                       over the state: Auto when min_amplitudes_per_thread was
 //                       0 (the team that costs least by the threading costs),
 //                       Grain when it was set (each thread gets at least that
-//                       many amplitudes).
+//                       many amplitudes), None for a backend whose gates run on
+//                       one thread (Clifford, MPS).
 //   kernel_teams        one entry per pass class the run met, in the order
 //                       Gate, Diagonal, Dense1 to Dense6: how many parallel
 //                       decisions it took, the smallest and the largest team
@@ -929,7 +930,7 @@ struct KernelTeamUse {
     std::uint64_t spread = 0;
 };
 
-enum class TeamRule { Grain, Auto };
+enum class TeamRule { Grain, Auto, None };
 
 // =============================================================================
 // ThreadPlacement / PlacementStatus - binding a team's threads to L3 domains
@@ -958,7 +959,18 @@ enum class TeamRule { Grain, Auto };
 //                         region, whose own regions run on one thread.
 //   Unavailable           this platform has no way to bind threads, or the
 //                         L3 domains could not be read.
+//   Unsupported           the backend threads no gates and so places no team
+//                         (Clifford, MPS).
 enum class ThreadPlacement { Auto, None };
+
+// The enumerator's name, for diagnostics.
+constexpr const char* to_string(ThreadPlacement p) noexcept {
+    switch (p) {
+        case ThreadPlacement::Auto: return "Auto";
+        case ThreadPlacement::None: return "None";
+    }
+    return "ThreadPlacement(?)";
+}
 
 enum class PlacementStatus {
     Placed,
@@ -969,6 +981,7 @@ enum class PlacementStatus {
     OneDomain,
     InsideParallelRegion,
     Unavailable,
+    Unsupported,
 };
 
 // =============================================================================
@@ -989,7 +1002,9 @@ enum class PlacementStatus {
 // threads each), on whole shots of the circuit.
 // The plan itself is always built from the circuit run, on the settled team.
 //
-// TeamSettling is the option (StatevectorSimulator::Options::team_settling):
+// TeamSettling is the option (team_settling, on the statevector and
+// density-matrix simulators; the density matrix has no fusion plan, and its
+// results are the same bits whatever team is settled on):
 //   Auto       the default and the fastest: a circuit runs on the sweep's
 //              team until the time spent running circuits of its structure
 //              in this process reaches what settling costs, then settles
@@ -1023,9 +1038,19 @@ enum class PlacementStatus {
 //                         costs and nothing is timed.
 //   InsideParallelRegion  the run was called from a thread of a parallel
 //                         region, whose own regions run on one thread.
-//   Unsupported           the backend settles nothing (every backend but the
-//                         statevector simulator).
+//   Unsupported           the backend threads no gates and so settles no team
+//                         (Clifford, MPS).
 enum class TeamSettling { Auto, FirstCall, Off };
+
+// The enumerator's name, for diagnostics.
+constexpr const char* to_string(TeamSettling s) noexcept {
+    switch (s) {
+        case TeamSettling::Auto:      return "Auto";
+        case TeamSettling::FirstCall: return "FirstCall";
+        case TeamSettling::Off:       return "Off";
+    }
+    return "TeamSettling(?)";
+}
 
 enum class TeamSettlingStatus {
     SettledNow,

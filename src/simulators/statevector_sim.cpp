@@ -10,6 +10,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/detail/born_draw.hpp"
 #include "lindblad/detail/failure_collector.hpp"
+#include "lindblad/detail/json.hpp"
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/preflight.hpp"
 #include "lindblad/detail/report.hpp"
@@ -19,7 +20,7 @@
 #include "lindblad/detail/sv_groups.hpp"
 #include "lindblad/detail/sv_runs.hpp"
 #include "lindblad/detail/sv_sampler.hpp"
-#include "lindblad/detail/sv_settle.hpp"
+#include "lindblad/detail/team_settle.hpp"
 #include "lindblad/detail/sv_timing.hpp"
 #include "lindblad/detail/team_model.hpp"
 #include "lindblad/detail/threading_model.hpp"
@@ -415,16 +416,6 @@ static void sv_simulate(StatevectorSimulator& sim, Statevector& sv,
 
 namespace {
 
-// Raises when Options::threading_costs is set but not coherent.
-void sv_check_threading_costs(const StatevectorSimulator::Options& options, const char* context) {
-    if (options.threading_costs.unset()) return;
-    const std::string problem = detail::threading_costs_problem(options.threading_costs);
-    if (!problem.empty())
-        detail::raise<InvalidArgument>(context,
-            "Options::threading_costs is set but is not coherent:" + problem +
-                " (leave it default-constructed to have the costs measured)");
-}
-
 // The memory the threading model's scratch state may use beside the `held`
 // bytes a call already needs: what the call's memory cap leaves.
 std::uint64_t sv_scratch_room(std::uint64_t max_memory_mb, std::uint64_t held) {
@@ -441,7 +432,7 @@ void StatevectorSimulator::simulate_circuit(
     const detail::ScopedThreadCap threads(options.max_parallel_threads,
                                           "StatevectorSimulator::simulate_circuit");
     const detail::ScopedParallelGrain grain(options.min_amplitudes_per_thread);
-    sv_check_threading_costs(options, "StatevectorSimulator::simulate_circuit");
+    detail::check_threading_costs("StatevectorSimulator::simulate_circuit", options.threading_costs);
     const detail::ScopedPlacement placement(options.thread_placement);
     const detail::ScopedTeamModel team_model(
         options.min_amplitudes_per_thread == 0, options.threading_costs,
@@ -464,7 +455,7 @@ double StatevectorSimulator::eval_expectation(
         detail::raise<InvalidArgument>("StatevectorSimulator::eval_expectation",
                                        "circuit must have at least 1 qubit");
     }
-    sv_check_threading_costs(options, "StatevectorSimulator::eval_expectation");
+    detail::check_threading_costs("StatevectorSimulator::eval_expectation", options.threading_costs);
     check_qubit_limit(circuit.n_qubits, options.qubit_limit,
                       "StatevectorSimulator::eval_expectation");
 
@@ -1372,12 +1363,12 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
 }
 
 // =============================================================================
-// Settling - the run's team chosen on the circuit's own passes (sv_settle.hpp)
+// Settling - the run's team chosen on the circuit's own passes (team_settle.hpp)
 // =============================================================================
 // Each candidate team builds its plan on itself (its fusion costs timed on
 // it), and each plan is timed on the working state in one of two ways:
 //
-//   whole    a plan whose walk is estimated at no more than kSettleWholeSeconds
+//   whole    a plan whose walk is estimated at no more than SETTLE_WHOLE_SECONDS
 //            is timed as a run spends it: its blocks composed again and every
 //            pass walked, per call. A run composes its plan on every call, on
 //            the calling thread, and that thread shares its core with the
@@ -1387,10 +1378,10 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
 //            passes differed by 0.03 ms. Timing the passes alone ranked the
 //            two teams 2 percent apart, and the run differed by 1.4 times.
 //   sampled  a longer plan, where composing is a small part of a run, is
-//            sampled: up to kSettleWindows windows spread evenly along the
-//            plan, each of up to kSettleWindowPasses consecutive passes, so
+//            sampled: up to SETTLE_WINDOWS windows spread evenly along the
+//            plan, each of up to SETTLE_WINDOW_PASSES consecutive passes, so
 //            that a pass meets the amplitudes where the pass before it left
-//            them, as in the run. A state larger than kSettleMemoryOverLlc
+//            them, as in the run. A state larger than SETTLE_MEMORY_OVER_LLC
 //            times every L3 together has every pass bound by memory and
 //            nothing carried in cache between passes, and a window is one
 //            pass, so that a sample stays a few passes long. A call times
@@ -1402,8 +1393,8 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
 // candidate, so that all are timed alike. A run sampled shot by shot weighs
 // its passes as one walk of the plan.
 //
-// Each candidate's stretch length is fixed once (calls_to_fill, kSettleStretch
-// seconds at least), then kSettleRounds rounds time every candidate once, the
+// Each candidate's stretch length is fixed once (calls_to_fill, SETTLE_STRETCH
+// seconds at least), then SETTLE_ROUNDS rounds time every candidate once, the
 // order rotated from round to round so drift falls on all alike; the lowest
 // median wins, the sweep's own choice on a tie.
 //
@@ -1423,64 +1414,6 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
 // and the order decided between close candidates: on qft n18 and qv n18 twelve
 // threads timed after six in the same domain beat them, and lost timed first.
 // After a wait it also wakes the team's own workers.
-constexpr int kSettleWindows = 8;
-constexpr int kSettleWindowPasses = 8;
-constexpr int kSettleRounds = 3;
-static_assert(kSettleRounds % 2 == 1, "an odd number of rounds has a middle one");
-constexpr int kSplitRounds = 5;  // of a shape's trial, one shot or more each
-static_assert(kSplitRounds % 2 == 1, "an odd number of rounds has a middle one");
-constexpr double kSettleStretch = 2e-3;
-constexpr std::size_t kSettleMemoryOverLlc = 2;
-constexpr double kSettleWholeSeconds = 20e-3;
-
-// Clears the workers a team leaves out of its way before it is timed.
-class LeftoverWorkers {
-public:
-    // The sweep may have timed a team of the thread limit just now.
-    LeftoverWorkers() : spin_(detail::worker_spin_seconds()) {
-        ran({static_cast<int>(hw::available_threads()), detail::TeamLayout::Unplaced});
-    }
-
-    // Called before `next` runs. True when it had to wait, which lets the
-    // team's own workers fall asleep too.
-    bool clear_for(const detail::TeamChoice& next) const {
-        if (detail::park_leftover_workers(next) || !spin_) return false;
-        Clock::time_point last{};
-        for (const auto& [threads, end] : ends_)
-            if (threads > next.threads) last = std::max(last, end);
-        const Clock::time_point asleep =
-            last + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(*spin_));
-        if (asleep <= Clock::now()) return false;
-        std::this_thread::sleep_until(asleep);
-        return true;
-    }
-
-    // Called after a team ran.
-    void ran(const detail::TeamChoice& team) { ends_[team.threads] = Clock::now(); }
-
-    // The most that `stages` passes over `candidates`, smallest team first,
-    // can spend waiting.
-    static double most_seconds(const std::vector<detail::TeamChoice>& candidates, int stages) {
-        const std::optional<double> spin = detail::worker_spin_seconds();
-        const bool waits = std::any_of(candidates.begin(), candidates.end(), [](const auto& c) {
-            return !detail::leftover_workers_can_park(c);
-        });
-        return spin && waits ? *spin * stages : 0.0;
-    }
-
-private:
-    using Clock = std::chrono::steady_clock;
-    std::optional<double> spin_;
-    std::map<int, Clock::time_point> ends_;  // when a team of each size last ran
-};
-
-// Where a plan's passes are and how the sample walks them.
-struct SettleSample {
-    std::vector<std::size_t> passes;  // instruction indices that pass over the state
-    std::vector<std::size_t> starts;  // the windows' first entries in `passes`
-    std::size_t length = 0;           // passes per window
-    double scale = 0.0;               // passes in the plan over passes per call
-};
 
 bool sv_pass_over_state(const Instruction& inst) {
     using GT = Instruction::GateType;
@@ -1489,33 +1422,15 @@ bool sv_pass_over_state(const Instruction& inst) {
 }
 
 bool sv_state_memory_bound(int n) {
-    const double llc = static_cast<double>(hw::llc_bytes()) * static_cast<double>(hw::llc_instances());
-    return llc > 0.0 && std::ldexp(static_cast<double>(SV_BYTES_PER_AMP), n) >
-                            static_cast<double>(kSettleMemoryOverLlc) * llc;
+    return detail::settle_memory_bound(std::ldexp(static_cast<double>(SV_BYTES_PER_AMP), n));
 }
 
-// The windows a plan of `count` passes is sampled in.
-//   count       = passes in the plan
-//   memory_bound = the state outgrows the caches (one pass per window)
-void sv_sample_windows(std::size_t count, bool memory_bound, std::size_t* windows,
-                       std::size_t* length) {
-    *windows = std::min<std::size_t>(kSettleWindows, count);
-    *length = *windows == 0 ? 0
-              : memory_bound ? 1
-                             : std::max<std::size_t>(1, std::min<std::size_t>(kSettleWindowPasses,
-                                                                               count / *windows));
-}
-
-SettleSample sv_settle_sample(const QuantumCircuit& exec, bool memory_bound) {
-    SettleSample s;
+// The instructions of `exec` that pass over the state.
+std::vector<std::size_t> sv_state_passes(const QuantumCircuit& exec) {
+    std::vector<std::size_t> passes;
     for (std::size_t i = 0; i < exec.instructions.size(); ++i)
-        if (sv_pass_over_state(exec.instructions[i])) s.passes.push_back(i);
-    std::size_t windows = 0;
-    sv_sample_windows(s.passes.size(), memory_bound, &windows, &s.length);
-    for (std::size_t w = 0; w < windows; ++w) s.starts.push_back(w * s.passes.size() / windows);
-    if (windows > 0)
-        s.scale = static_cast<double>(s.passes.size()) / static_cast<double>(windows * s.length);
-    return s;
+        if (sv_pass_over_state(exec.instructions[i])) passes.push_back(i);
+    return passes;
 }
 
 // What settling a run's key costs, for SettleRegistry::ticket, before any of
@@ -1526,19 +1441,9 @@ detail::SettleCostInputs sv_settle_cost(const QuantumCircuit& circuit,
                                         bool measures_costs,
                                         const StatevectorSimulator::Options& options,
                                         detail::TeamModel& model) {
-    detail::SettleCostInputs in;
-    in.candidates = candidates.size();
-    in.sample_seconds_floor = kSettleStretch;
-    // calls_to_fill takes up to two stretches, and each round an untimed call
-    // (at most a stretch) and a timed stretch.
-    in.stretches_per_candidate = 2 + 2 * kSettleRounds;
-    // The plans, the choice of way, the stretch lengths, and the rounds.
-    in.wait_seconds = LeftoverWorkers::most_seconds(candidates, 3 + kSettleRounds);
-    std::size_t count = 0;
-    for (const Instruction& inst : circuit.instructions) count += sv_pass_over_state(inst) ? 1 : 0;
-    std::size_t windows = 0, length = 0;
-    sv_sample_windows(count, sv_state_memory_bound(circuit.n_qubits), &windows, &length);
-    in.sample_passes = windows * length;
+    detail::SettleCostInputs in =
+        detail::settle_team_cost(candidates, sv_state_passes(circuit).size(),
+                                 sv_state_memory_bound(circuit.n_qubits));
     if (measures_costs) {
         const detail::TeamChoice keep = model.run_choice();
         for (const detail::TeamChoice& c : candidates) {
@@ -1569,7 +1474,7 @@ std::vector<detail::SplitShape> sv_split_contenders(const QuantumCircuit& circui
     query.state_bytes = detail::complex_bytes(dim);
     query.scratch_bytes = detail::complex_bytes(std::size_t{1} << query.sweep_qubits);
     query.room_bytes = cap_bytes > held ? cap_bytes - held : 0;
-    query.named = options.max_parallel_shots;
+    query.named = detail::shot_threads_asked(options.max_parallel_shots);
     query.min_cached_states = options.shot_team_min_cached_states;
     query.chunks = detail::chunk_shots(shots).count;
     query.run_sweeps = static_cast<double>(shots) *
@@ -1623,26 +1528,18 @@ struct ShotTrial {
     bool reuse;  // each shot starts from a prefix snapshot
 };
 
-// What settling a per-shot run's shape costs, for SettleRegistry::ticket. A
-// call is one shot on every worker at once, at the time per pass the key's
-// last run took: a shot more than one shares the machine with takes longer, by
-// at most their number.
+// What settling a per-shot run's shape costs, for SettleRegistry::ticket, with
+// the teams whose fusion costs are still to be measured.
 detail::SettleCostInputs sv_split_cost(const QuantumCircuit& circuit,
                                        const std::vector<detail::SplitShape>& contenders,
                                        const detail::TeamChoice& one_team, bool measures_costs,
                                        const StatevectorSimulator::Options& options,
                                        detail::TeamModel& model) {
-    detail::SettleCostInputs in;
-    in.candidates = contenders.size();
-    in.sample_seconds_floor = kSettleStretch;
-    // One call to warm up and one a round.
-    in.stretches_per_candidate = 1 + kSplitRounds;
-    in.wait_seconds = detail::worker_spin_seconds().value_or(0.0);
-    int widest = 1;
+    detail::SettleCostInputs in =
+        detail::settle_split_cost(contenders, circuit.instructions.size());
     std::set<int> uncalibrated;
     const detail::TeamChoice keep = model.run_choice();
     for (const detail::SplitShape& shape : contenders) {
-        widest = std::max(widest, shape.workers);
         const detail::TeamChoice team =
             shape.split() ? detail::TeamChoice{shape.threads, detail::TeamLayout::Packed} : one_team;
         model.set_run_choice(team);
@@ -1652,7 +1549,6 @@ detail::SettleCostInputs sv_split_cost(const QuantumCircuit& circuit,
     }
     model.set_run_choice(keep);
     in.uncalibrated = uncalibrated.size();
-    in.sample_passes = static_cast<std::size_t>(widest) * circuit.instructions.size();
     return in;
 }
 
@@ -1695,23 +1591,15 @@ SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& ci
         SvPlan plan;
         double seconds = std::numeric_limits<double>::infinity();
     };
-    const auto threads_in_all = [&](const detail::SplitShape& s) {
-        return s.workers == 1 ? one_team.threads : s.workers * s.threads;
-    };
-    std::vector<std::size_t> order(contenders.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return threads_in_all(contenders[a]) < threads_in_all(contenders[b]);
-    });
     std::vector<Candidate> cand(contenders.size());
     SplitOutcome out;
-    LeftoverWorkers leftover;
+    detail::LeftoverWorkers leftover;
     const int chunks = detail::chunk_shots(trial.shots).count;
     FusionRuns runs;
-    for (const std::size_t i : order) {
+    for (const std::size_t i : detail::shapes_fewest_first(contenders, one_team)) {
         const detail::SplitShape shape = contenders[i];
         sv_pin_shape(shape, one_team, trial.shots, prefix_once, model, runs);
-        const detail::TeamChoice whole{threads_in_all(shape), detail::TeamLayout::Spread};
+        const detail::TeamChoice whole{detail::shape_threads(shape, one_team), detail::TeamLayout::Spread};
         leftover.clear_for(whole);
         cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, work, clock);
         out.calibration_seconds = std::max(out.calibration_seconds, cand[i].plan.calibration_seconds);
@@ -1733,24 +1621,7 @@ SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& ci
                 if (!trial.has_measure) (void)sv_sample_register(*state, rng);
             };
         };
-        double per_shot = std::numeric_limits<double>::infinity();
-        if (shape.workers > 1) {
-            const std::vector<double> rounds =
-                detail::time_split(shape, kSplitRounds, make_shot);
-            if (!rounds.empty()) per_shot = rounds[rounds.size() / 2];
-        } else {
-            try {
-                std::function<void()> shot = make_shot();
-                const long calls = detail::calls_to_fill(shot, kSettleStretch);
-                std::array<double, kSplitRounds> rounds;
-                for (double& seconds : rounds) seconds = detail::seconds_per_call(shot, calls);
-                std::sort(rounds.begin(), rounds.end());
-                per_shot = rounds[rounds.size() / 2];
-            } catch (...) {
-                // No figure: the run itself meets what the trial met.
-            }
-        }
-        cand[i].seconds = detail::split_run_seconds(shape, chunks, per_shot);
+        cand[i].seconds = detail::settle_shape_seconds(shape, chunks, make_shot);
         leftover.ran(whole);
     }
     std::size_t winner = 0;
@@ -1774,23 +1645,13 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
     struct Candidate {
         detail::TeamChoice choice;
         SvPlan plan;
-        SettleSample sample;
-        long calls = 1;
-        std::vector<double> rounds;
+        detail::SettleSample sample;
     };
     std::vector<Candidate> cand(candidates.size());
     SettleOutcome out;
     const bool memory_bound = sv_state_memory_bound(circuit.n_qubits);
-    LeftoverWorkers leftover;
-    const bool all_park = std::all_of(candidates.begin(), candidates.end(),
-                                      detail::leftover_workers_can_park);
-    std::vector<std::size_t> order(cand.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    if (!all_park)
-        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-            return candidates[a].threads < candidates[b].threads;
-        });
-    for (const std::size_t i : order) {
+    detail::LeftoverWorkers leftover;
+    for (const std::size_t i : detail::settle_order(candidates)) {
         cand[i].choice = candidates[i];
         model.set_run_choice(candidates[i]);
         leftover.clear_for(candidates[i]);
@@ -1798,7 +1659,8 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
         leftover.ran(candidates[i]);
         out.calibration_seconds = std::max(out.calibration_seconds, cand[i].plan.calibration_seconds);
         cand[i].sample =
-            sv_settle_sample(cand[i].plan.fused ? *cand[i].plan.fused : circuit, memory_bound);
+            detail::settle_sample(
+                sv_state_passes(cand[i].plan.fused ? *cand[i].plan.fused : circuit), memory_bound);
     }
 
     std::size_t winner = 0;
@@ -1840,42 +1702,18 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
             call();
             const double walk = std::chrono::duration<double>(Clock::now() - t0).count() *
                                 cand[0].sample.scale;
-            whole = walk <= kSettleWholeSeconds;
+            whole = walk <= detail::SETTLE_WHOLE_SECONDS;
             leftover.ran(cand[0].choice);
         }
-        if (whole)
-            for (Candidate& c : cand) c.sample.scale = 1.0;
-        for (const std::size_t i : order) {
+        detail::SettleTrial trial;
+        trial.select = [&](std::size_t i) {
             model.set_run_choice(cand[i].choice);
-            leftover.clear_for(cand[i].choice);
             current = i;
-            fill.fill();
-            cand[i].calls = detail::calls_to_fill(call, kSettleStretch);
-            leftover.ran(cand[i].choice);
-        }
-        for (int r = 0; r < kSettleRounds; ++r) {
-            for (std::size_t j = 0; j < cand.size(); ++j) {
-                const std::size_t i =
-                    all_park ? (j + static_cast<std::size_t>(r)) % cand.size() : order[j];
-                model.set_run_choice(cand[i].choice);
-                current = i;
-                const bool waited = leftover.clear_for(cand[i].choice);
-                if (waited || !memory_bound) call();
-                cand[i].rounds.push_back(detail::seconds_per_call(call, cand[i].calls) *
-                                         cand[i].sample.scale);
-                leftover.ran(cand[i].choice);
-            }
-        }
-        double best = std::numeric_limits<double>::infinity();
-        for (std::size_t i = 0; i < cand.size(); ++i) {
-            std::vector<double>& v = cand[i].rounds;
-            std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
-            const double median = v[v.size() / 2];
-            if (median < best) {
-                best = median;
-                winner = i;
-            }
-        }
+        };
+        trial.call = call;
+        for (const Candidate& c : cand) trial.scale.push_back(whole ? 1.0 : c.sample.scale);
+        trial.warm = !memory_bound;
+        winner = detail::settle_rounds(candidates, trial, leftover);
     }
     model.set_run_choice(cand[winner].choice);
     // The runs that follow start without the other candidates' workers too.
@@ -1931,24 +1769,16 @@ static void record_options(detail::FailureCollector& failure,
             costs += " diagonal=" + option_value(o.fusion_costs.diagonal) +
                      " controlled_phase=" + option_value(o.fusion_costs.controlled_phase);
         }
-        failure.add_option("fusion_costs", costs);
+        failure.add_option("fusion_costs", detail::json_escape(costs));
     }
-    failure.add_option("fusion_calibration",
-                       o.fusion_calibration == FusionCalibration::Hybrid      ? "Hybrid"
-                       : o.fusion_calibration == FusionCalibration::OneThread ? "OneThread"
-                                                                               : "RunThreads");
-    failure.add_option("threading_costs",
-                       o.threading_costs.unset()
-                           ? "unset"
-                           : "set for team sizes " + [&] {
-                                 std::string sizes;
-                                 for (const int t : o.threading_costs.team_sizes)
-                                     sizes += (sizes.empty() ? "" : ",") + std::to_string(t);
-                                 return sizes;
-                             }());
-    failure.add_option("team_settling", o.team_settling == TeamSettling::Auto        ? "Auto"
-                                        : o.team_settling == TeamSettling::FirstCall ? "FirstCall"
-                                                                                     : "Off");
+    failure.add_option(
+        "fusion_calibration",
+        detail::json_escape(o.fusion_calibration == FusionCalibration::Hybrid      ? "Hybrid"
+                            : o.fusion_calibration == FusionCalibration::OneThread ? "OneThread"
+                                                                                   : "RunThreads"));
+    failure.add_option("threading_costs", option_value(o.threading_costs));
+    failure.add_option("thread_placement", option_value(o.thread_placement));
+    failure.add_option("team_settling", option_value(o.team_settling));
     failure.add_option("record_phase_times", option_value(o.record_phase_times));
 }
 
@@ -2057,7 +1887,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                     options.shot_counting_distinct_fraction);
         if (!options.fusion_costs.unset())
             sv_check_fusion_costs(options.fusion_costs, options.fusion_max_qubit);
-        sv_check_threading_costs(options, "StatevectorSimulator::run");
+        detail::check_threading_costs("StatevectorSimulator::run", options.threading_costs);
         // The team model of the run (Options::min_amplitudes_per_thread = 0),
         // its scratch state for the memory-bound figures answering to what the
         // cap leaves beside the run's own buffers. The placement comes first:
@@ -2128,7 +1958,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             fuse = sv_fusion_has_pair(circuit, options.fusion_max_qubit);
         }
 
-        // The run's team (see the sv_settle.hpp header). Under the automatic
+        // The run's team (see the team_settle.hpp header). Under the automatic
         // team every pass over the run's state, and the fusion calibration's
         // passes, run on one team: the state size's from the sweep, or the
         // team this circuit's structure was settled on. The fusion plan is
@@ -2153,7 +1983,8 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             settle_candidates = static_cast<int>(shortlist.size());
             // A run whose shots may share the threads between them weighs its
             // shapes; the first contender is the sweep's.
-            const bool shapes_vary = per_shot && shots > 1 && options.max_parallel_shots != 1;
+            const bool shapes_vary = per_shot && shots > 1 &&
+                                     detail::shot_threads_asked(options.max_parallel_shots) != 1;
             const std::uint64_t held =
                 detail::saturating_add(footprint, detail::complex_bytes(dim_bound));
             if (shapes_vary && !shortlist.empty()) {
@@ -2517,11 +2348,11 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                                       chunk_counts, chunk_failures,
                                                       make_worker);
             worker_models.fold();
-            result.execution.shot_threads =
+            detail::report_shot_team(
+                result.execution, team, options.threading_costs,
                 1 + static_cast<int>(std::count_if(own.begin(), own.end(),
-                                                   [](const auto& state) { return state != nullptr; }));
-            result.execution.threads_per_shot =
-                serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads;
+                                                   [](const auto& state) { return state != nullptr; })),
+                serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads);
             if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
                 // The serial record: the shots before the failing one, and that
                 // shot's state, whichever thread ran it.

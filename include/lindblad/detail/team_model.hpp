@@ -61,8 +61,8 @@
 //                costs alone; nothing is measured.
 //
 // The sweep's ranking is kept with the cell: shortlist() gives the candidates
-// within kShortlistRatio of the fastest, the run-off's winner first, for the
-// settling that weighs them on a circuit's own passes (sv_settle.hpp). A
+// within SHORTLIST_RATIO of the fastest, the run-off's winner first, for the
+// settling that weighs them on a circuit's own passes (team_settle.hpp). A
 // call's TeamModel can then pin the team of every pass of the call
 // (set_run_choice), whatever its class and size.
 //
@@ -188,6 +188,22 @@ private:
     std::vector<Complex128> matrix_;
 };
 
+// A candidate of a measured sweep and the sweep's seconds per call on it.
+struct TeamOffer {
+    TeamChoice choice;
+    double seconds;
+};
+
+// The candidates settling weighs (team_settle.hpp): `kept`, the sweep's choice,
+// then the other offers by time, each within SHORTLIST_RATIO of the fastest and
+// at most SHORTLIST_MAX in all. The sweep ranks a circuit's fastest team second
+// to fourth on the statevector circuits measured, never slower than 1.6 times
+// the sweep's fastest; past four candidates the settling's cost grows with no
+// candidate seen to win.
+inline constexpr double SHORTLIST_RATIO = 2.0;
+inline constexpr std::size_t SHORTLIST_MAX = 4;
+std::vector<TeamChoice> shortlist_of(const TeamChoice& kept, std::vector<TeamOffer> offers);
+
 // =============================================================================
 // TeamTable - the answers, shared by every run of the process that has the
 // same thread limit and processors
@@ -222,8 +238,8 @@ public:
 
     // The (team, layout) candidates of the measured sweep for a state of
     // `work.amplitudes`, the cell's own choice first and then the others by
-    // sweep time, each within kShortlistRatio of the fastest and at most
-    // kShortlistMax of them. Measures the cell first when it is unknown, as
+    // sweep time, each within SHORTLIST_RATIO of the fastest and at most
+    // SHORTLIST_MAX of them. Measures the cell first when it is unknown, as
     // team() does. Empty for a table made from costs, or where the cell holds
     // no figure.
     std::vector<TeamChoice> shortlist(const SvWork& work, std::uint64_t room_bytes);
@@ -256,11 +272,6 @@ private:
                static_cast<std::size_t>(bucket);
     }
 
-    struct Offer {
-        TeamChoice choice;
-        double seconds;
-    };
-
     int compute(const SvWork& work, std::uint64_t room_bytes);
     int window_bucket(const SvWork& work) const noexcept;
     int compute_measured(const SvWork& work, std::uint64_t room_bytes);
@@ -278,7 +289,7 @@ private:
     // to run its passes on, shared by every class (see compute_measured).
     std::array<std::int16_t, kAmplitudeBuckets> uniform_{};
     // Every candidate's sweep time at each window size, in the order timed.
-    std::array<std::vector<Offer>, kAmplitudeBuckets> offers_{};
+    std::array<std::vector<TeamOffer>, kAmplitudeBuckets> offers_{};
     std::unique_ptr<std::atomic<std::int16_t>[]> cells_;
 };
 

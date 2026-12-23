@@ -114,10 +114,12 @@ public:
         // its shots on: 0, the default, is automatic (the run's work decides,
         // as it does for a gate kernel's threads); 1 is serial; k >= 2 is at
         // most k. Each shot thread holds its own state beside the run's, and
-        // shot_memory says how those states meet max_memory_mb. While shots
-        // run on more than one thread, each gate runs on one. A run with an
-        // observer, or one called from inside a parallel region, runs its
-        // shots on one thread. Seeded counts, the final state and a failed
+        // shot_memory says how those states meet max_memory_mb. A shot's gates
+        // run on its shot thread, or on a kernel team of their own where a few
+        // shots at a time, each in its own L3 domain, run faster. A named team
+        // is never more than max_parallel_threads allows. A run called from
+        // inside a parallel region, or with an observer attached that cannot
+        // be cloned (see Observer::clone), runs its shots on one thread. Seeded counts, the final state and a failed
         // run's record are the same whatever the team. Negative values are
         // refused.
         int max_parallel_shots = 0;

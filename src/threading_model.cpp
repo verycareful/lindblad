@@ -587,5 +587,14 @@ std::string threading_costs_problem(const ThreadingCosts& c) {
     return bad;
 }
 
+void check_threading_costs(const char* entry_point, const ThreadingCosts& costs) {
+    if (costs.unset()) return;
+    const std::string problem = threading_costs_problem(costs);
+    if (!problem.empty())
+        raise<InvalidArgument>(entry_point,
+            "Options::threading_costs is set but is not coherent:" + problem +
+                " (leave it default-constructed to have the costs measured)");
+}
+
 }  // namespace detail
 }  // namespace lindblad

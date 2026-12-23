@@ -129,7 +129,27 @@ struct ShotTeam {
     int threads = 1;               // >= 1, never more than the chunks
     int kernel_threads = 1;        // each one's kernel threads; above 1 a split (shot_split.hpp)
     std::uint64_t share_bytes = 0;  // ShotMemory::FixedShare: each thread's cap; else 0
+    bool from_costs = false;        // the costs the request carries sized it
 };
+
+// The shot threads max_parallel_shots asks for: 0 stays automatic, and a named
+// team is at most the threads the calling thread may start (max_parallel_threads,
+// OMP_NUM_THREADS).
+int shot_threads_asked(int max_parallel_shots);
+
+// The report of a backend whose gates run on one thread (Clifford, MPS), for the
+// calling thread's current limit; its shot loop adds what report_shot_team
+// writes.
+void report_unthreaded_backend(ExecutionReport& report);
+
+// Writes into `report` the costs the caller set, where they sized `team`.
+void report_shot_costs(ExecutionReport& report, const ShotTeam& team, const ThreadingCosts& costs);
+
+// Writes into `report` the team that walked a run's shots.
+//   threads     = the threads that took part
+//   per_shot    = the kernel threads each shot could use
+void report_shot_team(ExecutionReport& report, const ShotTeam& team, const ThreadingCosts& costs,
+                      int threads, int per_shot);
 
 // The team for a run, in this order:
 //   - max_parallel_shots < 0, or ShotMemory::Exact without a team named, is
@@ -137,7 +157,9 @@ struct ShotTeam {
 //   - serial_only, a single chunk, max_parallel_shots == 1, or a call from
 //     inside a parallel region run on one thread. Exact asking for k >= 2
 //     inside a parallel region is refused, since it cannot be honoured.
-//   - The team wanted is max_parallel_shots when it is >= 2. Automatic runs on
+//   - The team wanted is max_parallel_shots when it is >= 2, never above the
+//     threads the calling thread may start; Exact above them is refused.
+//     Automatic runs on
 //     one thread when the whole run's work is under two grains (shots *
 //     work_per_shot / parallel_grain(), the statevector kernels' rule applied
 //     to the run). Otherwise, where min_cached_states (0 =

@@ -96,9 +96,9 @@ std::vector<Surface> surfaces() {
              qc.unitary(std::vector<Complex128>(16, Complex128(nan, 0.0)), {0, 1}, "nan",
                         {Validation::Ignore});
              MPSSimulator sim;
-             sim.svd_rejection = s.rejection;
-             sim.svd_accept_gram = s.accept_gram;
-             sim.svd_report = s.report;
+             sim.options.svd_rejection = s.rejection;
+             sim.options.svd_accept_gram = s.accept_gram;
+             sim.options.svd_report = s.report;
              RunPlan plan;
              plan.options.save_failed_runs = RunPlan::Options::SaveFailedRuns::DoNotSave;
              auto e = run_quietly([&] { (void)sim.run(qc, 8, 0, 1, plan); });
@@ -277,9 +277,9 @@ namespace {
         QuantumCircuit qc(4);
         qc.h(0).cx(0, 1).cx(1, 2).cx(2, 3);
         MPSSimulator sim;
-        sim.svd_rejection = s.rejection;
-        sim.svd_accept_gram = s.accept_gram;
-        sim.svd_report = s.report;
+        sim.options.svd_rejection = s.rejection;
+        sim.options.svd_accept_gram = s.accept_gram;
+        sim.options.svd_report = s.report;
         (void)sim.run(qc, 8, 0, 1);
 
         QuditMPS mps(4, 3);

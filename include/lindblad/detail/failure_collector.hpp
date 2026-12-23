@@ -210,6 +210,10 @@ std::string option_value(CanonicalForm value);
 std::string option_value(UncheckedGates value);
 std::string option_value(ShotMemory value);
 std::string option_value(ShotCounting value);
+std::string option_value(ThreadPlacement value);
+std::string option_value(TeamSettling value);
+// The team sizes the costs hold, or that none are set.
+std::string option_value(const ThreadingCosts& value);
 
 }  // namespace detail
 }  // namespace lindblad

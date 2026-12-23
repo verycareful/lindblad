@@ -197,6 +197,12 @@ public:
     double sweep_seconds(const DmWork& work, std::uint64_t room_bytes);
     int sweep_qubits(int n_qubits) const noexcept;
 
+    // The width's candidates for settling, its own team first (shortlist_of,
+    // team_model.hpp). Measures the width first when it is unknown, as team()
+    // does. Empty for a table made from costs, or where the width holds no
+    // figure.
+    std::vector<TeamChoice> shortlist(const DmWork& work, std::uint64_t room_bytes);
+
     // The costs a table made from costs decides by; null for a measured one.
     const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
 
@@ -227,8 +233,8 @@ private:
     // The team and layout (encode_cell) a register of each width was timed to
     // run its passes on, shared by every class (see compute_measured).
     std::array<std::int16_t, kDmQubitSlots> uniform_{};
-    // The sweep's seconds per call on that team.
-    std::array<double, kDmQubitSlots> uniform_seconds_{};
+    // Every candidate's sweep time at each width, in the order timed.
+    std::array<std::vector<TeamOffer>, kDmQubitSlots> offers_{};
     std::unique_ptr<std::atomic<std::int16_t>[]> cells_;
 };
 
@@ -245,13 +251,19 @@ public:
         return table_->team(work, room_);
     }
 
-    // Pins the team of every pass of the call to `choice`: the workers of a
-    // split shot loop (shot_split.hpp) run every pass on their whole team.
+    // Pins the team of every pass of the call to `choice`: the team the run
+    // was settled on (team_settle.hpp), or a split shot loop's
+    // (shot_split.hpp), whose workers run every pass on their whole team.
     void set_run_choice(TeamChoice choice) noexcept { run_choice_ = choice; }
 
     // The sweep's time on the width's own team, and the width it is timed at.
     double sweep_seconds(const DmWork& work) { return table_->sweep_seconds(work, room_); }
     int sweep_qubits(int n_qubits) const noexcept { return table_->sweep_qubits(n_qubits); }
+    std::vector<TeamChoice> shortlist(const DmWork& work) { return table_->shortlist(work, room_); }
+    // The table, for a key that must differ between tables.
+    const DmTeamTable* table() const noexcept { return table_.get(); }
+    // Whether the teams are timed on this machine, not read from set costs.
+    bool measured() const noexcept { return table_->costs() == nullptr; }
 
     // As TeamModel's: a view for another thread of the run, and its notes added
     // to this model's.
@@ -367,6 +379,21 @@ private:
     std::unique_ptr<DmTeamModel> model_;
     DmTeamModel* previous_model_ = nullptr;
     std::size_t previous_grain_ = 0;
+};
+
+// Puts `model` in force on the calling thread for its lifetime: a trial's
+// passes are noted in a view of the run's model, never in the run's report.
+class ScopedDmTrialModel {
+public:
+    explicit ScopedDmTrialModel(DmTeamModel& model) : previous_(t_dm_team_model) {
+        t_dm_team_model = &model;
+    }
+    ~ScopedDmTrialModel() { t_dm_team_model = previous_; }
+    ScopedDmTrialModel(const ScopedDmTrialModel&) = delete;
+    ScopedDmTrialModel& operator=(const ScopedDmTrialModel&) = delete;
+
+private:
+    DmTeamModel* previous_;
 };
 
 // The fixed rule with a grain of one element, the model set aside: a team of

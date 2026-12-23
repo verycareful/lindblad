@@ -124,7 +124,7 @@ std::shared_ptr<const Statevector> ramp_state() {
 
 Statevector state_under(const QuantumCircuit& qc, int cap, SVDMethod method) {
     MPSSimulator sim;
-    sim.svd_method = method;
+    sim.options.svd_method = method;
     return sim.run(qc, cap, kShots, kSeed).final_state.to_statevector();
 }
 
@@ -165,7 +165,7 @@ TEST(V11281SvdSelection, DefaultMethodIsBdcEverywhere) {
     // chain a default run returns. A change to any one of the three without
     // the others is the kind of drift the survival tests below would then
     // misread.
-    EXPECT_EQ(MPSSimulator{}.svd_method, SVDMethod::BDC);
+    EXPECT_EQ(MPSSimulator{}.options.svd_method, SVDMethod::BDC);
     EXPECT_EQ(MPSState(2).svd_method, SVDMethod::BDC);
     MPSSimulator sim;
     const auto r = sim.run(one_split_circuit(), 4, kShots, kSeed);
@@ -174,7 +174,7 @@ TEST(V11281SvdSelection, DefaultMethodIsBdcEverywhere) {
 
 TEST(V11281SvdSelection, MethodSurvivesDefaultSeeding) {
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto r = sim.run(one_split_circuit(), 4, kShots, kSeed);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::EigenJacobi)
         << "the default |0...0> seeding rebuilt the chain and dropped the kernel";
@@ -186,7 +186,7 @@ TEST(V11281SvdSelection, MethodSurvivesBasisSeeding) {
     RunPlan plan;
     plan.initial = InitialState::basis(5);
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto r = sim.run(qc, 4, kShots, kSeed, plan);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::EigenJacobi)
         << "the basis seeding rebuilt the chain and dropped the kernel";
@@ -198,7 +198,7 @@ TEST(V11281SvdSelection, MethodSurvivesStatevectorSeeding) {
     RunPlan plan;
     plan.initial = InitialState::from(ramp_state());
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto r = sim.run(qc, 4, kShots, kSeed, plan);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::EigenJacobi)
         << "the dense seeding rebuilt the chain and dropped the kernel";
@@ -209,7 +209,7 @@ TEST(V11281SvdSelection, MethodSurvivesThePerShotPath) {
     // a construction site of its own, distinct from the seeding branches, and
     // the returned chain is the last trajectory's.
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto r = sim.run(per_shot_circuit(), 4, 4, kSeed);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::EigenJacobi)
         << "the per-shot rebuild dropped the kernel";
@@ -219,7 +219,7 @@ TEST(V11281SvdSelection, MethodSurvivesTheTerminalOnlyPath) {
     QuantumCircuit qc = one_split_circuit();
     qc.measure_all();
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto r = sim.run(qc, 4, 16, kSeed);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::EigenJacobi);
 }
@@ -235,7 +235,7 @@ TEST(V11281SvdSelection, SuppliedChainKeepsItsOwnMethod) {
     QuantumCircuit qc(3);
     qc.h(0).cx(0, 1);
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::BDC;
+    sim.options.svd_method = SVDMethod::BDC;
     const auto r = sim.run(qc, 4, kShots, kSeed, plan);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::EigenJacobi)
         << "a supplied chain's own kernel was overridden by the simulator's";
@@ -252,9 +252,9 @@ TEST(V11281SvdSelection, SelectorReachesTheFactorisation) {
     const int cap = 1 << (qc.n_qubits / 2);
 
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::BDC;
+    sim.options.svd_method = SVDMethod::BDC;
     const auto bdc = sim.run(qc, cap, kShots, kSeed);
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto jacobi = sim.run(qc, cap, kShots, kSeed);
     ASSERT_EQ(bdc.final_state.svd_call_count(), jacobi.final_state.svd_call_count());
 
@@ -487,11 +487,11 @@ TEST(V11281SvdSelection, AutonneAgreesWithBdcAtANonBindingCap) {
     const int cap = 1 << (qc.n_qubits / 2);
 
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::BDC;
+    sim.options.svd_method = SVDMethod::BDC;
     const auto bdc = sim.run(qc, cap, kShots, kSeed);
-    sim.svd_method = SVDMethod::EigenJacobi;
+    sim.options.svd_method = SVDMethod::EigenJacobi;
     const auto jacobi = sim.run(qc, cap, kShots, kSeed);
-    sim.svd_method = SVDMethod::Jacobi;
+    sim.options.svd_method = SVDMethod::Jacobi;
     const auto autonne = sim.run(qc, cap, kShots, kSeed);
 
     ASSERT_EQ(autonne.final_state.svd_method, SVDMethod::Jacobi);

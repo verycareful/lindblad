@@ -434,7 +434,7 @@ TEST(V11282ProfileTotals, ReturnedChainIsTheLastTrajectoryInEveryRespect) {
     RunPlan plan;
     plan.initial = InitialState::from(std::shared_ptr<const MPSState>(seed));
     MPSSimulator sim;
-    sim.svd_method = SVDMethod::BDC;
+    sim.options.svd_method = SVDMethod::BDC;
     const int shots = 6;
     const auto r = sim.run(per_shot_circuit(), 4, shots, kSeed, plan);
     EXPECT_EQ(r.final_state.svd_method, SVDMethod::Jacobi);
