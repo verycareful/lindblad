@@ -13,7 +13,6 @@
 #include "lindblad/detail/hw_reach.hpp"
 #include "lindblad/detail/sv_timing.hpp"
 #include "lindblad/detail/threading_model.hpp"
-#include "lindblad/statevector.hpp"
 
 #include <cmath>
 #include <limits>
@@ -58,12 +57,13 @@ constexpr const char* kContext = "team model";
 constexpr double kShortlistRatio = 2.0;
 constexpr std::size_t kShortlistMax = 4;
 
-// The measured sweep: kSweepGates one-qubit gates, one diagonal gate and one
+// The measured sweep (SvSweep): kSweepGates one-qubit gates, one diagonal gate and one
 // dense block of kSweepDenseQubits per call, the mix of a fused circuit (the
 // fusion pre-pass builds blocks of up to fusion_max_qubit, 5 by default, and
 // leaves gates between them).
 constexpr int kSweepGates = 3;
 constexpr int kSweepDenseQubits = 3;
+static_assert(kSweepGates + 2 == SvSweep::kPasses);
 
 bool whole(const std::vector<double>& v, std::size_t n) { return v.size() == n; }
 
@@ -90,6 +90,41 @@ const char* sv_class_name(SvClass cls) noexcept {
         case SvClass::Dense6: return "Dense6";
     }
     return "?";
+}
+
+// =============================================================================
+// SvSweep
+// =============================================================================
+
+// The dense block a fused circuit runs: kSweepDenseQubits where the state
+// holds one tile of it, else the widest small block the state has.
+SvSweep::SvSweep(int m)
+    : scratch_(m),
+      m_(m),
+      tiled_((std::size_t{1} << m) >= (static_cast<std::size_t>(kLanes) << kSweepDenseQubits)),
+      k_(tiled_ ? kSweepDenseQubits : std::min(m, 2)),
+      matrix_(CalibrationKernels::dft(k_)) {
+    CalibrationKernels{scratch_.real_parts, scratch_.imag_parts, m_}.fill();
+}
+
+void SvSweep::operator()() {
+    const CalibrationKernels kernels{scratch_.real_parts, scratch_.imag_parts, m_};
+    const std::size_t dim = kernels.dim();
+    const unsigned c = calls++;
+    for (int r = 0; r < kSweepGates; ++r)
+        kernels.h_at(static_cast<int>((c * kSweepGates + static_cast<unsigned>(r)) % static_cast<unsigned>(m_)));
+    if (m_ >= 2) {
+        const int lo = static_cast<int>(c % static_cast<unsigned>(m_ - 1));
+        const int span = m_ - 1 - lo;
+        kernels.cphase_at(lo, lo + 1 +
+                                  static_cast<int>((c / static_cast<unsigned>(m_ - 1)) %
+                                                   static_cast<unsigned>(span)));
+    }
+    const std::vector<int> t = moving_targets(k_, m_, c % static_cast<unsigned>(m_));
+    if (tiled_)
+        apply_dense(kernels.re, kernels.im, dim, t, matrix_);
+    else
+        apply_small_dense(kernels.re, kernels.im, dim, t, matrix_);
 }
 
 // =============================================================================
@@ -164,6 +199,18 @@ std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t r
     return out;
 }
 
+double TeamTable::sweep_seconds(const SvWork& work, std::uint64_t room_bytes) {
+    if (!costs_.unset()) return 0.0;
+    const TeamChoice kept = team(work, room_bytes);
+    if (kept.threads <= 0) return 0.0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int m = window_bucket(work);
+    if (m < 1 || m >= kAmplitudeBuckets) return 0.0;
+    for (const Offer& o : offers_[static_cast<std::size_t>(m)])
+        if (o.choice.threads == kept.threads && o.choice.layout == kept.layout) return o.seconds;
+    return 0.0;
+}
+
 int TeamTable::compute(const SvWork& work, std::uint64_t room_bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     return costs_.unset() ? compute_measured(work, room_bytes) : compute_from_costs(work);
@@ -197,40 +244,13 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
     // for the cell it is measuring would wait on its own lock.
     ScopedParallelGrain grain_rule(1);
 
-    std::optional<Statevector> scratch;
+    std::optional<SvSweep> made;
     try {
-        scratch.emplace(m);
+        made.emplace(m);
     } catch (const std::bad_alloc&) {
         return kCellNoFigure;
     }
-    const CalibrationKernels kernels{scratch->real_parts, scratch->imag_parts, m};
-    kernels.fill();
-    const std::size_t dim = std::size_t{1} << m;
-
-    // The dense block a fused circuit runs: kSweepDenseQubits where the state
-    // holds one tile of it, else the widest small block the state has.
-    const bool tiled = dim >= (static_cast<std::size_t>(kLanes) << kSweepDenseQubits);
-    const int k = tiled ? kSweepDenseQubits : std::min(m, 2);
-    const std::vector<Complex128> matrix = CalibrationKernels::dft(k);
-
-    unsigned calls = 0;
-    auto sweep = [&] {
-        const unsigned c = calls++;
-        for (int r = 0; r < kSweepGates; ++r)
-            kernels.h_at(static_cast<int>((c * kSweepGates + static_cast<unsigned>(r)) % static_cast<unsigned>(m)));
-        if (m >= 2) {
-            const int lo = static_cast<int>(c % static_cast<unsigned>(m - 1));
-            const int span = m - 1 - lo;
-            kernels.cphase_at(lo, lo + 1 +
-                                      static_cast<int>((c / static_cast<unsigned>(m - 1)) %
-                                                       static_cast<unsigned>(span)));
-        }
-        const std::vector<int> t = moving_targets(k, m, c % static_cast<unsigned>(m));
-        if (tiled)
-            apply_dense(kernels.re, kernels.im, dim, t, matrix);
-        else
-            apply_small_dense(kernels.re, kernels.im, dim, t, matrix);
-    };
+    SvSweep& sweep = *made;
 
     // The two fastest (team, layout) pairs meet again in a run-off
     // (cell_runoff.hpp). A team smaller than one domain's processors is timed
@@ -252,7 +272,7 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
         ScopedThreadCap cap(team, kContext);
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);
-            calls = 0;
+            sweep.calls = 0;
             const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
             runoff.offer(team, layout, seconds);
             offers.push_back({TeamChoice{team, layout}, seconds});
@@ -260,7 +280,7 @@ int TeamTable::compute_measured(const SvWork& work, std::uint64_t room_bytes) {
     }
     const TeamChoice kept = runoff.sweep_best().threads == 0
                                 ? TeamChoice{1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced}
-                                : runoff.settle(sweep, calls, kStretchSeconds, kContext);
+                                : runoff.settle(sweep, sweep.calls, kStretchSeconds, kContext);
     shared = encode_cell(kept.threads, kept.layout);
     return shared;
 }

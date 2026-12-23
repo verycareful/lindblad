@@ -51,17 +51,6 @@ ShotRng seeded_stream(std::uint64_t base_seed, std::uint32_t salt, std::uint64_t
 // that cost.
 constexpr std::size_t kLlcFallbackBytes = std::size_t(32) << 20;
 
-// Whether enough per-thread states fit one cache instance for an automatic
-// team to beat running every gate across threads (types.hpp). min_states is
-// the run's margin, 0 being SHOT_TEAM_MIN_CACHED_STATES.
-bool states_fit_cache(std::uint64_t per_thread_bytes, std::size_t min_states) {
-    if (per_thread_bytes == 0) return true;
-    if (min_states == 0) min_states = SHOT_TEAM_MIN_CACHED_STATES;
-    std::size_t llc = hw::llc_bytes();
-    if (llc == 0) llc = kLlcFallbackBytes;
-    return static_cast<std::uint64_t>(llc) / per_thread_bytes >= min_states;
-}
-
 // The most per-thread states an automatic team keeps resident: in each L3
 // instance, the share (SHOT_TEAM_CACHE_SHARE_PERCENT) of its cache in states of
 // per_thread_bytes, and no more than the instance has processors to run them
@@ -95,6 +84,14 @@ bool in_parallel_region() noexcept {
 }
 
 }  // namespace
+
+bool states_fit_cache(std::uint64_t per_thread_bytes, std::size_t min_states) {
+    if (per_thread_bytes == 0) return true;
+    if (min_states == 0) min_states = SHOT_TEAM_MIN_CACHED_STATES;
+    std::size_t llc = hw::llc_bytes();
+    if (llc == 0) llc = kLlcFallbackBytes;
+    return static_cast<std::uint64_t>(llc) / per_thread_bytes >= min_states;
+}
 
 ShotChunks chunk_shots(int shots) noexcept {
     ShotChunks ch;
@@ -151,8 +148,9 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
     if (k >= 2) {
         wanted = static_cast<std::size_t>(k);
     } else {
-        if (req.cache_rule && !states_fit_cache(req.per_thread_bytes, req.min_cached_states))
-            return serial();
+        const bool one_thread_each =
+            !req.cache_rule || states_fit_cache(req.per_thread_bytes, req.min_cached_states);
+        if (!one_thread_each && !req.split.split()) return serial();
         const std::uint64_t work = saturating_mul(
             static_cast<std::uint64_t>(req.work_per_shot),
             static_cast<std::uint64_t>(chunks.shots));
@@ -162,10 +160,13 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
             req.cache_rule ? resident_states(req.per_thread_bytes)
                            : std::numeric_limits<std::uint64_t>::max();
         wanted = std::min(by_grain, resident);
+        if (!one_thread_each) {
+            wanted = by_grain >= 2 ? static_cast<std::size_t>(req.split.workers) : 1;
+        }
         // A run under two grains of work stays serial without asking the
         // machine anything; above that the model decides, and where the costs
         // hold no figure the grain rule's team stands.
-        if (req.modelled && by_grain >= 2) {
+        if (one_thread_each && req.modelled && by_grain >= 2) {
             ShotModelInput in;
             in.work_per_shot = req.work_per_shot;
             in.chunks = chunks;
@@ -228,6 +229,10 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
             break;
         }
     }
+    // The memory policy may leave fewer workers than the shape has, each then
+    // with the same team on a group at least as large.
+    if (t.threads > 1 && req.split.split() && t.threads <= req.split.workers)
+        t.kernel_threads = req.split.threads;
     return t;
 }
 

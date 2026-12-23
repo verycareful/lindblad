@@ -166,7 +166,8 @@ counts within one release of the library, not across releases.
 The team comes from `Options::max_parallel_shots` (0, automatic, by default),
 `Options::shot_team_min_cached_states` and `Options::shot_memory`, each extra
 thread holding a state of its own (a thread sampling terminal measurements
-holds only its counts); while it runs, each thread runs its gates alone. The
+holds only its counts); while it runs, each thread runs its gates alone, or on a
+kernel team of its own when the run is [split](#split-shot-loops). The
 MPS simulator has no `shot_team_min_cached_states`: that margin weighs a shot
 team against running every gate across threads, or against shots that stream
 their state from memory, and an MPS shot is compute-bound with no threaded
@@ -379,8 +380,9 @@ struct Options {
   `0`, the default, is automatic: the shots go across threads only when at
   least `SHOT_TEAM_MIN_CACHED_STATES` (8, in `lindblad/types.hpp`) states fit
   one last-level-cache instance, which is 18 qubits on a 32 MiB cache. Above
-  that, each thread would stream its own state from memory, and running every
-  gate across threads is faster. The team then grows with the run's work, as
+  that, each thread would stream its own state from memory, and the run takes
+  its shots one after another with every gate threaded, or a few at a time, each
+  on a kernel team ([split shot loops](#split-shot-loops)). The team then grows with the run's work, as
   a gate kernel's does. `1` is serial,
   with every gate threaded as usual; `k >= 2` is at most `k` threads, never more
   than the run has chunks. The counts do not depend on it. A negative value is
@@ -391,7 +393,8 @@ struct Options {
   smaller value moves the hand-over to wider registers (each halving admits one
   more qubit), a larger one to narrower ones. A named team
   (`max_parallel_shots >= 2`) does not consult it, and a value so large that no
-  state fits keeps every automatic run serial. An automatic team is also cut to
+  state fits keeps every automatic run from putting one shot on each thread
+  (it may still split; `max_parallel_shots = 1` is what keeps shots serial). An automatic team is also cut to
   the states that fit the machine's caches together: in each last-level-cache
   instance, 75 percent of `hw::llc_bytes()` in states, and no more than the
   instance has processors for, summed over the instances. Past that the threads
@@ -584,6 +587,41 @@ Placement applies only where all of these hold, and `Result::execution.placement
 
 Placement changes no arithmetic: every thread computes the same share of the state whatever domain it runs in. With the fusion plan fixed (`fusion_costs` set, or fusion off), seeded counts and the final state are identical with and without it. A measured fusion plan is timed under the run's placement, as under its thread limit, so it can differ between the two and the results with it in the last bits. Timing both layouts doubles what the first run at each new size costs to measure; a placed table is kept apart from an unplaced one, so a process that runs with and without placement measures each once.
 
+### Split Shot Loops
+
+On the statevector and density-matrix simulators, a state
+too large for shots to go one to a thread can still be small enough to sit in
+one last-level cache. The run can then walk a few shots side by side, each on
+the cores of one L3 domain with a kernel team of its own, so that no gate moves
+amplitudes between domains. An automatic run weighs 1, 2, 4, ... shots per
+domain, as many as have states that fit the domain's cache, each with one
+thread per physical core or one per logical processor, against running every
+gate on the whole team, and takes the fastest. A named team
+(`max_parallel_shots = k`) of states that large gets as many kernel threads per
+shot, from one up to its share of the machine, as run fastest. The total never
+exceeds `max_parallel_threads`.
+
+The choice is timed: the sweep of mixed gates that picks the single team runs on
+every shot thread at once, and the figures are kept for the process. The timing
+takes a few hundred milliseconds (most of it waiting for the idle threads of
+earlier teams to sleep), so it is done only once the runs of that size have been
+long enough to repay it; until then the shots run one after another, or one to a
+thread for a named team. The sweep is not the circuit, so a state that just
+fills one cache can be ranked wrong: at 21 qubits on 32 MiB caches the automatic
+choice is one shot at a time where two at a time run up to 1.6 times faster.
+
+A split needs thread placement in force
+([thread placement](#thread-placement)): a machine with one L3 domain, a
+caller's own `OMP_PLACES` or `OMP_PROC_BIND`, `thread_placement` at `None`, a
+set `min_amplitudes_per_thread` or `threading_costs`, and a call from inside a
+parallel region all run without one. The shots beside the calling thread's run
+on threads of their own that end with the run. `Result::execution` reports the
+shape as `shot_threads` and `threads_per_shot`. Counts do not depend on it; the
+final state can differ in its last bits, since the fusion plan is priced for the
+threads each shot has. On a 24-thread part with two 32 MiB caches, automatic
+runs sampled shot by shot ran 1.7 times to 2.5 times faster at 19 and 20 qubits,
+and 1.3 times faster on a 10-qubit density matrix, than one shot at a time.
+
 ### Team Settling
 
 The team a state size gets comes from a sweep of mixed passes (see `min_amplitudes_per_thread`), and the sweep is not the circuit. On the circuits measured on a part with two L3 domains of 12 threads each, it ranked the circuit's fastest team second to fourth, and the fusion plan built on its team differed from the one the faster team builds. Settling weighs the sweep's candidates on the circuit itself and keeps the winner for the circuit's structure.
@@ -628,6 +666,7 @@ What settling does not see:
 - **placement_failures**: binds and releases the operating system refused during the run. The threads concerned ran on as they were, and the next run asks again.
 - **placement_per_core**: `true` when the run's placed threads were bound one to a logical processor, physical cores before their second hardware threads; `false` when the cores could not be read and each placed thread was bound to its whole domain, and whenever `placement` is not `Placed`. A pass that runs serially is a decision of one thread. A run called from a shot loop's own thread starts no team and records nothing.
 - **team_settling**: a `TeamSettlingStatus`: `SettledNow` when this run settled its circuit's team before its first gate, `Settled` when an earlier run had, `Pending` when the circuit's runs have not yet repaid settling under `TeamSettling::Auto`, `Busy` when another thread was settling the same circuit, and otherwise why nothing is settled (`OneCandidate`, `ParallelShots`, `Off`, `GrainRule`, `PinnedCosts`, `InsideParallelRegion`; see [Team Settling](#team-settling)). `Unsupported` on every other backend.
+- **shot_threads**, **threads_per_shot**: how many threads walked the shots of a run sampled shot by shot, and the most kernel threads each shot could use. 1 and `threads_available` for shots one after another, the team and 1 for one shot per thread, both above 1 for a [split shot loop](#split-shot-loops), 0 and 0 for a run that evolved its state once
 - **settling_candidates**: how many (team, layout) pairs the settling weighs for the run's state size: the sweep's within twice its fastest, at most four. 0 where there is no automatic measured team.
 
 ### Workflow
@@ -942,7 +981,7 @@ With `threading_costs` set nothing is timed, and the team is decided for each pa
 
 Results do not depend on the team. A pass writes each entry from one thread, and the trace is a sum in fixed segments (a number of segments that depends on the register's width alone, partials folded in segment order), so a run's final matrix, counts and expectation values have the same bits on one thread and on every thread, under every rule. `expectation_value_sparse` is that sum; a reduction clause would have left its order to the OpenMP runtime.
 
-`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go across threads, each thread's passes run on that thread alone and record nothing. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)). `team_settling` is `Unsupported`: the density-matrix simulator settles nothing per circuit.
+`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go one to a thread, each thread's passes run on that thread alone and record nothing; in a [split shot loop](#split-shot-loops) every shot thread's passes are counted. `shot_threads` and `threads_per_shot` give the shape, as for the statevector simulator. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)). `team_settling` is `Unsupported`: the density-matrix simulator settles nothing per circuit.
 
 ### DensityMatrixSimulator Workflow
 

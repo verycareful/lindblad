@@ -1549,6 +1549,35 @@ detail::SettleCostInputs sv_settle_cost(const QuantumCircuit& circuit,
     return in;
 }
 
+// The split shape (shot_split.hpp) for a run of `circuit` sampled shot by
+// shot, asked before its plan is built, since the plan is priced on the team
+// its shots run on.
+//   held = the bytes the run holds with one working state, a prefix snapshot
+//          included
+detail::SplitShape sv_split_shape(const QuantumCircuit& circuit, int shots,
+                                  const StatevectorSimulator::Options& options,
+                                  std::uint64_t cap_bytes, std::uint64_t held,
+                                  detail::TeamModel& model) {
+    const std::size_t dim = std::size_t{1} << circuit.n_qubits;
+    const detail::SvWork work = detail::gate_work(dim);
+    detail::SplitQuery query;
+    query.kind = detail::SplitKind::Statevector;
+    query.sweep_qubits = model.sweep_qubits(work);
+    query.state_bytes = detail::complex_bytes(dim);
+    query.scratch_bytes = detail::complex_bytes(std::size_t{1} << query.sweep_qubits);
+    query.room_bytes = cap_bytes > held ? cap_bytes - held : 0;
+    query.named = options.max_parallel_shots;
+    query.min_cached_states = options.shot_team_min_cached_states;
+    query.chunks = detail::chunk_shots(shots).count;
+    query.run_sweeps = static_cast<double>(shots) *
+                       static_cast<double>(circuit.instructions.size()) / detail::SvSweep::kPasses;
+    query.one_team_seconds = model.sweep_seconds(work);
+    query.make_sweep = [m = query.sweep_qubits]() -> std::function<void()> {
+        return [sweep = std::make_shared<detail::SvSweep>(m)] { (*sweep)(); };
+    };
+    return detail::split_shape(query);
+}
+
 struct SettleOutcome {
     SvPlan plan;
     detail::TeamChoice winner;
@@ -1943,6 +1972,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         std::optional<detail::SettleKey> settle_key;
         detail::SettleTicket ticket;
         std::vector<detail::TeamChoice> shortlist;
+        detail::SplitShape split;
         detail::TeamModel* const model = team_model ? team_model->model() : nullptr;
         if (model == nullptr) {
             settle_status = TeamSettlingStatus::GrainRule;
@@ -1958,6 +1988,18 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 settle_status = TeamSettlingStatus::Off;
             } else if (per_shot && shots > 1 && options.max_parallel_shots != 1) {
                 settle_status = TeamSettlingStatus::ParallelShots;
+                if (!shortlist.empty())
+                    split = sv_split_shape(
+                        circuit, shots, options, cap_bytes,
+                        detail::saturating_add(footprint, detail::complex_bytes(dim_bound)), *model);
+                if (split.split()) {
+                    // The prefix and the fusion plan's timings run on the
+                    // calling thread's share of the split, and a block composed
+                    // once saves its passes in as many shots as one worker runs.
+                    model->set_run_choice({split.threads, detail::TeamLayout::Packed});
+                    fusion_runs.after = std::ceil(static_cast<double>(shots) / split.workers);
+                    if (fusion_runs.prefix != 1.0) fusion_runs.prefix = fusion_runs.after;
+                }
             } else if (shortlist.size() < 2) {
                 settle_status = TeamSettlingStatus::OneCandidate;
             } else {
@@ -2146,7 +2188,11 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             request.work_per_shot = sv_shot_work(sv_work->dim,
                                                  exec->instructions.size() - prefix_end);
             request.serial_only = observed_run && !runner->forkable();
+            request.split = split;
             const detail::ShotTeam team = detail::shot_team(request, chunks);
+            // Without its split (an observer that cannot fork, or memory for
+            // one state only) the run takes the state size's own team.
+            if (split.split() && team.kernel_threads <= 1) model->set_run_choice(shortlist.front());
 
             std::unique_ptr<Statevector> snapshot;
             if (reuse) {
@@ -2166,7 +2212,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             // on the run's own buffer; every other thread allocates its own,
             // on that thread, so its pages are first touched where they are
             // used. While a team runs, each thread's gates run on that thread
-            // alone (ScopedThreadCap(1)), and the phase clock, which tiles one
+            // alone, or on the kernel threads of its split, and the phase clock, which tiles one
             // thread's time, is charged once for the whole loop.
             struct ShotWorker {
                 StatevectorSimulator* sim;
@@ -2177,7 +2223,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 std::size_t first;
                 int n_clbits;
                 bool has_measure;
-                bool capped;
+                int gate_threads;                      // 0 leaves the run's cap
                 detail::ChunkObservers* observers;     // null when nothing is watched
                 std::optional<detail::RunBudget> budget;  // a team thread's observers charge it
                 PhaseClock* clock;                     // serial runs only
@@ -2195,8 +2241,8 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                detail::ShotCounts& counts, detail::ShotFailure& out) {
                     int shot = first_shot;
                     try {
-                        const detail::ScopedThreadCap one(capped ? 1 : 0,
-                                                          "StatevectorSimulator::run");
+                        const detail::ScopedThreadCap gates(gate_threads,
+                                                            "StatevectorSimulator::run");
                         detail::ObservationRunner* const observing =
                             observers ? observers->begin_chunk(c, budget ? &*budget : nullptr)
                                       : nullptr;
@@ -2237,7 +2283,10 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             detail::ChunkObservers chunk_observers(&*runner, chunks.count, !serial);
             std::vector<std::unique_ptr<Statevector>> own(
                 static_cast<std::size_t>(team.threads));
+            detail::WorkerModels<detail::TeamModel> worker_models(
+                model, {team.threads, team.kernel_threads});
             const auto make_worker = [&](int t) {
+                worker_models.install(t, detail::t_team_model);
                 Statevector* sv = run_buffer;
                 if (t != 0) {
                     own[static_cast<std::size_t>(t)] =
@@ -2252,7 +2301,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                   prefix_end,
                                   n_clbits,
                                   has_measure,
-                                  !serial,
+                                  serial ? 0 : team.kernel_threads,
                                   observed_run ? &chunk_observers : nullptr,
                                   detail::team_budget(!serial && observed_run, team,
                                                       cap_bytes, request.held_bytes,
@@ -2273,6 +2322,12 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             const int owner = detail::run_shot_chunks(chunks, team, base_seed, tid,
                                                       chunk_counts, chunk_failures,
                                                       make_worker);
+            worker_models.fold();
+            result.execution.shot_threads =
+                1 + static_cast<int>(std::count_if(own.begin(), own.end(),
+                                                   [](const auto& state) { return state != nullptr; }));
+            result.execution.threads_per_shot =
+                serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads;
             if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
                 // The serial record: the shots before the failing one, and that
                 // shot's state, whichever thread ran it.

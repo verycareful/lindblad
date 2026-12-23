@@ -82,6 +82,7 @@
 #include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/hw_info.hpp"
+#include "lindblad/statevector.hpp"
 #include "lindblad/types.hpp"
 
 #include <algorithm>
@@ -163,6 +164,31 @@ inline TeamChoice decode_cell(int value) noexcept {
 }
 
 // =============================================================================
+// SvSweep - the mixed passes a team is timed on
+// =============================================================================
+// One call is three one-qubit gates, a diagonal gate and a dense block, the mix
+// of a fused circuit, on a scratch state of its own of 2^m amplitudes (m >= 1).
+// The targets move from call to call as a circuit's gates change them, and
+// depend on `calls` alone, so a stretch that starts it at 0 walks the same
+// ones. kPasses is the passes in a call.
+class SvSweep {
+public:
+    static constexpr int kPasses = 5;
+
+    explicit SvSweep(int m);
+    void operator()();
+
+    unsigned calls = 0;
+
+private:
+    Statevector scratch_;
+    int m_;
+    bool tiled_;
+    int k_;
+    std::vector<Complex128> matrix_;
+};
+
+// =============================================================================
 // TeamTable - the answers, shared by every run of the process that has the
 // same thread limit and processors
 // =============================================================================
@@ -201,6 +227,12 @@ public:
     // team() does. Empty for a table made from costs, or where the cell holds
     // no figure.
     std::vector<TeamChoice> shortlist(const SvWork& work, std::uint64_t room_bytes);
+
+    // The sweep's seconds per call on the cell's own choice, or 0 where the
+    // cell holds none. sweep_qubits is the width a state of `work.amplitudes`
+    // is timed at.
+    double sweep_seconds(const SvWork& work, std::uint64_t room_bytes);
+    int sweep_qubits(const SvWork& work) const noexcept { return window_bucket(work); }
 
     // The costs a table made from costs decides by; empty for a measured one.
     const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
@@ -277,6 +309,24 @@ public:
     void set_run_choice(TeamChoice choice) noexcept { run_choice_ = choice; }
     TeamChoice run_choice() const noexcept { return run_choice_; }
 
+    // The sweep's time on the state size's own team (TeamTable::sweep_seconds)
+    // and the width it is timed at.
+    double sweep_seconds(const SvWork& work) { return table_->sweep_seconds(work, room_); }
+    int sweep_qubits(const SvWork& work) const noexcept { return table_->sweep_qubits(work); }
+
+    // A model over the same table with the same pinned team and nothing noted,
+    // for another thread of the run (WorkerModels, shot_split.hpp), and the
+    // notes of one added to this model's.
+    TeamModel worker_view() const {
+        TeamModel view(table_, room_);
+        view.limit_ = limit_;
+        view.run_choice_ = run_choice_;
+        return view;
+    }
+    void absorb(const TeamModel& other) {
+        for (std::size_t c = 0; c < use_.size(); ++c) use_[c].add(other.use_[c]);
+    }
+
     // True when the table is measured (not made from costs).
     bool measured() const noexcept { return table_->costs() == nullptr; }
 
@@ -309,6 +359,15 @@ private:
         std::uint64_t packed = 0;
         std::uint64_t spread = 0;
         std::vector<std::uint64_t> histogram;
+
+        void add(const Use& other) {
+            decisions += other.decisions;
+            fallbacks += other.fallbacks;
+            packed += other.packed;
+            spread += other.spread;
+            if (histogram.size() < other.histogram.size()) histogram.resize(other.histogram.size(), 0);
+            for (std::size_t t = 0; t < other.histogram.size(); ++t) histogram[t] += other.histogram[t];
+        }
     };
 
     std::shared_ptr<TeamTable> table_;

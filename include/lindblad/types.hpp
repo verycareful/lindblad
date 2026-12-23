@@ -632,9 +632,11 @@ inline constexpr int SHOT_CHUNK_TARGET = 512;
 // last-level-cache instance (hw::llc_bytes); the team is then the one that
 // costs the least on the machine (shot_model.hpp: the cost of starting a team,
 // the time per amplitude at its size, the chunks it cannot divide evenly and
-// the in-order merge). Below that, each shot thread streams its
+// the in-order merge). Below that, each shot thread would stream its
 // own state from memory with its gates on one thread, and the run is faster
-// with its shots on one thread and every gate threaded. A run moves the margin
+// with its shots one after another and every gate threaded, or with a few
+// shots side by side, each on a kernel team inside one L3 domain
+// (shot_split.hpp), whichever is timed faster. A run moves the margin
 // with Options::shot_team_min_cached_states (0 keeps this value).
 //
 // The value is measured: on a 32 MiB-L3 part with 24 threads, statevector runs
@@ -907,6 +909,15 @@ struct ThreadingCosts {
 //   settling_candidates the (team, layout) pairs the settling weighs for this
 //                       circuit: the measured sweep's candidates within a
 //                       factor of its fastest; 0 where the run has none.
+//   shot_threads        how many threads walked the shots of a run sampled
+//                       shot by shot: 1 when they went one after another, 0
+//                       for a run that evolved its state once.
+//   threads_per_shot    the most kernel threads each of those shots could
+//                       use: threads_available for shots one after another, 1
+//                       on a plain shot team, above 1 beside shot_threads
+//                       above 1 when the run split its threads between the
+//                       two (each shot thread on its own share of the L3
+//                       domains); 0 where shot_threads is.
 struct KernelTeamUse {
     std::string pass_class;
     std::uint64_t decisions = 0;
@@ -1036,6 +1047,8 @@ struct ExecutionReport {
     bool placement_per_core = false;
     TeamSettlingStatus team_settling = TeamSettlingStatus::Unsupported;
     int settling_candidates = 0;
+    int shot_threads = 0;
+    int threads_per_shot = 0;
 };
 
 // Mathematical constants (PI, INV_SQRT2, ...) live in constants.hpp, included

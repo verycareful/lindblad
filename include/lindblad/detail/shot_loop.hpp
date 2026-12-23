@@ -34,6 +34,7 @@
 // caught and handed to ChunkFailures, and the caller rethrows after the region.
 
 #include "lindblad/detail/placement.hpp"
+#include "lindblad/detail/shot_split.hpp"
 #include "lindblad/failed_run.hpp"
 #include "lindblad/shot_rng.hpp"
 #include "lindblad/types.hpp"
@@ -120,10 +121,13 @@ struct ShotTeamRequest {
     // not by evolving a state per shot: its threads stream shared tables, and
     // the model reads a team's gain from the streaming pass (shot_model.hpp).
     bool sampling = false;
+    // The shape split_shape gave the run (shot_split.hpp), {1, 1} for none.
+    SplitShape split;
 };
 
 struct ShotTeam {
     int threads = 1;               // >= 1, never more than the chunks
+    int kernel_threads = 1;        // each one's kernel threads; above 1 a split (shot_split.hpp)
     std::uint64_t share_bytes = 0;  // ShotMemory::FixedShare: each thread's cap; else 0
 };
 
@@ -134,19 +138,26 @@ struct ShotTeam {
 //     inside a parallel region run on one thread. Exact asking for k >= 2
 //     inside a parallel region is refused, since it cannot be honoured.
 //   - The team wanted is max_parallel_shots when it is >= 2. Automatic runs on
-//     one thread unless min_cached_states (0 = SHOT_TEAM_MIN_CACHED_STATES)
-//     per-thread states fit one last-level-cache instance (types.hpp;
-//     skipped when cache_rule is false), or the whole run's work is under two
-//     grains (shots * work_per_shot / parallel_grain(), the statevector
-//     kernels' rule applied to the run), and is then the team of least
-//     modelled time (shot_model.hpp), at most the available threads and the
-//     states the caches hold resident. With modelled false, or where the
-//     costs hold no figure, it is min(available threads, that grain count,
-//     states resident).
+//     one thread when the whole run's work is under two grains (shots *
+//     work_per_shot / parallel_grain(), the statevector kernels' rule applied
+//     to the run). Otherwise, where min_cached_states (0 =
+//     SHOT_TEAM_MIN_CACHED_STATES) per-thread states fit one
+//     last-level-cache instance (types.hpp; taken as true when cache_rule is
+//     false), it is the team of least modelled time (shot_model.hpp), at most
+//     the available threads and the states the caches hold resident; with
+//     modelled false, or where the costs hold no figure, min(available
+//     threads, that grain count, states resident). Where they do not fit it is
+//     the request's split, or one thread without one.
 //   - Never more threads than chunks.
 //   - The memory policy then sizes it against room = cap - held (see
 //     ShotMemory in types.hpp).
 ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks);
+
+// Whether enough per-thread states fit one last-level-cache instance for
+// shots on one thread each to beat running every gate across threads
+// (types.hpp). min_states is the run's margin, 0 being
+// SHOT_TEAM_MIN_CACHED_STATES.
+bool states_fit_cache(std::uint64_t per_thread_bytes, std::size_t min_states);
 
 // Refuses (InvalidArgument, naming entry_point) a shot_counting_distinct_
 // fraction that is not 0 and not in (0, 1], NaN included. Called before the
@@ -305,7 +316,8 @@ private:
 // run_shot_chunks - the driver
 // =============================================================================
 // Runs every chunk once, on team.threads threads (a team of one runs on the
-// calling thread with no parallel region). make_worker(thread_index) is called
+// calling thread with no parallel region; one whose threads have kernel teams of
+// their own runs as a split, run_split). make_worker(thread_index) is called
 // once per thread, on that thread, and returns a Worker providing
 //
 //   void run_chunk(int c, int first_shot, int n, ShotRng& rng,
@@ -381,6 +393,8 @@ int run_shot_chunks(const ShotChunks& chunks, const ShotTeam& team,
 
     if (serial) {
         run_thread(0);
+    } else if (team.kernel_threads > 1) {
+        run_split({team.threads, team.kernel_threads}, run_thread);
     } else {
         // A shot team runs unplaced: threads a placed pass of the same call
         // bound go back to the call's starting mask.

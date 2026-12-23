@@ -123,6 +123,17 @@ struct DomainLayout {
     bool per_core = false;
 };
 
+// The processors one worker of a split shot loop runs on (shot_split.hpp).
+//   layout      one domain (masks, capacity and cpus have one entry's worth),
+//               its processors in binding order
+//   processors  how many it holds
+//   cores       how many physical cores they belong to; 0 when not known
+struct ProcessorGroup {
+    std::shared_ptr<const DomainLayout> layout;
+    int processors = 0;
+    int cores = 0;
+};
+
 // The calling thread's placement for the length of a call, or null outside one.
 inline thread_local PlacementContext* t_placement = nullptr;
 
@@ -179,6 +190,10 @@ public:
     // The status a call would get now, from the calling thread: `enabled` is
     // Options::thread_placement != None.
     explicit PlacementContext(bool enabled);
+    // A context confined to `group`, one of parent.groups(), for one worker of
+    // a split shot loop. Its threads are released to the parent's starting
+    // mask. `parent` is Placed.
+    PlacementContext(const PlacementContext& parent, const ProcessorGroup& group);
     ~PlacementContext();
 
     PlacementContext(const PlacementContext&) = delete;
@@ -197,6 +212,23 @@ public:
     // True when Packed and Spread put a team of `threads` in different places,
     // so both are worth timing.
     bool layouts_differ(int threads) const noexcept;
+
+    // How many L3 domains the call's threads are placed over; 0 unless Placed.
+    int domains() const noexcept { return layout_ ? static_cast<int>(layout_->masks.size()) : 0; }
+
+    // The calling thread's mask when the call began; empty unless it was read.
+    const std::vector<unsigned long>& start_mask() const noexcept { return start_mask_; }
+
+    // Every domain's processors cut into `per_domain` groups of whole physical
+    // cores, as even as the cores allow: the first group of each domain, then
+    // the second of each, so the first k groups are spread over the domains.
+    // Group 0 holds the calling thread's processor. Empty when a domain has
+    // fewer cores than groups, or when the cores are not known and per_domain
+    // is above 1.
+    std::vector<ProcessorGroup> groups(int per_domain) const;
+
+    // Adds what a worker's context counted to this call's failures.
+    void add_failures(std::uint64_t n) noexcept { failures_.fetch_add(n, std::memory_order_relaxed); }
 
     // The most processors one domain offers in the calling thread's mask.
     int domain_threads() const noexcept;

@@ -234,6 +234,69 @@ std::shared_ptr<const DomainLayout> build_layout(const std::vector<unsigned long
     return out;
 }
 
+// The groups of PlacementContext::groups. Within a group the processors are
+// ordered as in a domain: one of every core, then the cores' SMT siblings, the
+// siblings of the group's first core last, since thread 0 of the group's team
+// is bound to that core and does its worker's serial work there.
+std::vector<ProcessorGroup> build_groups(const DomainLayout& from, int per_domain) {
+    const std::size_t domains = from.masks.size();
+    const std::size_t per = static_cast<std::size_t>(per_domain);
+    std::vector<ProcessorGroup> out(domains * per);
+    if (!from.per_core) {
+        if (per_domain != 1) return {};
+        for (std::size_t d = 0; d < domains; ++d) {
+            auto g = std::make_shared<DomainLayout>();
+            g->start_mask = from.start_mask;
+            g->masks = {from.masks[d]};
+            g->capacity = {from.capacity[d]};
+            out[d] = {std::move(g), from.capacity[d], 0};
+        }
+        return out;
+    }
+    std::unordered_map<std::size_t, std::size_t> core_of;
+    const std::vector<std::vector<std::size_t>>& cores = hw::core_processors();
+    for (std::size_t c = 0; c < cores.size(); ++c)
+        for (const std::size_t cpu : cores[c]) core_of[cpu] = c;
+    for (std::size_t d = 0; d < domains; ++d) {
+        // The domain's cores in binding order, each with its processors.
+        std::vector<std::vector<std::size_t>> members;
+        std::unordered_map<std::size_t, std::size_t> slot;
+        const std::size_t begin = static_cast<std::size_t>(from.first_cpu[d]);
+        for (std::size_t i = begin; i < begin + static_cast<std::size_t>(from.capacity[d]); ++i) {
+            const std::size_t cpu = from.cpus[i];
+            const auto [it, added] = slot.try_emplace(core_of.at(cpu), members.size());
+            if (added) members.emplace_back();
+            members[it->second].push_back(cpu);
+        }
+        if (members.size() < per) return {};
+        std::size_t next = 0;
+        for (std::size_t j = 0; j < per; ++j) {
+            const std::size_t count = members.size() / per + (j < members.size() % per ? 1 : 0);
+            auto g = std::make_shared<DomainLayout>();
+            g->start_mask = from.start_mask;
+            for (std::size_t rank = 0, placed = 1; placed > 0; ++rank) {
+                placed = 0;
+                for (std::size_t c = next; c < next + count; ++c) {
+                    if (rank < members[c].size()) ++placed;
+                    if (rank < members[c].size() && (rank == 0 || c != next))
+                        g->cpus.push_back(members[c][rank]);
+                }
+            }
+            g->cpus.insert(g->cpus.end(), members[next].begin() + 1, members[next].end());
+            std::vector<unsigned long> mask(from.start_mask.size(), 0);
+            for (const std::size_t cpu : g->cpus) mask[cpu / kBitsPerWord] |= 1ul << (cpu % kBitsPerWord);
+            g->masks = {std::move(mask)};
+            const int processors = static_cast<int>(g->cpus.size());
+            g->capacity = {processors};
+            g->first_cpu = {0};
+            g->per_core = true;
+            out[j * domains + d] = {std::move(g), processors, static_cast<int>(count)};
+            next += count;
+        }
+    }
+    return out;
+}
+
 // The last layout built, reused while the starting mask stays the same, so a
 // call pays for the topology walk once per process and not on every run.
 std::shared_ptr<const DomainLayout> layout_for(const std::vector<unsigned long>& start_mask,
@@ -277,6 +340,30 @@ PlacementContext::PlacementContext(bool enabled) {
 #else
     status_ = PlacementStatus::Unavailable;
 #endif
+}
+
+PlacementContext::PlacementContext(const PlacementContext& parent, const ProcessorGroup& group)
+    : status_(PlacementStatus::Placed),
+      epoch_(g_next_epoch.fetch_add(1, std::memory_order_relaxed)),
+      layout_(group.layout),
+      start_mask_(parent.start_mask_) {}
+
+std::vector<ProcessorGroup> PlacementContext::groups(int per_domain) const {
+    if (!layout_ || per_domain < 1) return {};
+    // The last cut made, kept with the layout it was made from: a run with a
+    // split shot loop asks for the same groups every time, and a worker's kept
+    // binding is recognised by its group's layout.
+    static std::mutex m;
+    static std::shared_ptr<const DomainLayout> cut_from;
+    static int cut_into = 0;
+    static std::vector<ProcessorGroup> kept;
+    std::lock_guard<std::mutex> lock(m);
+    if (cut_from != layout_ || cut_into != per_domain) {
+        kept = build_groups(*layout_, per_domain);
+        cut_from = layout_;
+        cut_into = per_domain;
+    }
+    return kept;
 }
 
 PlacementContext::~PlacementContext() {

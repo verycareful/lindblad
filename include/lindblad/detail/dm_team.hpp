@@ -135,6 +135,34 @@ inline constexpr std::int16_t kDmCellNoFigure = -1;   // the fixed rule decides
 inline constexpr std::int16_t kDmCellRetry = -2;      // no room to measure now; ask again
 
 // =============================================================================
+// DmSweep - the mixed passes a density-matrix team is timed on
+// =============================================================================
+// One call is the ket and bra multiplies of a gate and its channel's
+// superoperator pass, on one qubit and on two (two only where the register has
+// them), on a scratch matrix of its own of m >= 1 qubits. The targets cycle
+// with `calls` as SvSweep's do.
+class DmSweep {
+public:
+    static constexpr int kPassesPerGate = 3;
+
+    explicit DmSweep(int m);
+    void operator()();
+
+    unsigned calls = 0;
+
+private:
+    struct Gate {
+        std::vector<Complex128> U, S;
+        std::size_t sd;
+        std::vector<std::vector<std::size_t>> sub_off, bg;
+    };
+    std::size_t dim_;
+    unsigned variants_;
+    std::vector<Complex128> scratch_;
+    std::vector<Gate> gates_;
+};
+
+// =============================================================================
 // DmTeamTable - the answers, shared by every run of the process that has the
 // same thread limit and processors
 // =============================================================================
@@ -163,6 +191,11 @@ public:
         }
         return decode_cell(value);
     }
+
+    // The sweep's seconds per call on the width's own team, or 0 where the
+    // width holds none. sweep_qubits is the width a register of n is timed at.
+    double sweep_seconds(const DmWork& work, std::uint64_t room_bytes);
+    int sweep_qubits(int n_qubits) const noexcept;
 
     // The costs a table made from costs decides by; null for a measured one.
     const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
@@ -194,6 +227,8 @@ private:
     // The team and layout (encode_cell) a register of each width was timed to
     // run its passes on, shared by every class (see compute_measured).
     std::array<std::int16_t, kDmQubitSlots> uniform_{};
+    // The sweep's seconds per call on that team.
+    std::array<double, kDmQubitSlots> uniform_seconds_{};
     std::unique_ptr<std::atomic<std::int16_t>[]> cells_;
 };
 
@@ -205,7 +240,30 @@ public:
     DmTeamModel(std::shared_ptr<DmTeamTable> table, std::uint64_t room_bytes)
         : table_(std::move(table)), room_(room_bytes), limit_(static_cast<int>(hw::available_threads())) {}
 
-    TeamChoice team(const DmWork& work) { return table_->team(work, room_); }
+    TeamChoice team(const DmWork& work) {
+        if (run_choice_.threads > 0) return run_choice_;
+        return table_->team(work, room_);
+    }
+
+    // Pins the team of every pass of the call to `choice`: the workers of a
+    // split shot loop (shot_split.hpp) run every pass on their whole team.
+    void set_run_choice(TeamChoice choice) noexcept { run_choice_ = choice; }
+
+    // The sweep's time on the width's own team, and the width it is timed at.
+    double sweep_seconds(const DmWork& work) { return table_->sweep_seconds(work, room_); }
+    int sweep_qubits(int n_qubits) const noexcept { return table_->sweep_qubits(n_qubits); }
+
+    // As TeamModel's: a view for another thread of the run, and its notes added
+    // to this model's.
+    DmTeamModel worker_view() const {
+        DmTeamModel view(table_, room_);
+        view.limit_ = limit_;
+        view.run_choice_ = run_choice_;
+        return view;
+    }
+    void absorb(const DmTeamModel& other) {
+        for (std::size_t c = 0; c < use_.size(); ++c) use_[c].add(other.use_[c]);
+    }
 
     // One decision, for the execution report.
     void note(DmClass cls, int team, TeamLayout layout, bool fell_back) noexcept {
@@ -229,11 +287,21 @@ private:
         std::uint64_t packed = 0;
         std::uint64_t spread = 0;
         std::vector<std::uint64_t> histogram;
+
+        void add(const Use& other) {
+            decisions += other.decisions;
+            fallbacks += other.fallbacks;
+            packed += other.packed;
+            spread += other.spread;
+            if (histogram.size() < other.histogram.size()) histogram.resize(other.histogram.size(), 0);
+            for (std::size_t t = 0; t < other.histogram.size(); ++t) histogram[t] += other.histogram[t];
+        }
     };
 
     std::shared_ptr<DmTeamTable> table_;
     std::uint64_t room_;
     int limit_;
+    TeamChoice run_choice_{0, TeamLayout::Unplaced};
     std::array<Use, kDmClasses> use_{};
 };
 
@@ -291,6 +359,9 @@ public:
 
     // Writes what the call decided into `report`.
     void fill_report(ExecutionReport& report, std::size_t grain) const;
+
+    // The call's model, or null when the grain rule decides.
+    DmTeamModel* model() const noexcept { return model_.get(); }
 
 private:
     std::unique_ptr<DmTeamModel> model_;

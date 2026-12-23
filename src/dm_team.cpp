@@ -14,7 +14,6 @@
 #include "lindblad/detail/hw_reach.hpp"
 #include "lindblad/detail/sv_timing.hpp"
 #include "lindblad/detail/threading_model.hpp"
-#include "lindblad/simulators/density_matrix_sim.hpp"
 
 #include <cmath>
 #include <limits>
@@ -121,6 +120,46 @@ const char* dm_class_name(DmClass cls) noexcept {
 }
 
 // =============================================================================
+// DmSweep
+// =============================================================================
+
+DmSweep::DmSweep(int m)
+    : dim_(std::size_t{1} << m),
+      variants_(static_cast<unsigned>(std::min(m, kTargetVariants))),
+      scratch_(dim_ * dim_) {
+    // Finite values of one size, so no pass meets a denormal; every pass below
+    // is unitary, so they stay that size.
+    const double v = 1.0 / static_cast<double>(dim_);
+    for (std::size_t i = 0; i < dim_ * dim_; ++i)
+        scratch_[i] = Complex128(v * (1.0 + 0.25 * static_cast<double>(i % 3)),
+                                 v * (0.1 * static_cast<double>(i % 5) - 0.2));
+    // The gates of the sweep: one and two qubits (two only where the register
+    // has them), each with the target sets it cycles through so that
+    // consecutive sweeps differ as a circuit's gates do.
+    for (int k = 1; k <= std::min(2, m); ++k) {
+        Gate g;
+        g.sd = std::size_t{1} << k;
+        g.U = CalibrationKernels::dft(k);
+        g.S = superop_of(g.U, g.sd);
+        g.sub_off.resize(variants_);
+        g.bg.resize(variants_);
+        for (unsigned v_ = 0; v_ < variants_; ++v_)
+            dm_build_tables(m, dim_, moving_targets(k, m, v_), g.sub_off[v_], g.bg[v_]);
+        gates_.push_back(std::move(g));
+    }
+}
+
+void DmSweep::operator()() {
+    const std::size_t v = calls++ % variants_;
+    Complex128* const data = scratch_.data();
+    for (const Gate& g : gates_) {
+        dm_ket_apply_inplace(data, g.U, g.sub_off[v], g.bg[v], g.sd, dim_);
+        dm_bra_apply_inplace(data, g.U, g.sub_off[v], g.bg[v], g.sd, dim_);
+        dm_superop_apply_inplace(data, g.S, g.sub_off[v], g.bg[v], g.sd, dim_);
+    }
+}
+
+// =============================================================================
 // DmTeamTable
 // =============================================================================
 
@@ -156,6 +195,17 @@ std::shared_ptr<DmTeamTable> DmTeamTable::measured(bool placed) {
 std::shared_ptr<DmTeamTable> DmTeamTable::from_costs(ThreadingCosts costs) {
     return std::shared_ptr<DmTeamTable>(new DmTeamTable(
         std::move(costs), static_cast<int>(std::max<std::size_t>(hw::available_threads(), 1)), false));
+}
+
+int DmTeamTable::sweep_qubits(int n_qubits) const noexcept {
+    return std::min(std::clamp(n_qubits, 0, kDmQubitSlots - 1),
+                    widest_window_qubits(llc_bytes_ * static_cast<double>(llc_instances_)));
+}
+
+double DmTeamTable::sweep_seconds(const DmWork& work, std::uint64_t room_bytes) {
+    if (!costs_.unset() || team(work, room_bytes).threads <= 0) return 0.0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uniform_seconds_[static_cast<std::size_t>(slot(work))];
 }
 
 int DmTeamTable::compute(const DmWork& work, std::uint64_t room_bytes) {
@@ -210,65 +260,26 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
     // model set aside: a model asked for the cell it is measuring would wait
     // on its own lock.
     ScopedDmForcedTeam forced;
-    const int widest = widest_window_qubits(llc_bytes_ * static_cast<double>(llc_instances_));
-    const int m = std::min(n, widest);
+    const int m = sweep_qubits(n);
     if (m < 1) return kDmCellNoFigure;
     const std::size_t dim = std::size_t{1} << m;
     const std::uint64_t bytes = static_cast<std::uint64_t>(kBytesPerEntry) * dim * dim;
     if (bytes > room_bytes) return kDmCellRetry;
 
-    std::optional<DensityMatrix> scratch;
+    // The scratch matrix is filled serially, as a run's is (DensityMatrix
+    // zero-initialises it on the calling thread).
+    std::optional<DmSweep> made;
     try {
-        scratch.emplace(m);
+        made.emplace(m);
     } catch (const std::bad_alloc&) {
         return kDmCellNoFigure;
     }
-    // Filled serially, as a run's matrix is (DensityMatrix zero-initialises it
-    // on the calling thread), with finite values of one size, so no pass meets a
-    // denormal; every pass below is unitary, so they stay that size.
-    Complex128* const data = scratch->data.data();
-    {
-        const double v = 1.0 / static_cast<double>(dim);
-        for (std::size_t i = 0; i < dim * dim; ++i)
-            data[i] = Complex128(v * (1.0 + 0.25 * static_cast<double>(i % 3)),
-                                 v * (0.1 * static_cast<double>(i % 5) - 0.2));
-    }
-
-    // The gates of the sweep: one and two qubits (two only where the register
-    // has them), each with the target sets it cycles through so that
-    // consecutive sweeps differ as a circuit's gates do.
-    struct Gate {
-        std::vector<Complex128> U, S;
-        std::size_t sd;
-        std::vector<std::vector<std::size_t>> sub_off, bg;
-    };
-    const int variants = std::min(m, kTargetVariants);
-    std::vector<Gate> gates;
-    for (int k = 1; k <= std::min(2, m); ++k) {
-        Gate g;
-        g.sd = std::size_t{1} << k;
-        g.U = CalibrationKernels::dft(k);
-        g.S = superop_of(g.U, g.sd);
-        g.sub_off.resize(static_cast<std::size_t>(variants));
-        g.bg.resize(static_cast<std::size_t>(variants));
-        for (int v = 0; v < variants; ++v)
-            dm_build_tables(m, dim, moving_targets(k, m, static_cast<unsigned>(v)),
-                            g.sub_off[static_cast<std::size_t>(v)], g.bg[static_cast<std::size_t>(v)]);
-        gates.push_back(std::move(g));
-    }
-    unsigned calls = 0;
-    auto sweep = [&] {
-        const std::size_t v = calls++ % static_cast<unsigned>(variants);
-        for (const Gate& g : gates) {
-            dm_ket_apply_inplace(data, g.U, g.sub_off[v], g.bg[v], g.sd, dim);
-            dm_bra_apply_inplace(data, g.U, g.sub_off[v], g.bg[v], g.sd, dim);
-            dm_superop_apply_inplace(data, g.S, g.sub_off[v], g.bg[v], g.sd, dim);
-        }
-    };
+    DmSweep& sweep = *made;
 
     const std::vector<int> sizes = threading_team_sizes();
     std::vector<TeamLayout> layouts;
     CellRunoff runoff;
+    std::vector<std::pair<TeamChoice, double>> offers;
     double best_seconds = std::numeric_limits<double>::infinity();
     int slower_in_a_row = 0;
     for (const int team : sizes) {
@@ -280,9 +291,10 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
         bool improved = false;
         for (const TeamLayout layout : layouts) {
             ScopedForcedLayout forced(layout);
-            calls = 0;
+            sweep.calls = 0;
             const double seconds = fastest(kRounds, kStretchSeconds, sweep)[0];
             runoff.offer(team, layout, seconds);
+            offers.push_back({TeamChoice{team, layout}, seconds});
             if (seconds < best_seconds) {
                 best_seconds = seconds;
                 improved = true;
@@ -294,9 +306,12 @@ int DmTeamTable::compute_measured(const DmWork& work, std::uint64_t room_bytes) 
     // The two fastest meet again in a run-off (cell_runoff.hpp).
     const TeamChoice kept = runoff.sweep_best().threads == 0
                                 ? TeamChoice{1, placed_ ? TeamLayout::Packed : TeamLayout::Unplaced}
-                                : runoff.settle(sweep, calls, kStretchSeconds, kContext);
+                                : runoff.settle(sweep, sweep.calls, kStretchSeconds, kContext);
     const std::int16_t cell = encode_cell(kept.threads, kept.layout);
     uniform_[static_cast<std::size_t>(n)] = cell;
+    for (const auto& [choice, seconds] : offers)
+        if (choice.threads == kept.threads && choice.layout == kept.layout)
+            uniform_seconds_[static_cast<std::size_t>(n)] = seconds;
     return cell;
 }
 

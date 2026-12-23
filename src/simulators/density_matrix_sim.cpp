@@ -1001,6 +1001,35 @@ static std::size_t dm_shot_work(std::size_t entries, std::size_t instructions) {
         detail::saturating_add(static_cast<std::uint64_t>(instructions), 1)));
 }
 
+// The split shape (shot_split.hpp) for a run sampled shot by shot.
+//   passes = the passes over the matrix one shot runs
+//   held   = the bytes the run holds with one working matrix
+static detail::SplitShape dm_split_shape(int n_qubits, int shots, std::size_t passes,
+                                         const DensityMatrixSimulator::Options& options,
+                                         std::uint64_t cap_bytes, std::uint64_t held,
+                                         detail::DmTeamModel& model) {
+    const std::size_t dim = std::size_t{1} << n_qubits;
+    const detail::DmWork work{dim * dim, n_qubits, detail::DmClass::Ket1, dim};
+    detail::SplitQuery query;
+    query.kind = detail::SplitKind::DensityMatrix;
+    query.sweep_qubits = model.sweep_qubits(n_qubits);
+    const std::size_t sweep_dim = std::size_t{1} << query.sweep_qubits;
+    query.state_bytes = detail::complex_bytes(dim * dim);
+    query.scratch_bytes = detail::complex_bytes(sweep_dim * sweep_dim);
+    query.room_bytes = cap_bytes > held ? cap_bytes - held : 0;
+    query.named = options.max_parallel_shots;
+    query.min_cached_states = options.shot_team_min_cached_states;
+    query.chunks = detail::chunk_shots(shots).count;
+    query.one_team_seconds = model.sweep_seconds(work);
+    const int sweep_gates = std::min(2, query.sweep_qubits);
+    query.run_sweeps = static_cast<double>(shots) * static_cast<double>(passes) /
+                       static_cast<double>(detail::DmSweep::kPassesPerGate * sweep_gates);
+    query.make_sweep = [m = query.sweep_qubits]() -> std::function<void()> {
+        return [sweep = std::make_shared<detail::DmSweep>(m)] { (*sweep)(); };
+    };
+    return detail::split_shape(query);
+}
+
 // Every field of Options, for a failed run's record.
 static void record_options(detail::FailureCollector& failure,
                            const DensityMatrixSimulator::Options& o) {
@@ -1359,7 +1388,21 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             request.per_thread_bytes = matrix_bytes;
             request.work_per_shot = dm_shot_work(dm.data.size(), n_inst - prefix_end);
             request.serial_only = watcher != nullptr && !watcher->forkable();
+            detail::DmTeamModel* const model = dm_team_scope->model();
+            if (model != nullptr && options.threading_costs.unset() && !request.serial_only &&
+                chunks.count > 1 && options.max_parallel_shots != 1 &&
+                !detail::inside_parallel_region()) {
+                // A gate is a ket and a bra multiply, and a channel one pass more.
+                std::size_t passes = 0;
+                for (std::size_t ii = prefix_end; ii < n_inst; ++ii)
+                    passes += 2 + inst_errors[ii].size();
+                request.split = dm_split_shape(circuit.n_qubits, shots, passes, options, cap_bytes,
+                                               request.held_bytes, *model);
+            }
             const detail::ShotTeam team = detail::shot_team(request, chunks);
+            // The prefix runs on the calling thread's share of the split.
+            if (team.kernel_threads > 1)
+                model->set_run_choice({team.kernel_threads, detail::TeamLayout::Packed});
 
             std::unique_ptr<DensityMatrix> snapshot;
             if (reuse) {
@@ -1378,7 +1421,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             // on the run's own matrix; every other thread allocates its own,
             // on that thread, so its pages are first touched where they are
             // used. While a team runs, each thread's kernels run on that
-            // thread alone (ScopedThreadCap(1)). apply_inst reads only the plan
+            // thread alone, or on the kernel threads of its split. apply_inst reads only the plan
             // resolved above, and the kernels keep their scratch per thread,
             // so every thread may call it at once.
             struct ShotWorker {
@@ -1391,7 +1434,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 std::size_t first;
                 int n_clbits;
                 bool record;                           // shots > 0
-                bool capped;
+                int gate_threads;                      // 0 leaves the run's cap
                 detail::ChunkObservers* observers;     // null when nothing is watched
                 std::optional<detail::RunBudget> budget;  // a team thread's observers charge it
                 std::vector<int> clreg;
@@ -1402,7 +1445,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                     const char* const where = "DensityMatrixSimulator::run";
                     int shot = first_shot;
                     try {
-                        const detail::ScopedThreadCap one(capped ? 1 : 0, where);
+                        const detail::ScopedThreadCap gates(gate_threads, where);
                         detail::ObservationRunner* const watcher =
                             observers ? observers->begin_chunk(c, budget ? &*budget : nullptr)
                                       : nullptr;
@@ -1467,7 +1510,10 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             detail::ChunkObservers chunk_observers(watcher, chunks.count, !serial);
             std::vector<std::unique_ptr<DensityMatrix>> own(
                 static_cast<std::size_t>(team.threads));
+            detail::WorkerModels<detail::DmTeamModel> worker_models(
+                model, {team.threads, team.kernel_threads});
             const auto make_worker = [&](int t) {
+                worker_models.install(t, detail::t_dm_team_model);
                 DensityMatrix* m = run_matrix;
                 if (t != 0) {
                     own[static_cast<std::size_t>(t)] =
@@ -1483,7 +1529,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                                   prefix_end,
                                   n_clbits,
                                   shots > 0,
-                                  !serial,
+                                  serial ? 0 : team.kernel_threads,
                                   watcher ? &chunk_observers : nullptr,
                                   detail::team_budget(!serial && watcher != nullptr, team,
                                                       cap_bytes, request.held_bytes,
@@ -1500,6 +1546,12 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             detail::ChunkFailures chunk_failures(chunks.count);
             const int owner = detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts,
                                                       chunk_failures, make_worker);
+            worker_models.fold();
+            result.execution.shot_threads =
+                1 + static_cast<int>(std::count_if(own.begin(), own.end(),
+                                                   [](const auto& m) { return m != nullptr; }));
+            result.execution.threads_per_shot =
+                serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads;
             if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
                 // The serial record: the shots before the failing one, and that
                 // shot's matrix, whichever thread ran it.
