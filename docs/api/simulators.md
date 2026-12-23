@@ -898,10 +898,12 @@ For noise channels with $m$ Kraus operators $\{K_1, \ldots, K_m\}$ satisfying $\
 
 $$\rho \to \sum_{i=1}^{m} K_i \rho K_i^\dagger$$
 
-**Implementation (R.1.13 gates; R.1.17 channels)**: `apply_gate` is an OpenMP
-row-block AXPY over contiguous rows (`rho = U rho U†` via an in-place ket
-multiply plus a row-local bra multiply, parallel over background groups /
-rows). `apply_kraus` fuses the **whole channel into one superoperator** and
+**Implementation**: `apply_gate` computes `rho = U rho U†` as an in-place ket
+multiply plus a row-local bra multiply, parallel over background groups and
+rows. All passes multiply small groups of entries, four groups at a time in
+vector registers, and hold up to 64 entries of a group on the stack: gates and
+channels on up to three qubits, and gates on up to six, use no heap buffer
+inside the pass. `apply_kraus` fuses the **whole channel into one superoperator** and
 applies it in a **single pass** over $\rho$:
 
 $$S_{(r_o c_o),(r_i c_i)} = \sum_k K_k[r_o, r_i] \cdot \overline{K_k[c_o, c_i]}, \qquad \text{vec}(\rho'_{\text{block}}) = S \cdot \text{vec}(\rho_{\text{block}})$$

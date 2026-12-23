@@ -21,6 +21,7 @@
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/preflight.hpp"
 #include "lindblad/detail/chunk_observers.hpp"
+#include "lindblad/detail/dm_groups.hpp"
 #include "lindblad/detail/dm_kernels.hpp"
 #include "lindblad/detail/dm_team.hpp"
 #include "lindblad/detail/shot_loop.hpp"
@@ -145,7 +146,7 @@ bool DensityMatrix::is_valid(double atol) const {
 // Localized sub-block application helpers
 //
 // rho is row-major dim×dim, so a full row is contiguous. Gates: the ket
-// (left) multiply is a complex AXPY over contiguous dim-length rows,
+// (left) multiply combines contiguous dim-length rows,
 // parallelised over background groups; the bra (right) multiply stays
 // row-local and parallelises over rows. Channels: applied as ONE fused
 // superoperator pass over vectorized sub-blocks (see
@@ -196,6 +197,49 @@ void dm_build_tables(int n_qubits, size_t dim, const std::vector<int>& qubits,
     }
 }
 
+// The groups of one row of ρ, by the background column they start at, in the
+// blocks a team shares out. Background indices, ascending, are consecutive
+// below the lowest target, whose bit is the smallest offset but the first: a
+// block is such a run where it holds kEntries groups or more, else kEntries
+// groups, else (a register with fewer) all there are.
+struct ColumnBlocks {
+    ColumnBlocks(const std::vector<size_t>& sub_off, const std::vector<size_t>& columns)
+        : bg(columns) {
+        size_t run = bg.size();
+        for (size_t s = 1; s < sub_off.size(); ++s) run = std::min(run, sub_off[s]);
+        consecutive = run >= kEntries;
+        size = consecutive ? run : std::min(kEntries, bg.size());
+        count = bg.size() / size;
+    }
+    void apply(const GroupProduct& product, Complex128* row, size_t block,
+               GroupProduct::Member* scratch) const {
+        const size_t* const at = bg.data() + block * size;
+        if (consecutive) product.apply_run(row + *at, size, scratch);
+        else product.apply_scattered(row, at, size, scratch);
+    }
+    const std::vector<size_t>& bg;
+    bool consecutive = false;
+    size_t size = 1;    // groups in a block
+    size_t count = 0;   // blocks in a row
+};
+
+// Room for one group a thread, where a group does not fit the stack. Allocated
+// before the region, so a failure reaches the caller as an exception.
+static std::vector<GroupProduct::Member> dm_group_scratch(const GroupProduct& product, int team) {
+    return std::vector<GroupProduct::Member>(product.scratch_members() *
+                                             static_cast<size_t>(std::max(team, 1)));
+}
+
+static GroupProduct::Member* dm_thread_scratch(std::vector<GroupProduct::Member>& scratch,
+                                               const GroupProduct& product) {
+    if (scratch.empty()) return nullptr;
+#ifdef _OPENMP
+    return scratch.data() + product.scratch_members() * static_cast<size_t>(omp_get_thread_num());
+#else
+    return scratch.data();
+#endif
+}
+
 // Single-pass channel application (R.1.17): for every (row-background,
 // col-background) pair, vec(rho_block)' = S · vec(rho_block), where the
 // block is the sub_dim × sub_dim sub-matrix addressed by sub_off on both
@@ -204,127 +248,89 @@ void dm_build_tables(int n_qubits, size_t dim, const std::vector<int>& qubits,
 //   S[(ro·sd + co)·sd² + (ri·sd + ci)] = Σ_k K[ro,ri] · conj(K[co,ci]).
 // Every rho element is read and written exactly once: ONE memory sweep for
 // the whole channel regardless of its Kraus-operator count.
-void dm_superop_apply_inplace(Complex128* __restrict data,
+void dm_superop_apply_inplace(Complex128* data,
                               const std::vector<Complex128>& S,
                               const std::vector<size_t>& sub_off,
                               const std::vector<size_t>& bg,
                               size_t sub_dim, size_t dim) {
-    const int n_bg = static_cast<int>(bg.size());
     const size_t sd2 = sub_dim * sub_dim;
+    std::vector<size_t> off(sd2);
+    for (size_t r = 0; r < sub_dim; ++r)
+        for (size_t c = 0; c < sub_dim; ++c) off[r * sub_dim + c] = sub_off[r] * dim + sub_off[c];
+    const GroupProduct product(S, std::move(off), /*conjugated=*/false);
+    const ColumnBlocks columns(sub_off, bg);
+    const int n_rows = static_cast<int>(bg.size());
+    const int n_blocks = static_cast<int>(columns.count);
     const TeamChoice choice = dm_team({bg.size() * bg.size() * sd2, dm_qubits(dim),
                               dm_superop_class(dm_gate_qubits(sub_dim)), bg.size() * bg.size()});
     const int team = choice.threads;
+    std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
     const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         enter_region(placement);
-        thread_local std::vector<Complex128> vin, vout;
-        if (vin.size() < sd2) { vin.resize(sd2); vout.resize(sd2); }
+        GroupProduct::Member* const mine = dm_thread_scratch(scratch, product);
         #pragma omp for schedule(static) collapse(2)
-        for (int rb = 0; rb < n_bg; ++rb) {
-            for (int cb = 0; cb < n_bg; ++cb) {
-                const size_t base_r = bg[static_cast<size_t>(rb)];
-                const size_t base_c = bg[static_cast<size_t>(cb)];
-                for (size_t ri = 0; ri < sub_dim; ++ri) {
-                    const Complex128* __restrict row =
-                        data + (base_r + sub_off[ri]) * dim + base_c;
-                    for (size_t ci = 0; ci < sub_dim; ++ci)
-                        vin[ri * sub_dim + ci] = row[sub_off[ci]];
-                }
-                for (size_t o = 0; o < sd2; ++o) {
-                    Complex128 sum(0.0, 0.0);
-                    const Complex128* __restrict srow = S.data() + o * sd2;
-                    for (size_t i = 0; i < sd2; ++i) {
-                        const Complex128 s = srow[i];
-                        if (s.real == 0.0 && s.imag == 0.0) continue;
-                        sum += s * vin[i];
-                    }
-                    vout[o] = sum;
-                }
-                for (size_t ro = 0; ro < sub_dim; ++ro) {
-                    Complex128* __restrict row =
-                        data + (base_r + sub_off[ro]) * dim + base_c;
-                    for (size_t co = 0; co < sub_dim; ++co)
-                        row[sub_off[co]] = vout[ro * sub_dim + co];
-                }
-            }
-        }
+        for (int rb = 0; rb < n_rows; ++rb)
+            for (int cb = 0; cb < n_blocks; ++cb)
+                columns.apply(product, data + bg[static_cast<size_t>(rb)] * dim,
+                              static_cast<size_t>(cb), mine);
     }
 }
 
-// Ket (left) multiply, in-place: rho = U·rho on the row index. Output rows
-// overlap input rows, so each background group's sub_dim rows are snapshotted
-// (thread-local, grows to the largest sub_dim*dim seen — reused across gates
-// so no per-gate allocation) before the AXPY writes back.
-void dm_ket_apply_inplace(Complex128* __restrict data,
+// Ket (left) multiply, in-place: rho = U·rho on the row index. A group is one
+// column's sub_dim entries, and the groups of a row background start on the
+// consecutive entries of one row.
+void dm_ket_apply_inplace(Complex128* data,
                           const std::vector<Complex128>& U,
                           const std::vector<size_t>& sub_off,
                           const std::vector<size_t>& bg,
                           size_t sub_dim, size_t dim) {
+    std::vector<size_t> off(sub_off);
+    for (size_t& o : off) o *= dim;
+    const GroupProduct product(U, std::move(off), /*conjugated=*/false);
+    std::vector<size_t> starts(dim);
+    std::iota(starts.begin(), starts.end(), size_t{0});
+    const ColumnBlocks columns({}, starts);
     const int n_bg = static_cast<int>(bg.size());
     const TeamChoice choice = dm_team({bg.size() * dim, dm_qubits(dim), dm_ket_class(dm_gate_qubits(sub_dim)),
                               bg.size()});
     const int team = choice.threads;
+    std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
     const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         enter_region(placement);
-        thread_local std::vector<Complex128> snap;
-        if (snap.size() < sub_dim * dim) snap.resize(sub_dim * dim);
+        GroupProduct::Member* const mine = dm_thread_scratch(scratch, product);
         #pragma omp for schedule(static)
-        for (int bi = 0; bi < n_bg; ++bi) {
-            const size_t base = bg[static_cast<size_t>(bi)];
-            for (size_t s = 0; s < sub_dim; ++s) {
-                const Complex128* row = data + (base + sub_off[s]) * dim;
-                std::copy(row, row + dim, snap.begin() + static_cast<ptrdiff_t>(s * dim));
-            }
-            for (size_t ro = 0; ro < sub_dim; ++ro) {
-                Complex128* __restrict d = data + (base + sub_off[ro]) * dim;
-                const Complex128 u0 = U[ro * sub_dim];
-                const Complex128* s0 = snap.data();
-                for (size_t c = 0; c < dim; ++c) d[c] = u0 * s0[c];
-                for (size_t ri = 1; ri < sub_dim; ++ri) {
-                    const Complex128 u = U[ro * sub_dim + ri];
-                    if (u.real == 0.0 && u.imag == 0.0) continue;
-                    const Complex128* s = snap.data() + ri * dim;
-                    for (size_t c = 0; c < dim; ++c) d[c] += u * s[c];
-                }
-            }
-        }
+        for (int bi = 0; bi < n_bg; ++bi)
+            columns.apply(product, data + bg[static_cast<size_t>(bi)] * dim, 0, mine);
     }
 }
 
 // Bra (right) multiply, in-place: rho = rho·U† on the column index. Row-local
 // (mixes only the sub_dim target columns within each row), parallelised over
 // rows. new[c_out] = Σ_{c_in} rho[c_in] · conj(U[c_out, c_in]).
-void dm_bra_apply_inplace(Complex128* __restrict data,
+void dm_bra_apply_inplace(Complex128* data,
                           const std::vector<Complex128>& U,
                           const std::vector<size_t>& sub_off,
                           const std::vector<size_t>& bg,
                           size_t sub_dim, size_t dim) {
+    const GroupProduct product(U, sub_off, /*conjugated=*/true);
+    const ColumnBlocks columns(sub_off, bg);
     const int ndim = static_cast<int>(dim);
     const TeamChoice choice = dm_team({dim * bg.size(), dm_qubits(dim), dm_bra_class(dm_gate_qubits(sub_dim)), dim});
     const int team = choice.threads;
+    std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
     const RegionPlacement placement = region_placement(choice.layout);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         enter_region(placement);
-        thread_local std::vector<Complex128> tmp;
-        if (tmp.size() < sub_dim) tmp.resize(sub_dim);
+        GroupProduct::Member* const mine = dm_thread_scratch(scratch, product);
         #pragma omp for schedule(static)
         for (int row = 0; row < ndim; ++row) {
-            Complex128* __restrict rp = data + static_cast<size_t>(row) * dim;
-            for (size_t bidx = 0; bidx < bg.size(); ++bidx) {
-                const size_t base = bg[bidx];
-                for (size_t ci = 0; ci < sub_dim; ++ci)
-                    tmp[ci] = rp[base + sub_off[ci]];
-                for (size_t co = 0; co < sub_dim; ++co) {
-                    Complex128 sum(0.0, 0.0);
-                    for (size_t ci = 0; ci < sub_dim; ++ci)
-                        sum += tmp[ci] * U[co * sub_dim + ci].conj();
-                    rp[base + sub_off[co]] = sum;
-                }
-            }
+            Complex128* const rp = data + static_cast<size_t>(row) * dim;
+            for (size_t cb = 0; cb < columns.count; ++cb) columns.apply(product, rp, cb, mine);
         }
     }
 }
@@ -369,7 +375,7 @@ using detail::dm_superop_apply_inplace;
 
 // =============================================================================
 // apply_gate — localized tensor operation: rho -> U * rho * U†
-// In-place ket AXPY followed by in-place bra multiply. Background
+// In-place ket multiply followed by in-place bra multiply. Background
 // indices (all target bits = 0) are enumerated directly; each pass is
 // OpenMP-parallel and streams contiguous rows.
 // =============================================================================
