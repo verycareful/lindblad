@@ -68,6 +68,7 @@ struct SplitQuery {
     std::size_t min_cached_states = 0; // the automatic rule's margin (shot_loop.hpp)
     int chunks = 1;                    // the run's shot chunks
     double run_sweeps = 0.0;           // the run's passes over all its shots, in sweeps
+    bool at_once = false;              // time the shapes now, repaid or not (TeamSettling::FirstCall)
     double one_team_seconds = 0.0;     // the sweep's time on the single team; 0 not known
     // Makes a worker's sweep, on the worker's thread. Each call of the result
     // is one sweep.
@@ -88,8 +89,31 @@ struct SplitQuery {
 //
 // A shape is timed only once the runs that asked for it have been long enough
 // to repay the timing (their predicted time on the single team, summed over
-// the process); until then the answer is {1, 1}.
+// the process), or at once when the query says so; until then the answer is
+// {1, 1}.
 SplitShape split_shape(const SplitQuery& query);
+
+// The shapes worth weighing on the run's own shots, split_shape's first: those
+// whose sweep time for the run is within a factor of 2 of its, at most four,
+// {1, 1} standing for the single team (automatic) and {k, 1} for a named team
+// of one thread each. Empty where no shape is a candidate or the shapes are
+// not timed yet.
+std::vector<SplitShape> split_contenders(const SplitQuery& query);
+
+// Seconds of wall time per call when every worker of `shape` makes a sweep of
+// its own and calls it at once, one figure for each of `rounds` rounds, the
+// fastest first; a round is at least one call and a short stretch long. Every
+// pass takes its worker's whole team. Empty when a worker could not be started
+// or a call threw. Needs placement in force.
+std::vector<double> time_split(const SplitShape& shape, int rounds,
+                               const std::function<std::function<void()>()>& make_sweep);
+
+// The run's time under `shape` at `seconds` of wall time per call, in calls:
+// the chunks go round the workers, and the last round is a whole one however
+// few it holds.
+inline double split_run_seconds(const SplitShape& shape, int chunks, double seconds) noexcept {
+    return static_cast<double>((chunks + shape.workers - 1) / shape.workers * shape.workers) * seconds;
+}
 
 // Runs body(t) on `shape.workers` threads, t = 0 on the calling thread, each
 // under a thread cap of shape.threads and placed on its own group, its team

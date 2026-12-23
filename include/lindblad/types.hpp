@@ -984,6 +984,9 @@ enum class PlacementStatus {
 // process: the same gates on the same qubits in the same order, the same shot
 // count and execution path, the same fusion options and thread limit; angles
 // and matrix entries are not part of it, so a variational loop settles once.
+// A run sampled shot by shot whose shots may share the threads between them
+// settles its shape instead (how many shots at a time, with how many kernel
+// threads each), on whole shots of the circuit.
 // The plan itself is always built from the circuit run, on the settled team.
 //
 // TeamSettling is the option (StatevectorSimulator::Options::team_settling):
@@ -1009,9 +1012,11 @@ enum class PlacementStatus {
 //                         run took the sweep's team.
 //   OneCandidate          the sweep left one candidate within the factor (or
 //                         had no figure for the state size): nothing to weigh.
-//   ParallelShots         a run sampled shot by shot whose shots may run on
-//                         a team of threads: a pass then runs on one shot
-//                         thread's team, which the settling does not time.
+//   ParallelShots         a run sampled shot by shot with no two shapes to
+//                         weigh: its shots go one to a thread, or no split
+//                         of the threads between shots and gates was timed
+//                         close to the best, or not yet, or the memory cap
+//                         leaves no room for the trial's states.
 //   Off                   team_settling was Off.
 //   GrainRule             min_amplitudes_per_thread was set: no automatic team.
 //   PinnedCosts           threading_costs was set: the team comes from those

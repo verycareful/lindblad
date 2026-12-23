@@ -72,7 +72,7 @@ SettleTicket SettleRegistry::ticket(const SettleKey& key, TeamSettling mode,
                                     const SettleCostInputs& cost) {
     std::lock_guard<std::mutex> lock(mutex_);
     Entry& e = entries_[key];
-    if (e.settled.threads > 0) return {SettleStep::UseSettled, e.settled};
+    if (e.settled.team.threads > 0) return {SettleStep::UseSettled, e.settled};
     if (e.settling) return {SettleStep::Busy, {}};
     bool now = mode == TeamSettling::FirstCall;
     if (!now && e.accumulated_seconds > 0.0) {
@@ -88,7 +88,7 @@ SettleTicket SettleRegistry::ticket(const SettleKey& key, TeamSettling mode,
     return {SettleStep::Settle, {}};
 }
 
-void SettleRegistry::settle_done(const SettleKey& key, TeamChoice winner) {
+void SettleRegistry::settle_done(const SettleKey& key, SettledTeam winner) {
     std::lock_guard<std::mutex> lock(mutex_);
     Entry& e = entries_[key];
     e.settled = winner;

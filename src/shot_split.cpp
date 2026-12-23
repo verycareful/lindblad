@@ -18,7 +18,6 @@
 #include "lindblad/types.hpp"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <barrier>
 #include <chrono>
@@ -44,6 +43,11 @@ constexpr const char* kContext = "shot split";
 constexpr int kRounds = 3;
 constexpr double kStretchSeconds = 2e-3;
 
+// split_contenders: the shapes within this factor of the sweep's best, at most
+// this many, as the team settling's shortlist (team_model.cpp).
+constexpr double kContenderRatio = 2.0;
+constexpr std::size_t kContenderMax = 4;
+
 double seconds_since(Clock::time_point t0) {
     return std::chrono::duration<double>(Clock::now() - t0).count();
 }
@@ -57,57 +61,6 @@ void wake_team(int threads) {
 }
 
 int workers_per_domain(int workers, int domains) { return (workers + domains - 1) / domains; }
-
-// Seconds of wall time per sweep when every worker of `shape` sweeps its own
-// scratch state at once: each round every worker runs for a stretch, and the
-// round's figure is one over the sum of their rates. The fastest round.
-// Infinite when a worker could not be started or found no memory.
-double time_shape(const SplitShape& shape, const SplitQuery& query) {
-    constexpr double kNever = std::numeric_limits<double>::infinity();
-    std::vector<std::array<double, kRounds>> rates(static_cast<std::size_t>(shape.workers));
-    std::optional<std::barrier<>> together;
-    std::atomic<bool> failed{false};
-    const int ran = run_split(
-        shape,
-        [&](int t) {
-            // Every pass takes the worker's whole team, as it does in a run,
-            // with the run's team models set aside.
-            const ScopedParallelGrain grain(1);
-            const ScopedDmForcedTeam dm_team;
-            const ScopedForcedLayout layout(TeamLayout::Packed);
-            std::function<void()> sweep;
-            try {
-                sweep = query.make_sweep();
-                sweep();
-            } catch (...) {
-                failed.store(true);
-            }
-            together->arrive_and_wait();
-            if (failed.load()) return;
-            for (int round = 0; round < kRounds; ++round) {
-                together->arrive_and_wait();
-                const auto t0 = Clock::now();
-                long calls = 0;
-                double took = 0.0;
-                do {
-                    sweep();
-                    ++calls;
-                    took = seconds_since(t0);
-                } while (took < kStretchSeconds);
-                rates[static_cast<std::size_t>(t)][static_cast<std::size_t>(round)] =
-                    static_cast<double>(calls) / took;
-            }
-        },
-        [&](int count) { together.emplace(count); });
-    if (failed.load() || ran < shape.workers) return kNever;
-    double best = kNever;
-    for (std::size_t round = 0; round < static_cast<std::size_t>(kRounds); ++round) {
-        double rate = 0.0;
-        for (const auto& r : rates) rate += r[round];
-        best = std::min(best, 1.0 / rate);
-    }
-    return best;
-}
 
 // The timed shapes of one kind of sweep at one width, for one placement and
 // thread limit. `asked_seconds` is the time the runs that asked for a shape
@@ -220,7 +173,66 @@ int run_split(const SplitShape& shape, const std::function<void(int)>& body,
     return count;
 }
 
+// Every worker keeps meeting the others at the barrier after a call of its own
+// throws, so that none is left waiting.
+std::vector<double> time_split(const SplitShape& shape, int rounds,
+                               const std::function<std::function<void()>()>& make_sweep) {
+    std::vector<std::vector<double>> rates(static_cast<std::size_t>(shape.workers),
+                                           std::vector<double>(static_cast<std::size_t>(rounds)));
+    std::optional<std::barrier<>> together;
+    std::atomic<bool> failed{false};
+    const int ran = run_split(
+        shape,
+        [&](int t) {
+            // Every pass takes the worker's whole team, as it does in a run,
+            // with the run's team models set aside.
+            const ScopedParallelGrain grain(1);
+            const ScopedDmForcedTeam dm_team;
+            const ScopedForcedLayout layout(TeamLayout::Packed);
+            std::function<void()> sweep;
+            try {
+                sweep = make_sweep();
+                sweep();
+            } catch (...) {
+                failed.store(true);
+            }
+            for (int round = 0; round < rounds; ++round) {
+                together->arrive_and_wait();
+                if (failed.load()) continue;
+                try {
+                    const auto t0 = Clock::now();
+                    long calls = 0;
+                    double took = 0.0;
+                    do {
+                        sweep();
+                        ++calls;
+                        took = seconds_since(t0);
+                    } while (took < kStretchSeconds);
+                    rates[static_cast<std::size_t>(t)][static_cast<std::size_t>(round)] =
+                        static_cast<double>(calls) / took;
+                } catch (...) {
+                    failed.store(true);
+                }
+            }
+        },
+        [&](int count) { together.emplace(count); });
+    if (failed.load() || ran < shape.workers) return {};
+    std::vector<double> seconds;
+    for (std::size_t round = 0; round < static_cast<std::size_t>(rounds); ++round) {
+        double rate = 0.0;
+        for (const std::vector<double>& r : rates) rate += r[round];
+        seconds.push_back(1.0 / rate);
+    }
+    std::sort(seconds.begin(), seconds.end());
+    return seconds;
+}
+
 SplitShape split_shape(const SplitQuery& query) {
+    const std::vector<SplitShape> contenders = split_contenders(query);
+    return !contenders.empty() && contenders.front().split() ? contenders.front() : SplitShape{};
+}
+
+std::vector<SplitShape> split_contenders(const SplitQuery& query) {
     if (!placement_in_force() || query.chunks < 2 || query.one_team_seconds <= 0.0) return {};
     if (states_fit_cache(query.state_bytes, 0)) return {};
     if (query.named == 0 && states_fit_cache(query.state_bytes, query.min_cached_states)) return {};
@@ -249,35 +261,32 @@ SplitShape split_shape(const SplitQuery& query) {
             spin.value_or(0.0) + static_cast<double>(untimed.size()) *
                                      (kRounds * kStretchSeconds + (kRounds + 1) * query.one_team_seconds);
         cell.asked_seconds += query.run_sweeps * query.one_team_seconds;
-        if (cell.asked_seconds < cost) return {};
+        if (!query.at_once && cell.asked_seconds < cost) return {};
         // The scratch states answer to the memory the run has left.
         if (static_cast<std::uint64_t>(most_workers) * query.scratch_bytes > query.room_bytes) return {};
         // The workers of a wider team before this spin on the shapes' cores.
         if (spin) std::this_thread::sleep_for(std::chrono::duration<double>(*spin));
         for (const SplitShape& s : untimed) {
-            const double seconds = time_shape(s, query);
+            const std::vector<double> seconds = time_split(s, kRounds, query.make_sweep);
             // A shape that could not be timed now is asked again.
-            if (seconds == std::numeric_limits<double>::infinity()) return {};
-            cell.seconds[{s.workers, s.threads}] = seconds;
+            if (seconds.empty()) return {};
+            cell.seconds[{s.workers, s.threads}] = seconds.front();
         }
         cell.asked_seconds = 0.0;
     }
 
-    // The run's time under each: the chunks go round the workers, and the last
-    // round is a whole one however few it holds.
-    const double chunks = static_cast<double>(query.chunks);
-    SplitShape best;
-    double best_seconds = query.named >= 2 ? std::numeric_limits<double>::infinity()
-                                           : chunks * query.one_team_seconds;
-    for (const SplitShape& s : shapes) {
-        const double rounds = static_cast<double>((query.chunks + s.workers - 1) / s.workers);
-        const double seconds = rounds * s.workers * cell.seconds.at({s.workers, s.threads});
-        if (seconds < best_seconds) {
-            best_seconds = seconds;
-            best = s;
-        }
-    }
-    return best.split() ? best : SplitShape{};
+    std::vector<std::pair<double, SplitShape>> ranked;
+    if (query.named == 0)
+        ranked.emplace_back(split_run_seconds({}, query.chunks, query.one_team_seconds), SplitShape{});
+    for (const SplitShape& s : shapes)
+        ranked.emplace_back(split_run_seconds(s, query.chunks, cell.seconds.at({s.workers, s.threads})), s);
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<SplitShape> out;
+    for (const auto& [seconds, shape] : ranked)
+        if (out.size() < kContenderMax && seconds <= kContenderRatio * ranked.front().first)
+            out.push_back(shape);
+    return out;
 }
 
 }  // namespace detail

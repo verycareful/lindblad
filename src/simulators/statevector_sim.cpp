@@ -42,6 +42,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <mutex>
 #include <string>
 #include <tuple>
@@ -1426,6 +1427,8 @@ constexpr int kSettleWindows = 8;
 constexpr int kSettleWindowPasses = 8;
 constexpr int kSettleRounds = 3;
 static_assert(kSettleRounds % 2 == 1, "an odd number of rounds has a middle one");
+constexpr int kSplitRounds = 5;  // of a shape's trial, one shot or more each
+static_assert(kSplitRounds % 2 == 1, "an odd number of rounds has a middle one");
 constexpr double kSettleStretch = 2e-3;
 constexpr std::size_t kSettleMemoryOverLlc = 2;
 constexpr double kSettleWholeSeconds = 20e-3;
@@ -1549,12 +1552,12 @@ detail::SettleCostInputs sv_settle_cost(const QuantumCircuit& circuit,
     return in;
 }
 
-// The split shape (shot_split.hpp) for a run of `circuit` sampled shot by
+// The shapes (shot_split.hpp) worth weighing for a run of `circuit` sampled shot by
 // shot, asked before its plan is built, since the plan is priced on the team
 // its shots run on.
 //   held = the bytes the run holds with one working state, a prefix snapshot
 //          included
-detail::SplitShape sv_split_shape(const QuantumCircuit& circuit, int shots,
+std::vector<detail::SplitShape> sv_split_contenders(const QuantumCircuit& circuit, int shots,
                                   const StatevectorSimulator::Options& options,
                                   std::uint64_t cap_bytes, std::uint64_t held,
                                   detail::TeamModel& model) {
@@ -1571,11 +1574,12 @@ detail::SplitShape sv_split_shape(const QuantumCircuit& circuit, int shots,
     query.chunks = detail::chunk_shots(shots).count;
     query.run_sweeps = static_cast<double>(shots) *
                        static_cast<double>(circuit.instructions.size()) / detail::SvSweep::kPasses;
+    query.at_once = options.team_settling == TeamSettling::FirstCall;
     query.one_team_seconds = model.sweep_seconds(work);
     query.make_sweep = [m = query.sweep_qubits]() -> std::function<void()> {
         return [sweep = std::make_shared<detail::SvSweep>(m)] { (*sweep)(); };
     };
-    return detail::split_shape(query);
+    return detail::split_contenders(query);
 }
 
 struct SettleOutcome {
@@ -1583,6 +1587,182 @@ struct SettleOutcome {
     detail::TeamChoice winner;
     double calibration_seconds = 0.0;  // the dearest single calibration it made
 };
+
+// The instructions of `exec` before its first MEASURE, RESET or conditioned
+// one: the stretch every shot shares.
+std::size_t sv_prefix_end(const QuantumCircuit& exec) {
+    using GT = Instruction::GateType;
+    std::size_t end = 0;
+    for (; end < exec.instructions.size(); ++end) {
+        const Instruction& inst = exec.instructions[end];
+        if (inst.type == GT::MEASURE || inst.type == GT::RESET || inst.has_condition) break;
+    }
+    return end;
+}
+
+// Copies `from`'s amplitudes into `to` (same width), split across a team by
+// the streaming-pass rule; a shot thread capped to one runs it serially.
+void sv_copy_amplitudes(Statevector& to, const Statevector& from) {
+    double* tr = to.real_parts;
+    double* ti = to.imag_parts;
+    const double* fr = from.real_parts;
+    const double* fi = from.imag_parts;
+    detail::for_each_share(to.dim, detail::flat_work(to.dim),
+                           [=](std::size_t b, std::size_t e) {
+                               std::memcpy(tr + b, fr + b, (e - b) * sizeof(double));
+                               std::memcpy(ti + b, fi + b, (e - b) * sizeof(double));
+                           });
+}
+
+// How a run sampled shot by shot takes its shots, for a trial of one.
+struct ShotTrial {
+    const RunPlan* plan;
+    int shots;
+    int n_clbits;
+    bool has_measure;
+    bool reuse;  // each shot starts from a prefix snapshot
+};
+
+// What settling a per-shot run's shape costs, for SettleRegistry::ticket. A
+// call is one shot on every worker at once, at the time per pass the key's
+// last run took: a shot more than one shares the machine with takes longer, by
+// at most their number.
+detail::SettleCostInputs sv_split_cost(const QuantumCircuit& circuit,
+                                       const std::vector<detail::SplitShape>& contenders,
+                                       const detail::TeamChoice& one_team, bool measures_costs,
+                                       const StatevectorSimulator::Options& options,
+                                       detail::TeamModel& model) {
+    detail::SettleCostInputs in;
+    in.candidates = contenders.size();
+    in.sample_seconds_floor = kSettleStretch;
+    // One call to warm up and one a round.
+    in.stretches_per_candidate = 1 + kSplitRounds;
+    in.wait_seconds = detail::worker_spin_seconds().value_or(0.0);
+    int widest = 1;
+    std::set<int> uncalibrated;
+    const detail::TeamChoice keep = model.run_choice();
+    for (const detail::SplitShape& shape : contenders) {
+        widest = std::max(widest, shape.workers);
+        const detail::TeamChoice team =
+            shape.split() ? detail::TeamChoice{shape.threads, detail::TeamLayout::Packed} : one_team;
+        model.set_run_choice(team);
+        if (measures_costs && !sv_fusion_costs_cached(circuit.n_qubits, options.fusion_max_qubit,
+                                                      options.fusion_calibration))
+            uncalibrated.insert(detail::encode_cell(team.threads, team.layout));
+    }
+    model.set_run_choice(keep);
+    in.uncalibrated = uncalibrated.size();
+    in.sample_passes = static_cast<std::size_t>(widest) * circuit.instructions.size();
+    return in;
+}
+
+struct SplitOutcome {
+    SvPlan plan;
+    detail::SplitShape shape;
+    double calibration_seconds = 0.0;
+};
+
+// The team that prices a shape's plan and runs its prefix, and how often the
+// plan's stretches run under it: a block composed once saves its passes in as
+// many shots as one worker runs. {1, 1} and a named team of one thread each
+// take the state size's own team.
+void sv_pin_shape(const detail::SplitShape& shape, detail::TeamChoice one_team, int shots,
+                  bool prefix_once, detail::TeamModel& model, FusionRuns& runs) {
+    model.set_run_choice(shape.split()
+                             ? detail::TeamChoice{shape.threads, detail::TeamLayout::Packed}
+                             : one_team);
+    runs.after = std::ceil(static_cast<double>(shots) / (shape.split() ? shape.workers : 1));
+    runs.prefix = prefix_once ? 1.0 : runs.after;
+}
+
+// Settles a per-shot run's shape among `contenders`: each one's plan is built
+// on its team, and whole shots of that plan (the restore, the passes after the
+// prefix, the collapses) are timed on every worker at once, each worker with a
+// state of its own. The outcomes drawn belong to the trial and are dropped. The
+// median round counts, as in the settling above: a shot of a state that fills
+// its cache varies from one to the next, and a run pays for the typical one.
+// The shape that finishes the run's chunks first wins, the sweep's (the first) on a
+// tie or when no trial finished: a shot that throws does so again in the run,
+// which reports it. Shapes are taken fewest threads in all first, so that none
+// is timed beside the waiting workers of a wider one. The working state is
+// overwritten (plan.used_buffer), and the model is left pinned for the winner.
+SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& circuit,
+                             const std::vector<detail::SplitShape>& contenders,
+                             detail::TeamChoice one_team, bool fuse, bool engagement_named,
+                             const ShotTrial& trial, bool prefix_once, Statevector& work,
+                             PhaseClock& clock, detail::TeamModel& model) {
+    struct Candidate {
+        SvPlan plan;
+        double seconds = std::numeric_limits<double>::infinity();
+    };
+    const auto threads_in_all = [&](const detail::SplitShape& s) {
+        return s.workers == 1 ? one_team.threads : s.workers * s.threads;
+    };
+    std::vector<std::size_t> order(contenders.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return threads_in_all(contenders[a]) < threads_in_all(contenders[b]);
+    });
+    std::vector<Candidate> cand(contenders.size());
+    SplitOutcome out;
+    LeftoverWorkers leftover;
+    const int chunks = detail::chunk_shots(trial.shots).count;
+    FusionRuns runs;
+    for (const std::size_t i : order) {
+        const detail::SplitShape shape = contenders[i];
+        sv_pin_shape(shape, one_team, trial.shots, prefix_once, model, runs);
+        const detail::TeamChoice whole{threads_in_all(shape), detail::TeamLayout::Spread};
+        leftover.clear_for(whole);
+        cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, work, clock);
+        out.calibration_seconds = std::max(out.calibration_seconds, cand[i].plan.calibration_seconds);
+        const QuantumCircuit& exec = cand[i].plan.fused ? *cand[i].plan.fused : circuit;
+        const std::size_t first = trial.reuse ? sv_prefix_end(exec) : 0;
+        // Every amplitude the same finite value: what a shot copies.
+        detail::CalibrationKernels{work.real_parts, work.imag_parts, circuit.n_qubits}.fill();
+        const auto make_shot = [&]() -> std::function<void()> {
+            auto state = std::make_shared<Statevector>(circuit.n_qubits, sim.options.qubit_limit);
+            return [&, state, first, clreg = std::vector<int>(static_cast<std::size_t>(trial.n_clbits)),
+                    rng = detail::prefix_stream(0, 0)]() mutable {
+                if (trial.reuse)
+                    sv_copy_amplitudes(*state, work);
+                else
+                    detail::apply_initial_state(*trial.plan, *state, "StatevectorSimulator::run");
+                std::fill(clreg.begin(), clreg.end(), 0);
+                sv_run_trajectory(sim, *state, exec, clreg, trial.n_clbits, rng, first,
+                                  "StatevectorSimulator::run");
+                if (!trial.has_measure) (void)sv_sample_register(*state, rng);
+            };
+        };
+        double per_shot = std::numeric_limits<double>::infinity();
+        if (shape.workers > 1) {
+            const std::vector<double> rounds =
+                detail::time_split(shape, kSplitRounds, make_shot);
+            if (!rounds.empty()) per_shot = rounds[rounds.size() / 2];
+        } else {
+            try {
+                std::function<void()> shot = make_shot();
+                const long calls = detail::calls_to_fill(shot, kSettleStretch);
+                std::array<double, kSplitRounds> rounds;
+                for (double& seconds : rounds) seconds = detail::seconds_per_call(shot, calls);
+                std::sort(rounds.begin(), rounds.end());
+                per_shot = rounds[rounds.size() / 2];
+            } catch (...) {
+                // No figure: the run itself meets what the trial met.
+            }
+        }
+        cand[i].seconds = detail::split_run_seconds(shape, chunks, per_shot);
+        leftover.ran(whole);
+    }
+    std::size_t winner = 0;
+    for (std::size_t i = 1; i < cand.size(); ++i)
+        if (cand[i].seconds < cand[winner].seconds) winner = i;
+    out.shape = contenders[winner];
+    sv_pin_shape(out.shape, one_team, trial.shots, prefix_once, model, runs);
+    out.plan = std::move(cand[winner].plan);
+    out.plan.used_buffer = true;
+    clock.charge(&PhaseTimes::setup);
+    return out;
+}
 
 // Settles the run's team among `candidates` (the sweep's shortlist, its own
 // choice first) and leaves the model pinned to the winner, whose plan it
@@ -1711,21 +1891,6 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
 
 }  // namespace
 
-// Every field of Options, for a failed run's record.
-// Copies `from`'s amplitudes into `to` (same width), split across a team by
-// the streaming-pass rule; a shot thread capped to one runs it serially.
-static void sv_copy_amplitudes(Statevector& to, const Statevector& from) {
-    double* tr = to.real_parts;
-    double* ti = to.imag_parts;
-    const double* fr = from.real_parts;
-    const double* fi = from.imag_parts;
-    detail::for_each_share(to.dim, detail::flat_work(to.dim),
-                           [=](std::size_t b, std::size_t e) {
-                               std::memcpy(tr + b, fr + b, (e - b) * sizeof(double));
-                               std::memcpy(ti + b, fi + b, (e - b) * sizeof(double));
-                           });
-}
-
 // One shot's work for detail::shot_team, in one-qubit-gate amplitudes: the
 // instructions it runs, each a pass over the state, and its restore.
 static std::size_t sv_shot_work(std::size_t dim, std::size_t instructions) {
@@ -1735,6 +1900,7 @@ static std::size_t sv_shot_work(std::size_t dim, std::size_t instructions) {
         detail::flat_work(dim).grain_work));
 }
 
+// Every field of Options, for a failed run's record.
 static void record_options(detail::FailureCollector& failure,
                            const StatevectorSimulator::Options& o) {
     using detail::option_value;
@@ -1973,6 +2139,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         detail::SettleTicket ticket;
         std::vector<detail::TeamChoice> shortlist;
         detail::SplitShape split;
+        std::vector<detail::SplitShape> contenders;
         detail::TeamModel* const model = team_model ? team_model->model() : nullptr;
         if (model == nullptr) {
             settle_status = TeamSettlingStatus::GrainRule;
@@ -1984,29 +2151,38 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             shortlist = model->shortlist(detail::gate_work(std::size_t{1} << circuit.n_qubits));
             if (!shortlist.empty()) model->set_run_choice(shortlist.front());
             settle_candidates = static_cast<int>(shortlist.size());
+            // A run whose shots may share the threads between them weighs its
+            // shapes; the first contender is the sweep's.
+            const bool shapes_vary = per_shot && shots > 1 && options.max_parallel_shots != 1;
+            const std::uint64_t held =
+                detail::saturating_add(footprint, detail::complex_bytes(dim_bound));
+            if (shapes_vary && !shortlist.empty()) {
+                contenders = sv_split_contenders(circuit, shots, options, cap_bytes, held, *model);
+                if (!contenders.empty()) split = contenders.front();
+                sv_pin_shape(split, shortlist.front(), shots, fusion_runs.prefix == 1.0, *model,
+                             fusion_runs);
+            }
+            // The trial's workers hold a state each beside the run's own.
+            int widest = 1;
+            for (const detail::SplitShape& s : contenders) widest = std::max(widest, s.workers);
+            const bool trial_fits =
+                detail::saturating_mul(static_cast<std::uint64_t>(widest),
+                                       detail::complex_bytes(dim_bound)) <=
+                (cap_bytes > held ? cap_bytes - held : 0);
             if (options.team_settling == TeamSettling::Off) {
                 settle_status = TeamSettlingStatus::Off;
-            } else if (per_shot && shots > 1 && options.max_parallel_shots != 1) {
+            } else if (shapes_vary && (contenders.size() < 2 || !trial_fits)) {
                 settle_status = TeamSettlingStatus::ParallelShots;
-                if (!shortlist.empty())
-                    split = sv_split_shape(
-                        circuit, shots, options, cap_bytes,
-                        detail::saturating_add(footprint, detail::complex_bytes(dim_bound)), *model);
-                if (split.split()) {
-                    // The prefix and the fusion plan's timings run on the
-                    // calling thread's share of the split, and a block composed
-                    // once saves its passes in as many shots as one worker runs.
-                    model->set_run_choice({split.threads, detail::TeamLayout::Packed});
-                    fusion_runs.after = std::ceil(static_cast<double>(shots) / split.workers);
-                    if (fusion_runs.prefix != 1.0) fusion_runs.prefix = fusion_runs.after;
-                }
-            } else if (shortlist.size() < 2) {
+            } else if (!shapes_vary && shortlist.size() < 2) {
                 settle_status = TeamSettlingStatus::OneCandidate;
             } else {
+                if (shapes_vary) settle_candidates = static_cast<int>(contenders.size());
                 detail::SettleKeyBuilder kb;
                 kb.add_structure(circuit);
                 kb.add(static_cast<std::uint64_t>(shots));
                 kb.add(per_shot ? 1 : 0);
+                kb.add(static_cast<std::uint64_t>(options.max_parallel_shots));
+                kb.add(static_cast<std::uint64_t>(options.shot_team_min_cached_states));
                 kb.add(static_cast<std::uint64_t>(fusion_runs.prefix != fusion_runs.after ? 1 : 0));
                 kb.add(fuse ? 1 : 0);
                 kb.add(engagement_named ? 1 : 0);
@@ -2018,13 +2194,21 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 kb.add(hw::available_threads());
                 kb.add(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(model->table())));
                 settle_key = kb.key();
+                const bool measures_costs = fuse && options.fusion_costs.unset();
                 ticket = detail::SettleRegistry::instance().ticket(
                     *settle_key, options.team_settling,
-                    sv_settle_cost(circuit, shortlist, fuse && options.fusion_costs.unset(),
-                                   options, *model));
+                    shapes_vary ? sv_split_cost(circuit, contenders, shortlist.front(),
+                                                measures_costs, options, *model)
+                                : sv_settle_cost(circuit, shortlist, measures_costs, options, *model));
                 switch (ticket.step) {
                     case detail::SettleStep::UseSettled:
-                        model->set_run_choice(ticket.settled);
+                        if (shapes_vary) {
+                            split = {ticket.settled.workers, ticket.settled.team.threads};
+                            sv_pin_shape(split, shortlist.front(), shots, fusion_runs.prefix == 1.0,
+                                         *model, fusion_runs);
+                        } else {
+                            model->set_run_choice(ticket.settled.team);
+                        }
                         settle_status = TeamSettlingStatus::Settled;
                         break;
                     case detail::SettleStep::Settle:
@@ -2051,13 +2235,31 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         SvPlan built;
         if (ticket.step == detail::SettleStep::Settle) {
             detail::SettleGuard guard(*settle_key);
-            SettleOutcome settled = sv_settle_team(*this, circuit, shortlist, fuse,
-                                                   engagement_named, fusion_runs, *sv_work,
-                                                   clock, *model);
-            guard.done(settled.winner);
-            detail::SettleRegistry::instance().charge_calibration(*settle_key,
-                                                                  settled.calibration_seconds);
-            built = std::move(settled.plan);
+            if (!contenders.empty()) {
+                const bool prefix_once = fusion_runs.prefix == 1.0;
+                const std::uint64_t state_bytes = detail::complex_bytes(dim_bound);
+                const ShotTrial trial{&plan, shots, n_clbits, has_measure,
+                                      prefix_once && detail::take_prefix_snapshot(
+                                                         options.prefix_reuse, state_bytes,
+                                                         detail::saturating_mul(2, state_bytes),
+                                                         options.max_memory_mb)};
+                SplitOutcome settled =
+                    sv_settle_split(*this, circuit, contenders, shortlist.front(), fuse,
+                                    engagement_named, trial, prefix_once, *sv_work, clock, *model);
+                split = settled.shape;
+                guard.done({{split.threads, detail::TeamLayout::Packed}, split.workers});
+                detail::SettleRegistry::instance().charge_calibration(*settle_key,
+                                                                      settled.calibration_seconds);
+                built = std::move(settled.plan);
+            } else {
+                SettleOutcome settled = sv_settle_team(*this, circuit, shortlist, fuse,
+                                                       engagement_named, fusion_runs, *sv_work,
+                                                       clock, *model);
+                guard.done({settled.winner, 1});
+                detail::SettleRegistry::instance().charge_calibration(*settle_key,
+                                                                      settled.calibration_seconds);
+                built = std::move(settled.plan);
+            }
         } else {
             built = sv_build_plan(*this, circuit, fuse, engagement_named, fusion_runs, *sv_work,
                                   clock);
@@ -2161,15 +2363,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                                              detail::saturating_mul(2, state_bytes),
                                              options.max_memory_mb);
             std::size_t prefix_end = 0;
-            if (reuse) {
-                while (prefix_end < exec->instructions.size()) {
-                    const Instruction& inst = exec->instructions[prefix_end];
-                    if (inst.type == GT::MEASURE || inst.type == GT::RESET ||
-                        inst.has_condition)
-                        break;
-                    ++prefix_end;
-                }
-            }
+            if (reuse) prefix_end = sv_prefix_end(*exec);
 
             // The team, sized before any shot runs, so a refusal comes before
             // the first gate. Every extra shot thread holds one more state.

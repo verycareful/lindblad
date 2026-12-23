@@ -22,6 +22,10 @@
 // (StatevectorSimulator::run does the timing; TeamSettling in types.hpp is
 // the option).
 //
+// A run sampled shot by shot whose shots may split the threads between them
+// settles the same way, on its shapes: whole shots of the circuit are timed
+// under each shape whose sweep time comes close (split_contenders).
+//
 // SettleKey is that structure: a 128-bit digest of the gates, their qubits,
 // classical bits and conditions in order, the register widths, and whatever
 // else the run adds (shots, the execution path, the fusion options, the
@@ -83,9 +87,16 @@ enum class SettleStep {
     Busy,         // another thread is settling this key
 };
 
+// A settled choice: the team, and for a run sampled shot by shot how many shot
+// threads have one each (SplitShape, shot_split.hpp).
+struct SettledTeam {
+    TeamChoice team{0, TeamLayout::Unplaced};
+    int workers = 1;
+};
+
 struct SettleTicket {
     SettleStep step = SettleStep::Pending;
-    TeamChoice settled{0, TeamLayout::Unplaced};
+    SettledTeam settled;
 };
 
 // What settling a key costs, from what its runs have shown.
@@ -108,7 +119,7 @@ public:
     SettleTicket ticket(const SettleKey& key, TeamSettling mode, const SettleCostInputs& cost);
 
     // The settling of `key` chose `winner`.
-    void settle_done(const SettleKey& key, TeamChoice winner);
+    void settle_done(const SettleKey& key, SettledTeam winner);
     // The settling of `key` did not finish; a later run may try again.
     void settle_abandon(const SettleKey& key);
 
@@ -123,7 +134,7 @@ private:
         double accumulated_seconds = 0.0;
         double pass_seconds = 0.0;
         double calibration_seconds = 0.0;
-        TeamChoice settled{0, TeamLayout::Unplaced};
+        SettledTeam settled;
         bool settling = false;
     };
     std::mutex mutex_;
@@ -137,7 +148,7 @@ public:
     ~SettleGuard() {
         if (!finished_) SettleRegistry::instance().settle_abandon(key_);
     }
-    void done(TeamChoice winner) {
+    void done(SettledTeam winner) {
         SettleRegistry::instance().settle_done(key_, winner);
         finished_ = true;
     }

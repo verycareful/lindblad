@@ -605,10 +605,19 @@ The choice is timed: the sweep of mixed gates that picks the single team runs on
 every shot thread at once, and the figures are kept for the process. The timing
 takes a few hundred milliseconds (most of it waiting for the idle threads of
 earlier teams to sleep), so it is done only once the runs of that size have been
-long enough to repay it; until then the shots run one after another, or one to a
-thread for a named team. The sweep is not the circuit, so a state that just
-fills one cache can be ranked wrong: at 21 qubits on 32 MiB caches the automatic
-choice is one shot at a time where two at a time run up to 1.6 times faster.
+long enough to repay it (at the first run under `TeamSettling::FirstCall`); until then the shots run one after another, or one to a
+thread for a named team.
+
+The sweep is not the circuit, and where a state just fills one cache it can rank
+the shapes wrong. The statevector simulator therefore settles the shape on the
+circuit itself, as it settles a team ([team settling](#team-settling), and the
+same `Options::team_settling`): each shape whose sweep time comes within twice
+the best, at most four, builds its fusion plan and runs whole shots of the
+circuit on every shot thread at once, and the one with the lowest median keeps
+the circuit's structure for the process. The trial's outcomes are dropped, so
+the counts do not change. It needs one more state per shot thread, and a run
+without memory for them keeps the sweep's choice. The density-matrix simulator
+takes the sweep's.
 
 A split needs thread placement in force
 ([thread placement](#thread-placement)): a machine with one L3 domain, a
@@ -620,7 +629,8 @@ shape as `shot_threads` and `threads_per_shot`. Counts do not depend on it; the
 final state can differ in its last bits, since the fusion plan is priced for the
 threads each shot has. On a 24-thread part with two 32 MiB caches, automatic
 runs sampled shot by shot ran 1.7 times to 2.5 times faster at 19 and 20 qubits,
-and 1.3 times faster on a 10-qubit density matrix, than one shot at a time.
+level to 1.4 times faster at 21, and 1.3 times faster on a 10-qubit density
+matrix, than one shot at a time.
 
 ### Team Settling
 
@@ -649,7 +659,7 @@ Measured on that part, settling took about 0.7 s at 13 to 18 qubits, 0.6 to 1.0 
 
 What settling does not see:
 
-- A run sampled shot by shot whose shots may run on a team of threads (`max_parallel_shots` other than 1, more than one shot) is not settled (`ParallelShots`): its passes run on one shot thread's team, which the timing does not cover.
+- A run sampled shot by shot whose shots may run on a team of threads (`max_parallel_shots` other than 1, more than one shot) settles how its threads are [split](#split-shot-loops) between shots and gates, on whole shots of the circuit. It is not settled (`ParallelShots`) where there are no two shapes to weigh: the shots go one to a thread, no split was timed close to the best or none has been timed yet, or the memory cap leaves no room for the trial's states.
 - The calling thread's bind at the start of a call and its restore at the end are outside the timing, a few microseconds a call on that part. The workers stay bound from call to call (see [Thread Placement](#thread-placement)).
 - It applies only where the team is automatic: `min_amplitudes_per_thread` 0 (`GrainRule` otherwise) and `threading_costs` unset (`PinnedCosts`), and not in a run called from a thread of a parallel region (`InsideParallelRegion`).
 
