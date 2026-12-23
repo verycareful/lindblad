@@ -69,6 +69,7 @@ struct SplitQuery {
     int chunks = 1;                    // the run's shot chunks
     double run_sweeps = 0.0;           // the run's passes over all its shots, in sweeps
     bool at_once = false;              // time the shapes now, repaid or not (TeamSettling::FirstCall)
+    bool every = false;                // split_contenders gives every shape it has timed
     double one_team_seconds = 0.0;     // the sweep's time on the single team; 0 not known
     // Makes a worker's sweep, on the worker's thread. Each call of the result
     // is one sweep.
@@ -94,7 +95,8 @@ struct SplitQuery {
 SplitShape split_shape(const SplitQuery& query);
 
 // The shapes worth weighing on the run's own shots, split_shape's first: those
-// whose sweep time for the run is within a factor of 2 of its, at most four,
+// whose sweep time for the run is within a factor of 2 of its, at most four
+// (SplitQuery::every lifts both bounds, for a circuit weighed again),
 // {1, 1} standing for the single team (automatic) and {k, 1} for a named team
 // of one thread each. Empty where no shape is a candidate or the shapes are
 // not timed yet.

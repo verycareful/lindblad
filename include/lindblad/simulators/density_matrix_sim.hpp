@@ -176,7 +176,9 @@ public:
         // (TeamSettling in types.hpp). Auto, the default, settles a circuit
         // once the time spent running circuits of its structure in this
         // process repays the settling; FirstCall settles at the first run of
-        // each structure; Off keeps the register width's team from the sweep.
+        // each structure; Off keeps the register width's team from the sweep;
+        // Adaptive is Auto, with a settled circuit weighed again from time to
+        // time, for a process that shares its machine.
         // Results are the same bits either way. Applies where the team is
         // automatic: min_amplitudes_per_thread 0 and threading_costs unset.
         TeamSettling team_settling = TeamSettling::Auto;

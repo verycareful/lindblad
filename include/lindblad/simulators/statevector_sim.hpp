@@ -202,7 +202,9 @@ public:
         // runs before it, and Result::execution.team_settling names the run
         // that settled. FirstCall settles at the first run of each structure,
         // so every run of it repeats the same bits, and pays the settling up
-        // front. Off keeps the state size's team from the sweep. Applies where
+        // front. Off keeps the state size's team from the sweep. Adaptive is
+        // Auto, with a settled circuit weighed again from time to time, for a
+        // process that shares its machine. Applies where
         // the team is automatic: min_amplitudes_per_thread 0 and
         // threading_costs unset.
         TeamSettling team_settling = TeamSettling::Auto;

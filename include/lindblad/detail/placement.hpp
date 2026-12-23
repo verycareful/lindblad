@@ -103,6 +103,7 @@ const char* team_layout_name(TeamLayout layout) noexcept;
 struct TeamChoice {
     int threads = 1;
     TeamLayout layout = TeamLayout::Unplaced;
+    bool operator==(const TeamChoice&) const = default;
 };
 
 class PlacementContext;

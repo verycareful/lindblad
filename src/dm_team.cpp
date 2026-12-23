@@ -212,12 +212,13 @@ double DmTeamTable::sweep_seconds(const DmWork& work, std::uint64_t room_bytes) 
     return 0.0;
 }
 
-std::vector<TeamChoice> DmTeamTable::shortlist(const DmWork& work, std::uint64_t room_bytes) {
+std::vector<TeamChoice> DmTeamTable::shortlist(const DmWork& work, std::uint64_t room_bytes,
+                                               bool every) {
     if (!costs_.unset()) return {};
     const TeamChoice kept = team(work, room_bytes);
     if (kept.threads <= 0) return {};
     std::lock_guard<std::mutex> lock(mutex_);
-    return shortlist_of(kept, offers_[static_cast<std::size_t>(slot(work))]);
+    return shortlist_of(kept, offers_[static_cast<std::size_t>(slot(work))], every);
 }
 
 int DmTeamTable::compute(const DmWork& work, std::uint64_t room_bytes) {

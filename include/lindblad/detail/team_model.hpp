@@ -204,10 +204,12 @@ struct TeamOffer {
 // at most SHORTLIST_MAX in all. The sweep ranks a circuit's fastest team second
 // to fourth on the statevector circuits measured, never slower than 1.6 times
 // the sweep's fastest; past four candidates the settling's cost grows with no
-// candidate seen to win.
+// candidate seen to win. With `every`, all the offers: a circuit weighed again
+// (TeamSettling::Adaptive) may owe its sweep's ranking to a busy machine.
 inline constexpr double SHORTLIST_RATIO = 2.0;
 inline constexpr std::size_t SHORTLIST_MAX = 4;
-std::vector<TeamChoice> shortlist_of(const TeamChoice& kept, std::vector<TeamOffer> offers);
+std::vector<TeamChoice> shortlist_of(const TeamChoice& kept, std::vector<TeamOffer> offers,
+                                     bool every = false);
 
 // =============================================================================
 // TeamTable - the answers, shared by every run of the process that has the
@@ -244,10 +246,11 @@ public:
     // The (team, layout) candidates of the measured sweep for a state of
     // `work.amplitudes`, the cell's own choice first and then the others by
     // sweep time, each within SHORTLIST_RATIO of the fastest and at most
-    // SHORTLIST_MAX of them. Measures the cell first when it is unknown, as
+    // SHORTLIST_MAX of them unless `every`. Measures the cell first when it is unknown, as
     // team() does. Empty for a table made from costs, or where the cell holds
     // no figure.
-    std::vector<TeamChoice> shortlist(const SvWork& work, std::uint64_t room_bytes);
+    std::vector<TeamChoice> shortlist(const SvWork& work, std::uint64_t room_bytes,
+                                      bool every = false);
 
     // The sweep's seconds per call on the cell's own choice, or 0 where the
     // cell holds none. sweep_qubits is the width a state of `work.amplitudes`
@@ -313,7 +316,9 @@ public:
 
     // The sweep's candidates for a state of `work.amplitudes` (TeamTable::
     // shortlist), with this call's room.
-    std::vector<TeamChoice> shortlist(const SvWork& work) { return table_->shortlist(work, room_); }
+    std::vector<TeamChoice> shortlist(const SvWork& work, bool every = false) {
+        return table_->shortlist(work, room_, every);
+    }
 
     // Pins the team of every pass of the call to `choice`, or lifts the pin
     // (threads 0). The run's passes over its state, its passes over smaller

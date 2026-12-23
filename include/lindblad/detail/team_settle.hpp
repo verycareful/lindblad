@@ -45,18 +45,33 @@
 // calibration for each candidate whose costs are not yet measured, at what
 // the last calibration of the key cost.
 //
-// A key is never forgotten: a settled key keeps its team, and so its plan,
-// for the life of the process.
+// A key is never forgotten. Under Auto and FirstCall a settled key keeps its
+// team, and so its plan, for the life of the process.
+//
+// Under TeamSettling::Adaptive a settled key is weighed again between runs,
+// when the runs since the last weighing have taken the weighing's own cost over
+// SETTLE_AGAIN_SHARE, the interval. The wait is a whole number of intervals: it
+// doubles each time the settled team wins again and returns to one when another
+// team wins or the runs have slowed. Slowed means that the mean run time was
+// higher in every quarter of the last interval than in any quarter of the first
+// interval after the weighing, a rule that holds the runs against their own
+// spread and needs no threshold. Even a key whose runs keep slowing is weighed
+// at most once an interval. The settled team is only replaced by one whose
+// slowest round beats its fastest (settle_pick), so two level teams do not
+// alternate. An Adaptive key is apart from the same circuit's key under the other
+// modes, whose team must not change.
 
 #include "lindblad/circuit.hpp"
 #include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/shot_split.hpp"
 #include "lindblad/types.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -88,7 +103,8 @@ private:
 // What a run does about its key.
 enum class SettleStep {
     UseSettled,   // settled earlier: take `settled`
-    Settle,       // settle now; settle_done or settle_abandon must follow
+    Settle,       // settle now, or weigh again when `settled` holds a team;
+                  // settle_done or settle_abandon must follow
     Pending,      // Auto: not repaid yet
     Busy,         // another thread is settling this key
 };
@@ -98,11 +114,42 @@ enum class SettleStep {
 struct SettledTeam {
     TeamChoice team{0, TeamLayout::Unplaced};
     int workers = 1;
+    bool known() const noexcept { return team.threads > 0; }
+    bool operator==(const SettledTeam& o) const noexcept {
+        return team == o.team && workers == o.workers;
+    }
 };
 
 struct SettleTicket {
     SettleStep step = SettleStep::Pending;
     SettledTeam settled;
+};
+
+// The part of an Adaptive key's run time that weighing it again may take.
+inline constexpr double SETTLE_AGAIN_SHARE = 0.05;
+// The stretches an interval is cut into to tell whether the runs have slowed.
+inline constexpr std::size_t SETTLE_WATCH_BLOCKS = 4;
+
+// An Adaptive key's runs since it was last weighed.
+class SettleWatch {
+public:
+    // A weighing that took `cost_seconds` ended; `same` when the settled team
+    // won again.
+    void restart(double cost_seconds, bool same);
+    // A weighing did not finish: the next one waits as long again.
+    void postpone() noexcept { since_ = 0.0; }
+    void run(double seconds);
+    bool due() const noexcept { return since_ >= interval_ * intervals_; }
+
+private:
+    double interval_ = std::numeric_limits<double>::infinity();
+    double intervals_ = 1.0;  // the wait, in intervals
+    double since_ = 0.0;
+    double block_seconds_ = 0.0;
+    std::size_t block_runs_ = 0;
+    std::size_t blocks_ = 0;
+    double first_slowest_ = 0.0;  // the slowest mean run of the first interval's blocks
+    std::array<double, SETTLE_WATCH_BLOCKS> last_{};
 };
 
 // What settling a key costs, from what its runs have shown.
@@ -120,17 +167,19 @@ public:
     // The process's registry.
     static SettleRegistry& instance();
 
-    // What a run of `key` does under `mode` (Auto or FirstCall). A Settle
-    // marks the key as being settled until settle_done or settle_abandon.
+    // What a run of `key` does under `mode` (any but Off). A Settle marks the
+    // key as being settled until settle_done or settle_abandon; a key weighed
+    // again keeps its settled team for other threads meanwhile.
     SettleTicket ticket(const SettleKey& key, TeamSettling mode, const SettleCostInputs& cost);
 
-    // The settling of `key` chose `winner`.
-    void settle_done(const SettleKey& key, SettledTeam winner);
+    // The settling of `key` chose `winner` in `seconds`. SettledNow the first
+    // time, then Kept or Switched.
+    TeamSettlingStatus settle_done(const SettleKey& key, SettledTeam winner, double seconds);
     // The settling of `key` did not finish; a later run may try again.
     void settle_abandon(const SettleKey& key);
 
     // A run of `key` took `run_seconds` over `passes` passes over its state
-    // (every shot's included).
+    // (every shot's included). Pending runs, and an Adaptive key's settled ones.
     void charge(const SettleKey& key, double run_seconds, double passes);
     // A fusion calibration made for a run of `key` took `seconds`.
     void charge_calibration(const SettleKey& key, double seconds);
@@ -141,28 +190,33 @@ private:
         double pass_seconds = 0.0;
         double calibration_seconds = 0.0;
         SettledTeam settled;
+        SettleWatch watch;
         bool settling = false;
     };
     std::mutex mutex_;
     std::map<SettleKey, Entry> entries_;
 };
 
-// RAII for a SettleStep::Settle: abandons the key unless done() was called.
+// RAII for a SettleStep::Settle, made as the settling starts, whose time it
+// takes: abandons the key unless done() was called.
 class SettleGuard {
 public:
     explicit SettleGuard(const SettleKey& key) : key_(key) {}
     ~SettleGuard() {
         if (!finished_) SettleRegistry::instance().settle_abandon(key_);
     }
-    void done(SettledTeam winner) {
-        SettleRegistry::instance().settle_done(key_, winner);
+    TeamSettlingStatus done(SettledTeam winner) {
+        const double seconds = std::chrono::duration<double>(Clock::now() - start_).count();
         finished_ = true;
+        return SettleRegistry::instance().settle_done(key_, winner, seconds);
     }
     SettleGuard(const SettleGuard&) = delete;
     SettleGuard& operator=(const SettleGuard&) = delete;
 
 private:
+    using Clock = std::chrono::steady_clock;
     SettleKey key_;
+    Clock::time_point start_ = Clock::now();
     bool finished_ = false;
 };
 
@@ -230,6 +284,18 @@ SettleCostInputs settle_team_cost(const std::vector<TeamChoice>& candidates, std
 SettleCostInputs settle_split_cost(const std::vector<SplitShape>& contenders,
                                    std::size_t instructions);
 
+// A candidate's rounds, in seconds; infinite when none finished.
+struct SettleRounds {
+    double fastest = std::numeric_limits<double>::infinity();
+    double median = std::numeric_limits<double>::infinity();
+    double slowest = std::numeric_limits<double>::infinity();
+};
+
+// The candidate of lowest median, the first on a tie. `held`, the team a key
+// weighed again is settled on, stays unless the winner's slowest round beats
+// its fastest.
+std::size_t settle_pick(const std::vector<SettleRounds>& rounds, std::optional<std::size_t> held);
+
 // One timed call of each candidate team.
 //   select = pins candidate i's team and makes `call` time it
 //   call   = one sample of the walk
@@ -249,12 +315,18 @@ struct SettleTrial {
 // be waited out.
 std::vector<std::size_t> settle_order(const std::vector<TeamChoice>& candidates);
 
-// The candidate of lowest median time over SETTLE_ROUNDS rounds, each stretch at
-// least SETTLE_STRETCH long, the first (the sweep's own) on a tie. The order
-// rotates from round to round so drift falls on all alike, except where
+// The candidate settle_pick takes over SETTLE_ROUNDS rounds, each stretch at
+// least SETTLE_STRETCH long. The order rotates from round to round so drift falls on all alike, except where
 // leftover workers have to be waited out.
 std::size_t settle_rounds(const std::vector<TeamChoice>& candidates, const SettleTrial& trial,
-                          LeftoverWorkers& leftover);
+                          LeftoverWorkers& leftover, std::optional<std::size_t> held);
+
+// Where the team or shape a key is settled on stands among those weighed;
+// empty when it holds none, or one that is not among them.
+std::optional<std::size_t> settled_index(const std::vector<TeamChoice>& candidates,
+                                         const SettledTeam& settled);
+std::optional<std::size_t> settled_index(const std::vector<SplitShape>& contenders,
+                                         const SettledTeam& settled);
 
 // The threads a shape keeps busy, `one_team` being {1, 1}'s team.
 inline int shape_threads(const SplitShape& shape, const TeamChoice& one_team) noexcept {
@@ -265,12 +337,12 @@ inline int shape_threads(const SplitShape& shape, const TeamChoice& one_team) no
 std::vector<std::size_t> shapes_fewest_first(const std::vector<SplitShape>& contenders,
                                              const TeamChoice& one_team);
 
-// The run's time under `shape` over `chunks` chunks, in shots of the median
-// round: a shot of a state that fills its cache varies from one to the next,
-// and a run pays for the typical one. make_shot makes a worker's shot on the
+// The run's time under `shape` over `chunks` chunks, in shots of each round. The
+// median is what counts: a shot of a state that fills its cache varies from
+// one to the next, and a run pays for the typical one. make_shot makes a worker's shot on the
 // worker's thread. Infinite when a shot threw: the run itself meets what the
 // trial met, and reports it.
-double settle_shape_seconds(const SplitShape& shape, int chunks,
+SettleRounds settle_shape_seconds(const SplitShape& shape, int chunks,
                             const std::function<std::function<void()>()>& make_shot);
 
 }  // namespace detail

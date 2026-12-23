@@ -1016,11 +1016,25 @@ enum class PlacementStatus {
 //              it in the process has the same team and plan and repeats the
 //              same bits; each new structure pays the settling once, up front.
 //   Off        every circuit keeps the sweep's team.
+//   Adaptive   settles as Auto does, then weighs the circuit again between
+//              runs: once its runs since have taken twenty times what the
+//              last weighing cost, so that weighing stays near a twentieth
+//              of the time. The wait doubles each time the same team wins,
+//              and returns to its shortest when another team wins or the
+//              runs become slower than they were after the last weighing. For
+//              a long-lived process whose machine is shared: a team chosen
+//              while the machine was busy, or before it was, is replaced.
+//              Seeded statevector results can change in the last bits at
+//              each change of team.
 //
 // TeamSettlingStatus is what a run did:
 //   SettledNow            this run settled the circuit's team before its
 //                         first gate and ran on the winner.
 //   Settled               an earlier run settled it; this run took that team.
+//   Kept                  Adaptive: this run weighed its settled circuit
+//                         again before its first gate and kept the team.
+//   Switched              Adaptive: this run weighed its settled circuit
+//                         again and ran on another team, now the settled one.
 //   Pending               Auto: the circuit's runs have not yet repaid
 //                         settling; this run took the sweep's team.
 //   Busy                  another thread was settling the same circuit; this
@@ -1040,7 +1054,7 @@ enum class PlacementStatus {
 //                         region, whose own regions run on one thread.
 //   Unsupported           the backend threads no gates and so settles no team
 //                         (Clifford, MPS).
-enum class TeamSettling { Auto, FirstCall, Off };
+enum class TeamSettling { Auto, FirstCall, Off, Adaptive };
 
 // The enumerator's name, for diagnostics.
 constexpr const char* to_string(TeamSettling s) noexcept {
@@ -1048,6 +1062,7 @@ constexpr const char* to_string(TeamSettling s) noexcept {
         case TeamSettling::Auto:      return "Auto";
         case TeamSettling::FirstCall: return "FirstCall";
         case TeamSettling::Off:       return "Off";
+        case TeamSettling::Adaptive:  return "Adaptive";
     }
     return "TeamSettling(?)";
 }
@@ -1055,6 +1070,8 @@ constexpr const char* to_string(TeamSettling s) noexcept {
 enum class TeamSettlingStatus {
     SettledNow,
     Settled,
+    Kept,
+    Switched,
     Pending,
     Busy,
     OneCandidate,

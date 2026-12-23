@@ -1008,7 +1008,7 @@ static std::size_t dm_shot_work(std::size_t entries, std::size_t instructions) {
 //   held   = the bytes the run holds with one working matrix
 static std::vector<detail::SplitShape> dm_split_contenders(
     int n_qubits, int shots, std::size_t passes, const DensityMatrixSimulator::Options& options,
-    std::uint64_t cap_bytes, std::uint64_t held, detail::DmTeamModel& model) {
+    std::uint64_t cap_bytes, std::uint64_t held, detail::DmTeamModel& model, bool every) {
     const std::size_t dim = std::size_t{1} << n_qubits;
     const detail::DmWork work{dim * dim, n_qubits, detail::DmClass::Ket1, dim};
     detail::SplitQuery query;
@@ -1022,6 +1022,7 @@ static std::vector<detail::SplitShape> dm_split_contenders(
     query.min_cached_states = options.shot_team_min_cached_states;
     query.chunks = detail::chunk_shots(shots).count;
     query.at_once = options.team_settling == TeamSettling::FirstCall;
+    query.every = every;
     query.one_team_seconds = model.sweep_seconds(work);
     const int sweep_gates = std::min(2, query.sweep_qubits);
     query.run_sweeps = static_cast<double>(shots) * static_cast<double>(passes) /
@@ -1103,16 +1104,18 @@ static void dm_pin_shape(const detail::SplitShape& shape, const detail::TeamChoi
 // fastest. A walk of no more than SETTLE_WHOLE_SECONDS is timed whole, from the
 // run's starting state, as a run spends it; a longer one is sampled.
 //   passes = the instructions apply() runs unconditionally
+//   held   = the candidate a circuit weighed again is settled on
 template <class Apply>
 static detail::TeamChoice dm_settle_team(const std::vector<detail::TeamChoice>& candidates,
                                          std::vector<std::size_t> passes, const RunPlan& plan,
                                          const Apply& apply, DensityMatrix& dm,
-                                         detail::DmTeamModel& model) {
+                                         detail::DmTeamModel& model,
+                                         std::optional<std::size_t> held) {
     using Clock = std::chrono::steady_clock;
     const bool memory_bound =
         detail::settle_memory_bound(static_cast<double>(detail::complex_bytes(dm.data.size())));
     const detail::SettleSample sample = detail::settle_sample(std::move(passes), memory_bound);
-    if (sample.starts.empty()) return candidates.front();
+    if (sample.starts.empty()) return candidates[held.value_or(0)];
 
     detail::DmTeamModel trial_model = model.worker_view();
     const detail::ScopedDmTrialModel in_force(trial_model);
@@ -1153,7 +1156,8 @@ static detail::TeamChoice dm_settle_team(const std::vector<detail::TeamChoice>& 
     leftover.ran(candidates.front());
     trial.scale.assign(candidates.size(), whole ? 1.0 : sample.scale);
 
-    const detail::TeamChoice winner = candidates[detail::settle_rounds(candidates, trial, leftover)];
+    const detail::TeamChoice winner =
+        candidates[detail::settle_rounds(candidates, trial, leftover, held)];
     // The runs that follow start without the other candidates' workers too.
     (void)detail::park_leftover_workers(winner);
     return winner;
@@ -1165,6 +1169,7 @@ static detail::TeamChoice dm_settle_team(const std::vector<detail::TeamChoice>& 
 //   first = where a shot starts: the end of the prefix when the run keeps a
 //           snapshot of it, else 0
 //   reuse = each shot starts from a snapshot
+//   held  = the shape a circuit weighed again is settled on
 template <class Apply>
 static detail::SplitShape dm_settle_split(const std::vector<detail::SplitShape>& contenders,
                                           const detail::TeamChoice& one_team, int shots,
@@ -1172,7 +1177,8 @@ static detail::SplitShape dm_settle_split(const std::vector<detail::SplitShape>&
                                           const NoiseModel& noise_model, const RunPlan& plan,
                                           const Apply& apply, std::size_t first, bool reuse,
                                           int n_clbits, DensityMatrix& dm,
-                                          detail::DmTeamModel& model) {
+                                          detail::DmTeamModel& model,
+                                          std::optional<std::size_t> held) {
     detail::DmTeamModel trial_model = model.worker_view();
     const detail::ScopedDmTrialModel in_force(trial_model);
     detail::LeftoverWorkers leftover;
@@ -1194,17 +1200,16 @@ static detail::SplitShape dm_settle_split(const std::vector<detail::SplitShape>&
                               pos, nullptr);
         };
     };
-    std::vector<double> seconds(contenders.size());
+    std::vector<detail::SettleRounds> rounds(contenders.size());
     for (const std::size_t i : detail::shapes_fewest_first(contenders, one_team)) {
         dm_pin_shape(contenders[i], one_team, trial_model);
         const detail::TeamChoice whole{detail::shape_threads(contenders[i], one_team),
                                        detail::TeamLayout::Spread};
         leftover.clear_for(whole);
-        seconds[i] = detail::settle_shape_seconds(contenders[i], chunks, make_shot);
+        rounds[i] = detail::settle_shape_seconds(contenders[i], chunks, make_shot);
         leftover.ran(whole);
     }
-    return contenders[static_cast<std::size_t>(
-        std::min_element(seconds.begin(), seconds.end()) - seconds.begin())];
+    return contenders[detail::settle_pick(rounds, held)];
 }
 
 // Every field of Options, for a failed run's record.
@@ -1527,8 +1532,13 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 settling.status = TeamSettlingStatus::InsideParallelRegion;
                 return;
             }
-            settling.shortlist =
-                model->shortlist({dim * dim, circuit.n_qubits, detail::DmClass::Ket1, dim});
+            const detail::DmWork width{dim * dim, circuit.n_qubits, detail::DmClass::Ket1, dim};
+            const bool adaptive = options.team_settling == TeamSettling::Adaptive;
+            settling.shortlist = model->shortlist(width);
+            // One candidate leaves an Adaptive circuit nothing to weigh, now or
+            // later, on the word of a sweep a busy machine may have misled.
+            if (adaptive && settling.shortlist.size() == 1)
+                settling.shortlist = model->shortlist(width, true);
             settling.candidates = static_cast<int>(settling.shortlist.size());
             if (settling.shortlist.empty()) {
                 settling.status = TeamSettlingStatus::OneCandidate;
@@ -1537,22 +1547,26 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             const detail::TeamChoice one_team = settling.shortlist.front();
             if (shapes_vary) {
                 settling.contenders = dm_split_contenders(circuit.n_qubits, shots, passes, options,
-                                                          cap_bytes, held, *model);
+                                                          cap_bytes, held, *model, false);
+                if (adaptive && settling.contenders.size() == 1)
+                    settling.contenders = dm_split_contenders(circuit.n_qubits, shots, passes,
+                                                              options, cap_bytes, held, *model,
+                                                              true);
                 if (!settling.contenders.empty()) settling.shape = settling.contenders.front();
             }
             model->set_run_choice(one_team);
             // The trial's workers hold a matrix each beside the run's own.
-            int widest = 1;
-            for (const detail::SplitShape& s : settling.contenders)
-                widest = std::max(widest, s.workers);
-            const bool trial_fits =
-                detail::saturating_mul(static_cast<std::uint64_t>(widest), one_matrix) <=
-                (cap_bytes > held ? cap_bytes - held : 0);
+            const auto trial_fits = [&](const std::vector<detail::SplitShape>& weighed) {
+                int widest = 1;
+                for (const detail::SplitShape& s : weighed) widest = std::max(widest, s.workers);
+                return detail::saturating_mul(static_cast<std::uint64_t>(widest), one_matrix) <=
+                       (cap_bytes > held ? cap_bytes - held : 0);
+            };
             if (options.team_settling == TeamSettling::Off) {
                 settling.status = TeamSettlingStatus::Off;
                 return;
             }
-            if (shapes_vary && (settling.contenders.size() < 2 || !trial_fits)) {
+            if (shapes_vary && (settling.contenders.size() < 2 || !trial_fits(settling.contenders))) {
                 settling.status = TeamSettlingStatus::ParallelShots;
                 return;
             }
@@ -1574,6 +1588,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             kb.add(static_cast<std::uint64_t>(options.max_parallel_shots));
             kb.add(static_cast<std::uint64_t>(options.shot_team_min_cached_states));
             kb.add(reuse ? 1 : 0);
+            kb.add(adaptive ? 1 : 0);
             kb.add(hw::available_threads());
             kb.add(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(model->table())));
             settling.key = kb.key();
@@ -1595,6 +1610,18 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 }
                 case detail::SettleStep::Settle:
                     settling.status = TeamSettlingStatus::SettledNow;
+                    if (!settling.ticket.settled.known()) break;
+                    // Weighed again: against every candidate of the sweep.
+                    if (shapes_vary) {
+                        std::vector<detail::SplitShape> every =
+                            dm_split_contenders(circuit.n_qubits, shots, passes, options,
+                                                cap_bytes, held, *model, true);
+                        if (trial_fits(every)) settling.contenders = std::move(every);
+                        settling.candidates = static_cast<int>(settling.contenders.size());
+                    } else {
+                        settling.shortlist = model->shortlist(width, true);
+                        settling.candidates = static_cast<int>(settling.shortlist.size());
+                    }
                     break;
                 case detail::SettleStep::Pending:
                     settling.status = TeamSettlingStatus::Pending;
@@ -1610,8 +1637,9 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             if (settling.ticket.step != detail::SettleStep::Settle || shapes_vary) return;
             detail::SettleGuard guard(*settling.key);
             const detail::TeamChoice winner =
-                dm_settle_team(settling.shortlist, steady_passes, plan, apply_inst, dm, *model);
-            guard.done({winner, 1});
+                dm_settle_team(settling.shortlist, steady_passes, plan, apply_inst, dm, *model,
+                               detail::settled_index(settling.shortlist, settling.ticket.settled));
+            settling.status = guard.done({winner, 1});
             model->set_run_choice(winner);
         };
 
@@ -1682,9 +1710,11 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 detail::SettleGuard guard(*settling.key);
                 settling.shape = dm_settle_split(settling.contenders, settling.shortlist.front(),
                                                  shots, circuit, noise_model, plan, apply_inst,
-                                                 prefix_end, reuse, n_clbits, dm, *model);
-                guard.done({{settling.shape.threads, detail::TeamLayout::Packed},
-                            settling.shape.workers});
+                                                 prefix_end, reuse, n_clbits, dm, *model,
+                                                 detail::settled_index(settling.contenders,
+                                                                       settling.ticket.settled));
+                settling.status = guard.done({{settling.shape.threads, detail::TeamLayout::Packed},
+                                              settling.shape.workers});
             }
             request.split = settling.shape;
             const detail::ShotTeam team = detail::shot_team(request, chunks);
@@ -2007,7 +2037,9 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
         result.simulation_time_seconds =
             std::chrono::duration<double>(t_end - t_start).count();
         if (settling.key && (settling.status == TeamSettlingStatus::Pending ||
-                             settling.status == TeamSettlingStatus::Busy))
+                             settling.status == TeamSettlingStatus::Busy ||
+                             (settling.status == TeamSettlingStatus::Settled &&
+                              options.team_settling == TeamSettling::Adaptive)))
             detail::SettleRegistry::instance().charge(
                 *settling.key, result.simulation_time_seconds,
                 static_cast<double>(needs_per_shot ? std::max(1, shots) : 1) *

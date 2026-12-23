@@ -203,7 +203,8 @@ public:
     // team_model.hpp). Measures the width first when it is unknown, as team()
     // does. Empty for a table made from costs, or where the width holds no
     // figure.
-    std::vector<TeamChoice> shortlist(const DmWork& work, std::uint64_t room_bytes);
+    std::vector<TeamChoice> shortlist(const DmWork& work, std::uint64_t room_bytes,
+                                      bool every = false);
 
     // The costs a table made from costs decides by; null for a measured one.
     const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
@@ -261,7 +262,9 @@ public:
     // The sweep's time on the width's own team, and the width it is timed at.
     double sweep_seconds(const DmWork& work) { return table_->sweep_seconds(work, room_); }
     int sweep_qubits(int n_qubits) const noexcept { return table_->sweep_qubits(n_qubits); }
-    std::vector<TeamChoice> shortlist(const DmWork& work) { return table_->shortlist(work, room_); }
+    std::vector<TeamChoice> shortlist(const DmWork& work, bool every = false) {
+        return table_->shortlist(work, room_, every);
+    }
     // The table, for a key that must differ between tables.
     const DmTeamTable* table() const noexcept { return table_.get(); }
     // Whether the teams are timed on this machine, not read from set costs.

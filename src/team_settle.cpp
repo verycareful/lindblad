@@ -69,6 +69,33 @@ void SettleKeyBuilder::add_structure(const QuantumCircuit& circuit) {
 }
 
 // =============================================================================
+// SettleWatch
+// =============================================================================
+
+void SettleWatch::restart(double cost_seconds, bool same) {
+    const double intervals = same ? 2.0 * intervals_ : 1.0;
+    *this = SettleWatch{};
+    interval_ = cost_seconds / SETTLE_AGAIN_SHARE;
+    intervals_ = intervals;
+}
+
+void SettleWatch::run(double seconds) {
+    since_ += seconds;
+    block_seconds_ += seconds;
+    ++block_runs_;
+    if (block_seconds_ < interval_ / static_cast<double>(SETTLE_WATCH_BLOCKS)) return;
+    const double mean = block_seconds_ / static_cast<double>(block_runs_);
+    block_seconds_ = 0.0;
+    block_runs_ = 0;
+    if (blocks_ < SETTLE_WATCH_BLOCKS) first_slowest_ = std::max(first_slowest_, mean);
+    last_[blocks_ % SETTLE_WATCH_BLOCKS] = mean;
+    ++blocks_;
+    if (blocks_ >= 2 * SETTLE_WATCH_BLOCKS &&
+        *std::min_element(last_.begin(), last_.end()) > first_slowest_)
+        intervals_ = 1.0;
+}
+
+// =============================================================================
 // SettleRegistry
 // =============================================================================
 
@@ -81,7 +108,12 @@ SettleTicket SettleRegistry::ticket(const SettleKey& key, TeamSettling mode,
                                     const SettleCostInputs& cost) {
     std::lock_guard<std::mutex> lock(mutex_);
     Entry& e = entries_[key];
-    if (e.settled.team.threads > 0) return {SettleStep::UseSettled, e.settled};
+    if (e.settled.known()) {
+        if (mode != TeamSettling::Adaptive || e.settling || !e.watch.due())
+            return {SettleStep::UseSettled, e.settled};
+        e.settling = true;
+        return {SettleStep::Settle, e.settled};
+    }
     if (e.settling) return {SettleStep::Busy, {}};
     bool now = mode == TeamSettling::FirstCall;
     if (!now && e.accumulated_seconds > 0.0) {
@@ -97,16 +129,24 @@ SettleTicket SettleRegistry::ticket(const SettleKey& key, TeamSettling mode,
     return {SettleStep::Settle, {}};
 }
 
-void SettleRegistry::settle_done(const SettleKey& key, SettledTeam winner) {
+TeamSettlingStatus SettleRegistry::settle_done(const SettleKey& key, SettledTeam winner,
+                                               double seconds) {
     std::lock_guard<std::mutex> lock(mutex_);
     Entry& e = entries_[key];
+    const bool again = e.settled.known();
+    const bool same = again && e.settled == winner;
     e.settled = winner;
     e.settling = false;
+    e.watch.restart(seconds, same);
+    if (!again) return TeamSettlingStatus::SettledNow;
+    return same ? TeamSettlingStatus::Kept : TeamSettlingStatus::Switched;
 }
 
 void SettleRegistry::settle_abandon(const SettleKey& key) {
     std::lock_guard<std::mutex> lock(mutex_);
-    entries_[key].settling = false;
+    Entry& e = entries_[key];
+    e.settling = false;
+    e.watch.postpone();
 }
 
 void SettleRegistry::charge(const SettleKey& key, double run_seconds, double passes) {
@@ -115,6 +155,7 @@ void SettleRegistry::charge(const SettleKey& key, double run_seconds, double pas
     Entry& e = entries_[key];
     e.accumulated_seconds += run_seconds;
     if (passes > 0.0) e.pass_seconds = run_seconds / passes;
+    if (e.settled.known()) e.watch.run(run_seconds);
 }
 
 void SettleRegistry::charge_calibration(const SettleKey& key, double seconds) {
@@ -225,8 +266,16 @@ std::vector<std::size_t> settle_order(const std::vector<TeamChoice>& candidates)
     return order;
 }
 
+std::size_t settle_pick(const std::vector<SettleRounds>& rounds, std::optional<std::size_t> held) {
+    std::size_t winner = 0;
+    for (std::size_t i = 1; i < rounds.size(); ++i)
+        if (rounds[i].median < rounds[winner].median) winner = i;
+    if (held && !(rounds[winner].slowest < rounds[*held].fastest)) return *held;
+    return winner;
+}
+
 std::size_t settle_rounds(const std::vector<TeamChoice>& candidates, const SettleTrial& trial,
-                          LeftoverWorkers& leftover) {
+                          LeftoverWorkers& leftover, std::optional<std::size_t> held) {
     const std::size_t count = candidates.size();
     const bool all_park =
         std::all_of(candidates.begin(), candidates.end(), leftover_workers_can_park);
@@ -249,17 +298,28 @@ std::size_t settle_rounds(const std::vector<TeamChoice>& candidates, const Settl
             leftover.ran(candidates[i]);
         }
     }
-    std::size_t winner = 0;
-    double best = std::numeric_limits<double>::infinity();
+    std::vector<SettleRounds> timed(count);
     for (std::size_t i = 0; i < count; ++i) {
         std::sort(rounds[i].begin(), rounds[i].end());
-        const double median = rounds[i][rounds[i].size() / 2];
-        if (median < best) {
-            best = median;
-            winner = i;
-        }
+        timed[i] = {rounds[i].front(), rounds[i][rounds[i].size() / 2], rounds[i].back()};
     }
-    return winner;
+    return settle_pick(timed, held);
+}
+
+std::optional<std::size_t> settled_index(const std::vector<TeamChoice>& candidates,
+                                         const SettledTeam& settled) {
+    const auto at = std::find(candidates.begin(), candidates.end(), settled.team);
+    if (!settled.known() || at == candidates.end()) return std::nullopt;
+    return static_cast<std::size_t>(at - candidates.begin());
+}
+
+std::optional<std::size_t> settled_index(const std::vector<SplitShape>& contenders,
+                                         const SettledTeam& settled) {
+    const auto at = std::find_if(contenders.begin(), contenders.end(), [&](const SplitShape& s) {
+        return s.workers == settled.workers && s.threads == settled.team.threads;
+    });
+    if (!settled.known() || at == contenders.end()) return std::nullopt;
+    return static_cast<std::size_t>(at - contenders.begin());
 }
 
 std::vector<std::size_t> shapes_fewest_first(const std::vector<SplitShape>& contenders,
@@ -272,12 +332,13 @@ std::vector<std::size_t> shapes_fewest_first(const std::vector<SplitShape>& cont
     return order;
 }
 
-double settle_shape_seconds(const SplitShape& shape, int chunks,
+SettleRounds settle_shape_seconds(const SplitShape& shape, int chunks,
                             const std::function<std::function<void()>()>& make_shot) {
-    double per_shot = std::numeric_limits<double>::infinity();
+    SettleRounds per_shot;
     if (shape.workers > 1) {
         const std::vector<double> rounds = time_split(shape, SPLIT_ROUNDS, make_shot);
-        if (!rounds.empty()) per_shot = rounds[rounds.size() / 2];
+        if (!rounds.empty())
+            per_shot = {rounds.front(), rounds[rounds.size() / 2], rounds.back()};
     } else {
         try {
             std::function<void()> shot = make_shot();
@@ -285,12 +346,14 @@ double settle_shape_seconds(const SplitShape& shape, int chunks,
             std::array<double, SPLIT_ROUNDS> rounds;
             for (double& seconds : rounds) seconds = seconds_per_call(shot, calls);
             std::sort(rounds.begin(), rounds.end());
-            per_shot = rounds[rounds.size() / 2];
+            per_shot = {rounds.front(), rounds[rounds.size() / 2], rounds.back()};
         } catch (...) {
             // No figure: the run itself meets what the trial met.
         }
     }
-    return split_run_seconds(shape, chunks, per_shot);
+    return {split_run_seconds(shape, chunks, per_shot.fastest),
+            split_run_seconds(shape, chunks, per_shot.median),
+            split_run_seconds(shape, chunks, per_shot.slowest)};
 }
 
 }  // namespace detail

@@ -181,21 +181,23 @@ int TeamTable::window_bucket(const SvWork& work) const noexcept {
     return std::min(bucket, widest);
 }
 
-std::vector<TeamChoice> shortlist_of(const TeamChoice& kept, std::vector<TeamOffer> offers) {
+std::vector<TeamChoice> shortlist_of(const TeamChoice& kept, std::vector<TeamOffer> offers,
+                                     bool every) {
     std::vector<TeamChoice> out{kept};
     if (offers.empty()) return out;
     std::stable_sort(offers.begin(), offers.end(),
                      [](const TeamOffer& a, const TeamOffer& b) { return a.seconds < b.seconds; });
     const double limit = offers.front().seconds * SHORTLIST_RATIO;
     for (const TeamOffer& o : offers) {
-        if (out.size() >= SHORTLIST_MAX || !(o.seconds <= limit)) break;
+        if (!every && (out.size() >= SHORTLIST_MAX || !(o.seconds <= limit))) break;
         if (o.choice.threads == kept.threads && o.choice.layout == kept.layout) continue;
         out.push_back(o.choice);
     }
     return out;
 }
 
-std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t room_bytes) {
+std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t room_bytes,
+                                             bool every) {
     std::vector<TeamChoice> out;
     if (!costs_.unset()) return out;
     const TeamChoice kept = team(work, room_bytes);
@@ -203,7 +205,7 @@ std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t r
     std::lock_guard<std::mutex> lock(mutex_);
     const int m = window_bucket(work);
     if (m < 1 || m >= kAmplitudeBuckets) return out;
-    return shortlist_of(kept, offers_[static_cast<std::size_t>(m)]);
+    return shortlist_of(kept, offers_[static_cast<std::size_t>(m)], every);
 }
 
 double TeamTable::sweep_seconds(const SvWork& work, std::uint64_t room_bytes) {

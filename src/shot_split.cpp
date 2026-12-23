@@ -284,7 +284,8 @@ std::vector<SplitShape> split_contenders(const SplitQuery& query) {
                      [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<SplitShape> out;
     for (const auto& [seconds, shape] : ranked)
-        if (out.size() < kContenderMax && seconds <= kContenderRatio * ranked.front().first)
+        if (query.every ||
+            (out.size() < kContenderMax && seconds <= kContenderRatio * ranked.front().first))
             out.push_back(shape);
     return out;
 }
