@@ -232,6 +232,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_state_sampler.cpp
     test_v11321_expectation.cpp
     test_v11321_fusion.cpp
+    test_v11321_dm_kernels.cpp
     v11321_helpers.cpp
 )
 
