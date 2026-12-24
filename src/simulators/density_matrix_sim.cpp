@@ -673,8 +673,7 @@ double DensityMatrix::expectation_value_sparse(const SparsePauliOp& hamiltonian)
     // positions. The i^{#Y} factor is a per-term constant
     // folded into the coefficient (same trick as SparsePauliOp to_matrix), the
     // per-row sign is one popcount parity, and the row loop is a reduction in
-    // fixed segments (dm_pauli_term_trace) — replacing the per-row
-    // z_bits/y_bits vector walks.
+    // fixed segments (dm_pauli_term_trace).
     double result = 0.0;
     for (const auto& term : hamiltonian.terms) {
         // Project convention (docs/Architecture.md "Conventions"): Pauli

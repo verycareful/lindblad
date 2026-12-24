@@ -43,10 +43,11 @@ enum class SimType {
 
 **AUTO selection heuristic** (implementation-dependent):
 
-- If `noise_model.channels` is non-empty → `DENSITY_MATRIX`
-- Else if circuit uses only Clifford gates (H, S, CNOT, X, Y, Z, M) → `CLIFFORD`
-- Else if circuit depth > threshold and n_qubits > threshold → `MPS`
-- Else → `STATEVECTOR` (default)
+- If the noise model is not ideal (`NoiseModel::is_ideal()` is false) → `DENSITY_MATRIX`
+- Else if the tableau can run every instruction (`CliffordSimulator::is_clifford`,
+  which accepts rotations by multiples of π/2) → `CLIFFORD`
+- Else if the circuit has more than 20 qubits → `MPS`, whatever its depth
+- Else → `STATEVECTOR`
 
 ## `Config` Structure
 
