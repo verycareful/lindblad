@@ -219,6 +219,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_shot_model.cpp
     test_v11321_sv_shots.cpp
     test_v11321_dm_shots.cpp
+    test_v11321_clifford_shots.cpp
     v11321_helpers.cpp
 )
 
