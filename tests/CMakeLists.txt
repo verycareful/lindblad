@@ -215,6 +215,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_shot_rng.cpp
     test_v11321_shot_chunks.cpp
     test_v11321_shot_counts.cpp
+    test_v11321_shot_team.cpp
     v11321_helpers.cpp
 )
 
