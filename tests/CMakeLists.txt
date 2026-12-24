@@ -238,6 +238,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_threading_costs.cpp
     test_v11321_team_model.cpp
     test_v11321_dm_team.cpp
+    test_v11321_execution_report.cpp
     v11321_helpers.cpp
 )
 
