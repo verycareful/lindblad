@@ -414,8 +414,8 @@ TEST(V11321SettleRunsUnsupported, ANamedTeamLeavesNothingToSettleForTheSampling)
 TYPED_TEST(V11321SettleRuns, AdaptiveWeighsAgainAndLeavesTheOtherModesTeam) {
     constexpr int kShots = 108;
     const QuantumCircuit qc = measured_at_the_end(this->width_);
-    TypeParam first_call = simulator<TypeParam>(TeamSettling::FirstCall);
-    if constexpr (std::is_same_v<TypeParam, Sv>) first_call.options.fusion_enable = true;
+    // The two differ in their mode and in nothing else.
+    const TypeParam first_call = simulator<TypeParam>(TeamSettling::FirstCall);
     const auto settled = first_call.run(qc, kShots, kSeed, {});
     ASSERT_EQ(name_of(settled.execution.team_settling), "SettledNow");
     const int team = team_of(first_call.run(qc, kShots, kSeed, {}).execution);

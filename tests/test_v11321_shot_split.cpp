@@ -87,6 +87,10 @@ std::set<std::size_t> allowed_processors() {
     return out;
 }
 
+// As the process started: a mask read in a test would already be the narrow one
+// if a run before it had left this thread bound.
+const std::set<std::size_t> kStartingMask = allowed_processors();
+
 // Why the machine cannot show a split; empty when it can. Asked of the
 // operating system and of OpenMP, not of the placement under test.
 std::string no_split_here() {
@@ -94,11 +98,10 @@ std::string no_split_here() {
     if (omp_get_proc_bind() != omp_proc_bind_false)
         return "the caller binds OpenMP's threads";
     if (omp_get_max_threads() < 4) return "fewer than four threads";
-    const std::set<std::size_t> allowed = allowed_processors();
     int domains = 0;
     for (const auto& domain : hw::llc_domains())
         domains += std::count_if(domain.begin(), domain.end(),
-                                 [&](std::size_t p) { return allowed.contains(p); }) >= 2;
+                                 [&](std::size_t p) { return kStartingMask.contains(p); }) >= 2;
     return domains < 2 ? "fewer than two L3 domains of two processors" : "";
 #else
     return "no thread placement on this platform";
@@ -204,7 +207,6 @@ protected:
 };
 
 TEST_F(V11321ShotSplit, EveryWorkerRunsOnceWithATeamOfItsOwn) {
-    const std::set<std::size_t> before = allowed_processors();
     {
         const detail::ScopedPlacement placement(ThreadPlacement::Auto);
         ASSERT_TRUE(placement.placed());
@@ -268,7 +270,7 @@ TEST_F(V11321ShotSplit, EveryWorkerRunsOnceWithATeamOfItsOwn) {
             }
         }
     }
-    EXPECT_EQ(allowed_processors(), before);
+    EXPECT_EQ(allowed_processors(), kStartingMask);
 }
 
 TEST_F(V11321ShotSplit, RoundsAreTimedOnEveryWorkerAtOnce) {
@@ -340,11 +342,23 @@ SplitQuery made_up_query(int width, std::atomic<int>* sweeps = nullptr) {
     return q;
 }
 
+// One run's question, under a placement of its own: a call whose threads gave way
+// to other work times nothing until it ends.
+std::vector<SplitShape> ask(const SplitQuery& q) {
+    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
+    EXPECT_TRUE(placement.placed());
+    return detail::split_contenders(q);
+}
+SplitShape ask_for_shape(const SplitQuery& q) {
+    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
+    return detail::split_shape(q);
+}
+
 // Asks until the shapes could be timed, which other work can put off.
 std::vector<SplitShape> contenders_of(const SplitQuery& q) {
     const auto t0 = Clock::now();
     std::vector<SplitShape> out;
-    while ((out = detail::split_contenders(q)).empty() && Clock::now() - t0 < kPatience) {
+    while ((out = ask(q)).empty() && Clock::now() - t0 < kPatience) {
     }
     return out;
 }
@@ -355,29 +369,25 @@ TEST_F(V11321ShotSplit, WithoutPlacementOrShotsToShareThereIsNoSplit) {
     std::atomic<int> sweeps{0};
     const SplitQuery q = made_up_query(1000, &sweeps);
     EXPECT_TRUE(detail::split_contenders(q).empty()) << "no placement in force";
-    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
-    ASSERT_TRUE(placement.placed());
     SplitQuery one = q;
     one.chunks = 1;
-    EXPECT_TRUE(detail::split_contenders(one).empty());
+    EXPECT_TRUE(ask(one).empty());
     SplitQuery unknown = q;
     unknown.one_team_seconds = 0.0;
-    EXPECT_TRUE(detail::split_contenders(unknown).empty()) << "nothing to compare with";
+    EXPECT_TRUE(ask(unknown).empty()) << "nothing to compare with";
     SplitQuery small = q;
     small.state_bytes = 16;
-    EXPECT_TRUE(detail::split_contenders(small).empty()) << "shots go one to a thread";
+    EXPECT_TRUE(ask(small).empty()) << "shots go one to a thread";
     SplitQuery cramped = q;
     cramped.scratch_bytes = 1024;
     cramped.room_bytes = 1024;
     cramped.named = 2;
-    EXPECT_TRUE(detail::split_contenders(cramped).empty()) << "no room for the sweeps' states";
-    EXPECT_FALSE(detail::split_shape(cramped).split());
+    EXPECT_TRUE(ask(cramped).empty()) << "no room for the sweeps' states";
+    EXPECT_FALSE(ask_for_shape(cramped).split());
     EXPECT_EQ(sweeps.load(), 0) << "timed though nothing was to be split";
 }
 
 TEST_F(V11321ShotSplit, TheFastestShapeComesFirst) {
-    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
-    ASSERT_TRUE(placement.placed());
     const int limit = static_cast<int>(hw::available_threads());
     SplitQuery q = made_up_query(1001);
     // One team takes a second a sweep: every split beats it by hundreds.
@@ -388,7 +398,7 @@ TEST_F(V11321ShotSplit, TheFastestShapeComesFirst) {
         EXPECT_TRUE(s.split()) << s.workers << "x" << s.threads;
         EXPECT_LE(s.workers * s.threads, limit);
     }
-    EXPECT_EQ(pairs({detail::split_shape(q)}), pairs({slow_team.front()}));
+    EXPECT_EQ(pairs({ask_for_shape(q)}), pairs({slow_team.front()}));
     // Every shape timed, for a circuit weighed again: the same ones first, the
     // single team among them.
     q.every = true;
@@ -404,12 +414,10 @@ TEST_F(V11321ShotSplit, TheFastestShapeComesFirst) {
     q.every = false;
     q.one_team_seconds = 1e-9;
     EXPECT_EQ(pairs(contenders_of(q)), (std::vector<std::pair<int, int>>{{1, 1}}));
-    EXPECT_FALSE(detail::split_shape(q).split());
+    EXPECT_FALSE(ask_for_shape(q).split());
 }
 
 TEST_F(V11321ShotSplit, ANamedTeamHasItsNumberOfShots) {
-    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
-    ASSERT_TRUE(placement.placed());
     const int limit = static_cast<int>(hw::available_threads());
     SplitQuery q = made_up_query(1002);
     q.named = 2;
@@ -428,12 +436,10 @@ TEST_F(V11321ShotSplit, ANamedTeamHasItsNumberOfShots) {
         EXPECT_TRUE(lone) << "one kernel thread each is a shape too";
     }
     q.chunks = 1;
-    EXPECT_TRUE(detail::split_contenders(q).empty());
+    EXPECT_TRUE(ask(q).empty());
 }
 
 TEST_F(V11321ShotSplit, TheShapesAreTimedOnceTheRunsHavePaidForIt) {
-    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
-    ASSERT_TRUE(placement.placed());
     std::atomic<int> sweeps{0};
     SplitQuery q = made_up_query(1003, &sweeps);
     q.at_once = false;
@@ -441,27 +447,25 @@ TEST_F(V11321ShotSplit, TheShapesAreTimedOnceTheRunsHavePaidForIt) {
     // Each run is a second long, and each shape's three rounds and warm-up take
     // four sweeps of a second by the estimate: four runs cannot have paid.
     for (int run = 0; run < 4; ++run) {
-        EXPECT_TRUE(detail::split_contenders(q).empty()) << run;
+        EXPECT_TRUE(ask(q).empty()) << run;
         EXPECT_EQ(sweeps.load(), 0) << run;
     }
     const auto t0 = Clock::now();
     std::vector<SplitShape> shapes;
-    while (shapes.empty() && Clock::now() - t0 < kPatience) shapes = detail::split_contenders(q);
+    while (shapes.empty() && Clock::now() - t0 < kPatience) shapes = ask(q);
     ASSERT_FALSE(shapes.empty());
     // Kept for the process: asked again, nothing is timed.
     const int timed = sweeps.load();
     EXPECT_GT(timed, 0);
-    EXPECT_EQ(pairs(detail::split_contenders(q)), pairs(shapes));
+    EXPECT_EQ(pairs(ask(q)), pairs(shapes));
     EXPECT_EQ(sweeps.load(), timed);
 }
 
 TEST_F(V11321ShotSplit, AShapeThatCouldNotBeTimedIsAskedAgain) {
-    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
-    ASSERT_TRUE(placement.placed());
     SplitQuery q = made_up_query(1004);
     const auto works = q.make_sweep;
     q.make_sweep = []() -> std::function<void()> { throw std::runtime_error("no state"); };
-    EXPECT_TRUE(detail::split_contenders(q).empty());
+    EXPECT_TRUE(ask(q).empty());
     q.make_sweep = works;
     EXPECT_FALSE(contenders_of(q).empty());
 }
@@ -674,14 +678,19 @@ TYPED_TEST(V11321SplitRuns, EveryMemoryPolicyKeepsTheResults) {
     for (const ShotMemory memory :
          {ShotMemory::Shrink, ShotMemory::SerialIfShort, ShotMemory::FixedShare}) {
         for (const std::uint64_t states : {2u, 4u, 6u}) {
-            Shots s;
-            s.memory = memory;
-            s.cap_mb = states * mb + 2;
-            const auto got = sim.run(qc, kRun, kSeed, s);
-            SCOPED_TRACE(std::string(to_string(memory)) + ", room for " + std::to_string(states) +
-                         " states, ran " + shape_of(got.execution));
-            v11321::expect_same_run(got, want);
-            EXPECT_LE(static_cast<std::uint64_t>(got.execution.shot_threads), states);
+            for (const int k : {0, 4}) {
+                // A named team is held to its number by FixedShare, and refused.
+                if (k > 0 && memory == ShotMemory::FixedShare) continue;
+                Shots s = team_of(k);
+                s.memory = memory;
+                s.cap_mb = states * mb + 2;
+                const auto got = sim.run(qc, kRun, kSeed, s);
+                SCOPED_TRACE(std::string(to_string(memory)) + ", team " + std::to_string(k) +
+                             ", room for " + std::to_string(states) + " states, ran " +
+                             shape_of(got.execution));
+                v11321::expect_same_run(got, want);
+                EXPECT_LE(static_cast<std::uint64_t>(got.execution.shot_threads), states);
+            }
         }
     }
     Shots exact = team_of(2);
@@ -741,7 +750,6 @@ TYPED_TEST(V11321SplitRuns, WithoutRoomForTheTrialTheShapeIsNotSettled) {
 TYPED_TEST(V11321SplitRuns, AFailingShotLeavesTheSerialRecordAndTheCallersMask) {
     // Under FirstCall the trial meets the failing shot as well, and leaves it to
     // the run to report.
-    const std::set<std::size_t> before = allowed_processors();
     const QuantumCircuit qc = poisoned_now_and_then(this->n_);
     constexpr int kRun = 40;
     for (const TeamSettling mode : {TeamSettling::Auto, TeamSettling::FirstCall}) {
@@ -759,7 +767,7 @@ TYPED_TEST(V11321SplitRuns, AFailingShotLeavesTheSerialRecordAndTheCallersMask) 
             const auto got = failing(k);
             ASSERT_TRUE(got.has_value());
             v11321::expect_same_record(*got, *want);
-            EXPECT_EQ(allowed_processors(), before);
+            EXPECT_EQ(allowed_processors(), kStartingMask);
         }
     }
 }
@@ -788,12 +796,11 @@ TYPED_TEST(V11321SplitRuns, AnObserverSeesOneShotThreadsRun) {
 }
 
 TYPED_TEST(V11321SplitRuns, TheCallersMaskComesBack) {
-    const std::set<std::size_t> before = allowed_processors();
     const QuantumCircuit qc = walked_shot_by_shot(this->n_);
     const TypeParam sim = simulator<TypeParam>(TeamSettling::FirstCall);
     for (const int k : {0, 2, 4}) {
         (void)sim.run(qc, kShots<TypeParam>, kSeed, team_of(k));
-        EXPECT_EQ(allowed_processors(), before) << "team " << k;
+        EXPECT_EQ(allowed_processors(), kStartingMask) << "team " << k;
     }
     // OpenMP's workers stay where the runs bound them, until a region that is
     // not placed gives them the whole mask back.
@@ -803,7 +810,7 @@ TYPED_TEST(V11321SplitRuns, TheCallersMaskComesBack) {
 #pragma omp parallel
     {
         detail::enter_region(region);
-        if (allowed_processors() != before) ++held;
+        if (allowed_processors() != kStartingMask) ++held;
     }
     EXPECT_EQ(held.load(), 0) << "threads of an unplaced region are still bound";
 }

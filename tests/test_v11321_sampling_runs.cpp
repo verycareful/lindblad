@@ -263,8 +263,9 @@ TEST_F(V11321SamplingTeam, AdaptiveSearchesAgainFromTheSettledTeam) {
     EXPECT_STATUS(structure.run(narrow_is_fast).sampling_settling, S::Pending);
     EXPECT_STATUS(structure.settle(narrow_is_fast).sampling_settling, S::SettledNow);
     EXPECT_STATUS(structure.run(narrow_is_fast).sampling_settling, S::Settled);
-    // A run far longer than twenty times the search makes the next one due.
-    const auto endless = [](int) { return 1e9; };
+    // A run far longer than twenty times the search makes the next one due. The
+    // search took every run's time, those that did not count included.
+    const auto endless = [](int) { return 1e15; };
     EXPECT_STATUS(structure.run(endless).sampling_settling, S::Settled);
     const ExecutionReport again = structure.run(narrow_is_fast);
     EXPECT_STATUS(again.sampling_settling, S::Pending);

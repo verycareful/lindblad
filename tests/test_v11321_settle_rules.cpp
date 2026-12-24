@@ -733,6 +733,19 @@ TEST(V11321SettleRules, TheRoundsWeighTheScaledTimes) {
     }
 }
 
+TEST(V11321SettleRules, TheRoundsKeepAHeldTeamOnATie) {
+    // At a scale of 0 every round of every candidate takes nothing.
+    const std::vector<TeamChoice> candidates = packed({1, 1, 1});
+    SettleTrial trial;
+    trial.select = [](std::size_t) {};
+    trial.call = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+    trial.scale.assign(candidates.size(), 0.0);
+    LeftoverWorkers leftover;
+    EXPECT_EQ(settle_rounds(candidates, trial, leftover, std::nullopt), 0u);
+    EXPECT_EQ(settle_rounds(candidates, trial, leftover, 1), 1u);
+    EXPECT_EQ(settle_rounds(candidates, trial, leftover, 2), 2u);
+}
+
 TEST(V11321SettleRules, ShapesAreTakenFewestThreadsFirst) {
     const TeamChoice one_team{12, TeamLayout::Packed};
     EXPECT_EQ(shape_threads({1, 1}, one_team), 12) << "{1, 1} is the single team";
