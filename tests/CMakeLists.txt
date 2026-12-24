@@ -325,6 +325,7 @@ gtest_discover_tests(lindblad_tests PROPERTIES LABELS "lindblad")
 add_executable(lindblad_process_tests
     test_v11321_process.cpp
     test_v11321_hw_parser.cpp
+    test_v11321_settle_runs.cpp
     v11311_failed_run_env.cpp
     v11321_helpers.cpp
     $<TARGET_OBJECTS:lindblad_banner_obj>
