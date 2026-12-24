@@ -33,6 +33,7 @@
 #include <typeinfo>
 
 #include "v11261_observation_oracle.hpp"
+#include "v11321_helpers.hpp"
 
 #include "lindblad/circuit.hpp"
 #include "lindblad/observation.hpp"
@@ -396,6 +397,9 @@ TEST(V11261Knobs, KeepBindsAnchorsToTheFusedCircuit) {
     StatevectorSimulator::Options options;
     options.fusion_enable = true;
     options.fusion_threshold = 2;
+    // Costs under which merging pays, so the plan does not depend on this
+    // machine's timings.
+    options.fusion_costs = v11321::merging_costs();
 
     RunPlan plan;
     plan.options.fusion = RunPlan::Options::Fusion::Keep;
@@ -419,6 +423,9 @@ TEST(V11261Knobs, ALabelFusionAbsorbedFailsTheRunUnderKeep) {
     StatevectorSimulator::Options options;
     options.fusion_enable = true;
     options.fusion_threshold = 2;
+    // Costs under which merging pays, so the plan does not depend on this
+    // machine's timings.
+    options.fusion_costs = v11321::merging_costs();
 
     QuantumCircuit qc = layered_circuit();
     label_instruction(qc, 2, "absorbed");
