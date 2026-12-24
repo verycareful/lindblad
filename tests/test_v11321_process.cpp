@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -294,6 +295,28 @@ TEST(V11321Process, AScopedAffinityHoldsAndRestoresTheMask) {
 #else
     EXPECT_FALSE(v11321::ScopedAffinity({0}).ok());
 #endif
+}
+
+// =============================================================================
+// The longest run
+// =============================================================================
+
+TEST(V11321Process, CliffordCountsIntMaxShots) {
+    // Every int is a legal shot count, the largest included: a chunk sum that
+    // passes it in 32 bits would lose shots. A Bell pair, so both outcomes are
+    // drawn and no other is.
+    constexpr int kShots = std::numeric_limits<int>::max();
+    QuantumCircuit bell(2, 2);
+    bell.h(0).cx(0, 1).measure(0, 0).measure(1, 1);
+    const auto counts = CliffordSimulator().run(bell, kShots, 7).counts;
+    std::int64_t total = 0;
+    for (const auto& [bits, count] : counts) {
+        EXPECT_TRUE(bits == "00" || bits == "11") << bits;
+        EXPECT_GT(count, 0) << bits;
+        total += count;
+    }
+    EXPECT_EQ(counts.size(), 2u);
+    EXPECT_EQ(total, kShots);
 }
 
 // =============================================================================
