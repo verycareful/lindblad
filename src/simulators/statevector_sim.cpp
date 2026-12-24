@@ -811,6 +811,47 @@ bool sv_fusion_costs_cached(int n, int max_k, FusionCalibration calibration) {
     return it != sv_fusion_cost_cache().end() && it->second.widest >= max_k;
 }
 
+// Whether some H pass is on record for a run of n qubits under the calling
+// thread's limits, so that sv_fusion_h_estimate times nothing.
+bool sv_fusion_h_known(int n, FusionCalibration calibration) {
+    int m = 0;
+    const FusionCostKey key = sv_fusion_key(n, calibration, &m);
+    std::lock_guard<std::mutex> lock(sv_fusion_cost_mutex());
+    const auto it = sv_fusion_cost_cache().find(key);
+    return it != sv_fusion_cost_cache().end() &&
+           (it->second.h_seconds > 0.0 || it->second.h_quick_seconds > 0.0);
+}
+
+// Prices a plan on one thread while it lives, for a run whose shots go one to
+// a thread: each block and each gate it replaces then run on that thread
+// alone, whatever team the state's size would give a single walk. Under a team
+// model the pin says so, and the model's own pin comes back at the end; without
+// one, a thread cap does.
+constexpr detail::TeamChoice kLoneThread{1, detail::TeamLayout::Packed};
+class ScopedLoneThreadPricing {
+public:
+    explicit ScopedLoneThreadPricing(bool on) {
+        if (!on) return;
+        if (detail::t_team_model != nullptr) {
+            model_ = detail::t_team_model;
+            keep_ = model_->run_choice();
+            model_->set_run_choice(kLoneThread);
+        } else {
+            cap_.emplace(1, "StatevectorSimulator::run");
+        }
+    }
+    ~ScopedLoneThreadPricing() {
+        if (model_ != nullptr) model_->set_run_choice(keep_);
+    }
+    ScopedLoneThreadPricing(const ScopedLoneThreadPricing&) = delete;
+    ScopedLoneThreadPricing& operator=(const ScopedLoneThreadPricing&) = delete;
+
+private:
+    detail::TeamModel* model_ = nullptr;
+    detail::TeamChoice keep_{};
+    std::optional<detail::ScopedThreadCap> cap_;
+};
+
 // One H pass over a state of n qubits, from an H pass over 2^m amplitudes: the
 // passes are bandwidth-bound where the state is large and the time is
 // proportional to the amplitudes.
@@ -1317,10 +1358,11 @@ struct SvPlan {
 //   fuse             = fusion is enabled and some stretch holds a pair
 //   engagement_named = Options::fusion_threshold > 0
 //   runs             = how often the plan's stretches run (FusionRuns)
+//   lone_threads     = the run's shots go one to a thread, which prices the plan
 //   work             = the run's working state, written only by measurements
 SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, bool fuse,
-                     bool engagement_named, const FusionRuns& runs, Statevector& work,
-                     PhaseClock& clock) {
+                     bool engagement_named, const FusionRuns& runs, bool lone_threads,
+                     Statevector& work, PhaseClock& clock) {
     using Clock = std::chrono::steady_clock;
     const StatevectorSimulator::Options& options = sim.options;
     SvPlan out;
@@ -1328,8 +1370,18 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
     std::optional<FusionPricing> pricing;
     if (fuse && fusion_costs.unset()) {
         const auto c0 = Clock::now();
+        const ScopedLoneThreadPricing one_thread(lone_threads);
+        // Sizing the shot team may have woken every thread just now, and
+        // workers still spinning would slow the one thread being timed.
+        std::optional<detail::LeftoverWorkers> leftover;
+        const auto quiet = [&] {
+            if (!lone_threads) return;
+            if (!leftover) leftover.emplace();
+            (void)leftover->clear_for(kLoneThread);
+        };
         bool used = false;
         if (!engagement_named) {
+            if (!sv_fusion_h_known(circuit.n_qubits, options.fusion_calibration)) quiet();
             const double h_estimate = sv_fusion_h_estimate(
                 circuit.n_qubits, options.fusion_calibration, work.real_parts, work.imag_parts,
                 &used);
@@ -1339,6 +1391,7 @@ SvPlan sv_build_plan(StatevectorSimulator& sim, const QuantumCircuit& circuit, b
         if (fuse) {
             const bool cached = sv_fusion_costs_cached(circuit.n_qubits, options.fusion_max_qubit,
                                                        options.fusion_calibration);
+            if (!cached) quiet();
             used = false;
             const FusionMeasure measure = sv_fusion_costs(
                 circuit.n_qubits, options.fusion_max_qubit, options.fusion_calibration,
@@ -1531,6 +1584,21 @@ struct ShotTrial {
     bool reuse;  // each shot starts from a prefix snapshot
 };
 
+// Whether a shape runs its shots one to a thread, several at a time.
+bool sv_lone_threads(const detail::SplitShape& shape) {
+    return shape.workers > 1 && shape.threads == 1;
+}
+
+// How often a per-shot run's plan runs, as FusionRuns counts it, with `workers`
+// shots side by side: a block composed once saves its passes in as many shots
+// as one worker runs.
+FusionRuns sv_shot_runs(int shots, int workers, bool prefix_once) {
+    FusionRuns runs;
+    runs.after = std::ceil(static_cast<double>(shots) / workers);
+    runs.prefix = prefix_once ? 1.0 : runs.after;
+    return runs;
+}
+
 // What settling a per-shot run's shape costs, for SettleRegistry::ticket, with
 // the teams whose fusion costs are still to be measured.
 detail::SettleCostInputs sv_split_cost(const QuantumCircuit& circuit,
@@ -1546,9 +1614,11 @@ detail::SettleCostInputs sv_split_cost(const QuantumCircuit& circuit,
         const detail::TeamChoice team =
             shape.split() ? detail::TeamChoice{shape.threads, detail::TeamLayout::Packed} : one_team;
         model.set_run_choice(team);
+        const ScopedLoneThreadPricing one_thread(sv_lone_threads(shape));
+        const detail::TeamChoice priced = model.run_choice();
         if (measures_costs && !sv_fusion_costs_cached(circuit.n_qubits, options.fusion_max_qubit,
                                                       options.fusion_calibration))
-            uncalibrated.insert(detail::encode_cell(team.threads, team.layout));
+            uncalibrated.insert(detail::encode_cell(priced.threads, priced.layout));
     }
     model.set_run_choice(keep);
     in.uncalibrated = uncalibrated.size();
@@ -1561,17 +1631,16 @@ struct SplitOutcome {
     double calibration_seconds = 0.0;
 };
 
-// The team that prices a shape's plan and runs its prefix, and how often the
-// plan's stretches run under it: a block composed once saves its passes in as
-// many shots as one worker runs. {1, 1} and a named team of one thread each
-// take the state size's own team.
+// The team that runs a shape's prefix, and how often the plan's stretches run
+// under it. {1, 1} and a named team of one thread each take the state size's
+// own team. It prices the plan too, except where the shots go one to a thread
+// (sv_lone_threads): sv_build_plan prices those on one.
 void sv_pin_shape(const detail::SplitShape& shape, detail::TeamChoice one_team, int shots,
                   bool prefix_once, detail::TeamModel& model, FusionRuns& runs) {
     model.set_run_choice(shape.split()
                              ? detail::TeamChoice{shape.threads, detail::TeamLayout::Packed}
                              : one_team);
-    runs.after = std::ceil(static_cast<double>(shots) / (shape.split() ? shape.workers : 1));
-    runs.prefix = prefix_once ? 1.0 : runs.after;
+    runs = sv_shot_runs(shots, shape.workers, prefix_once);
 }
 
 // Settles a per-shot run's shape among `contenders`: each one's plan is built
@@ -1603,7 +1672,8 @@ SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& ci
         sv_pin_shape(shape, one_team, trial.shots, prefix_once, model, runs);
         const detail::TeamChoice whole{detail::shape_threads(shape, one_team), detail::TeamLayout::Spread};
         leftover.clear_for(whole);
-        plans[i] = sv_build_plan(sim, circuit, fuse, engagement_named, runs, work, clock);
+        plans[i] = sv_build_plan(sim, circuit, fuse, engagement_named, runs, sv_lone_threads(shape),
+                                 work, clock);
         out.calibration_seconds = std::max(out.calibration_seconds, plans[i].calibration_seconds);
         const QuantumCircuit& exec = plans[i].fused ? *plans[i].fused : circuit;
         const std::size_t first = trial.reuse ? sv_prefix_end(exec) : 0;
@@ -1656,7 +1726,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
         cand[i].choice = candidates[i];
         model.set_run_choice(candidates[i]);
         leftover.clear_for(candidates[i]);
-        cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, work, clock);
+        cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, false, work, clock);
         leftover.ran(candidates[i]);
         out.calibration_seconds = std::max(out.calibration_seconds, cand[i].plan.calibration_seconds);
         cand[i].sample =
@@ -1737,6 +1807,16 @@ static std::size_t sv_shot_work(std::size_t dim, std::size_t instructions) {
     return static_cast<std::size_t>(detail::saturating_add(
         detail::saturating_mul(static_cast<std::uint64_t>(dim), passes),
         detail::flat_work(dim).grain_work));
+}
+
+// Whether every observer of the plan can be cloned, as a shot team needs
+// (ObservationRunner::forkable, which has no answer until the plan is resolved
+// against the circuit that runs).
+static bool sv_observers_clone(const RunPlan& plan) {
+    const auto& attached = plan.observations.attachments();
+    return std::all_of(attached.begin(), attached.end(), [](const auto& a) {
+        return a.observer != nullptr && a.observer->clone() != nullptr;
+    });
 }
 
 // Every field of Options, for a failed run's record.
@@ -2078,6 +2158,45 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             }
         }
 
+        // What sizes the shot team (shot_loop.hpp) for shots of `instructions`
+        // passes each: asked before the plan is built, to price it, and again
+        // for the plan that runs.
+        //   snapshot    = the run holds a prefix snapshot
+        //   serial_only = an observer cannot follow the shots across threads
+        const std::uint64_t state_bytes = detail::complex_bytes(dim_bound);
+        // Decided once per run: it reads the machine's available memory, which
+        // takes tens of microseconds.
+        std::optional<bool> snapshot_fits;
+        const auto takes_snapshot = [&](bool watched) {
+            if (watched || shots <= 1) return false;
+            if (!snapshot_fits)
+                snapshot_fits = detail::take_prefix_snapshot(
+                    options.prefix_reuse, state_bytes, detail::saturating_mul(2, state_bytes),
+                    options.max_memory_mb);
+            return *snapshot_fits;
+        };
+        const auto shot_request = [&](std::size_t instructions, bool snapshot, bool serial_only) {
+            detail::ShotTeamRequest request;
+            request.entry_point = "StatevectorSimulator::run";
+            request.modelled = options.min_amplitudes_per_thread == 0;
+            request.costs = &options.threading_costs;
+            request.key_bits = has_measure ? n_clbits : circuit.n_qubits;
+            request.max_parallel_shots = options.max_parallel_shots;
+            request.memory = options.shot_memory;
+            request.min_cached_states = options.shot_team_min_cached_states;
+            request.cap_bytes = cap_bytes;
+            request.held_bytes = detail::saturating_add(footprint, snapshot ? state_bytes : 0);
+            request.per_thread_bytes = state_bytes;
+            request.work_per_shot = sv_shot_work(static_cast<std::size_t>(dim_bound), instructions);
+            request.serial_only = serial_only;
+            request.split = split;
+            return request;
+        };
+
+        // The team asked for before the plan is built. It stands for an
+        // unobserved run that executes the circuit as written.
+        std::optional<detail::ShotTeam> asked_team;
+
         bool fresh = false;
         if (!sv_work || sv_work->n_qubits != circuit.n_qubits) {
             sv_work = std::make_unique<Statevector>(circuit.n_qubits, options.qubit_limit);
@@ -2118,8 +2237,25 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 built = std::move(settled.plan);
             }
         } else {
-            built = sv_build_plan(*this, circuit, fuse, engagement_named, fusion_runs, *sv_work,
-                                  clock);
+            // The team the shots get, asked with the circuit as written: the
+            // plan it prices can only take instructions away. Shots that go
+            // one to a thread price the plan on one thread. Set costs are the
+            // caller's, with nothing left to price.
+            int lone_shots = 1;
+            if (per_shot && fuse && options.fusion_costs.unset() && !split.split()) {
+                const bool snapshot = takes_snapshot(observed);
+                const bool one_walker = observed && !sv_observers_clone(plan);
+                asked_team = detail::shot_team(
+                    shot_request(circuit.instructions.size() -
+                                     (snapshot ? sv_prefix_end(circuit) : 0),
+                                 snapshot, one_walker),
+                    detail::chunk_shots(shots));
+                lone_shots = asked_team->threads;
+            }
+            if (lone_shots > 1)
+                fusion_runs = sv_shot_runs(shots, lone_shots, fusion_runs.prefix == 1.0);
+            built = sv_build_plan(*this, circuit, fuse, engagement_named, fusion_runs,
+                                  lone_shots > 1, *sv_work, clock);
             if (settle_key)
                 detail::SettleRegistry::instance().charge_calibration(*settle_key,
                                                                       built.calibration_seconds);
@@ -2211,36 +2347,20 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             result.counts.clear();
             runner->begin_run(circuit.n_qubits, shots);
             const bool observed_run = runner->active();
-            const char* const ctx = "StatevectorSimulator::run";
 
-            const std::uint64_t state_bytes = detail::complex_bytes(sv_work->dim);
-            const bool reuse =
-                !observed_run && shots > 1 &&
-                detail::take_prefix_snapshot(options.prefix_reuse, state_bytes,
-                                             detail::saturating_mul(2, state_bytes),
-                                             options.max_memory_mb);
+            const bool reuse = takes_snapshot(observed_run);
             std::size_t prefix_end = 0;
             if (reuse) prefix_end = sv_prefix_end(*exec);
 
             // The team, sized before any shot runs, so a refusal comes before
             // the first gate. Every extra shot thread holds one more state.
             const detail::ShotChunks chunks = detail::chunk_shots(shots);
-            detail::ShotTeamRequest request;
-            request.entry_point = ctx;
-            request.modelled = options.min_amplitudes_per_thread == 0;
-            request.costs = &options.threading_costs;
-            request.key_bits = has_measure ? n_clbits : circuit.n_qubits;
-            request.max_parallel_shots = options.max_parallel_shots;
-            request.memory = options.shot_memory;
-            request.min_cached_states = options.shot_team_min_cached_states;
-            request.cap_bytes = cap_bytes;
-            request.held_bytes = detail::saturating_add(footprint, reuse ? state_bytes : 0);
-            request.per_thread_bytes = state_bytes;
-            request.work_per_shot = sv_shot_work(sv_work->dim,
-                                                 exec->instructions.size() - prefix_end);
-            request.serial_only = observed_run && !runner->forkable();
-            request.split = split;
-            const detail::ShotTeam team = detail::shot_team(request, chunks);
+            const detail::ShotTeamRequest request =
+                shot_request(exec->instructions.size() - prefix_end, reuse,
+                             observed_run && !runner->forkable());
+            const detail::ShotTeam team = asked_team && !built.fused && !observed
+                                              ? *asked_team
+                                              : detail::shot_team(request, chunks);
             // Without its split (an observer that cannot fork, or memory for
             // one state only) the run takes the state size's own team.
             if (split.split() && team.kernel_threads <= 1) model->set_run_choice(shortlist.front());
