@@ -328,6 +328,7 @@ add_executable(lindblad_process_tests
     test_v11321_hw_parser.cpp
     test_v11321_settle_runs.cpp
     test_v11321_sampling_runs.cpp
+    test_v11321_shot_split.cpp
     v11311_failed_run_env.cpp
     v11321_helpers.cpp
     $<TARGET_OBJECTS:lindblad_banner_obj>
