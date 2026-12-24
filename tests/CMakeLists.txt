@@ -227,6 +227,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_observer_failure.cpp
     test_v11321_sv_loops.cpp
     test_v11321_portable_lanes.cpp
+    test_v11321_sv_kernels.cpp
     v11321_helpers.cpp
 )
 
