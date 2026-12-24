@@ -239,6 +239,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_team_model.cpp
     test_v11321_dm_team.cpp
     test_v11321_execution_report.cpp
+    test_v11321_phase_times.cpp
     v11321_helpers.cpp
 )
 
