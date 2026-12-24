@@ -169,10 +169,14 @@ std::string error_text(const std::exception_ptr& error) {
 // =============================================================================
 
 TEST(V11321ShotChunks, ChunksCoverEveryShotOnce) {
+    // Up to kMax - kRoundUp the sum that rounds a chunk up stays an int; past it
+    // a 32-bit sum overflows.
     constexpr int kMax = std::numeric_limits<int>::max();
+    constexpr int kRoundUp = SHOT_CHUNK_TARGET - 1;
     for (const int shots :
          {0, 1, SHOT_CHUNK_TARGET - 1, SHOT_CHUNK_TARGET, SHOT_CHUNK_TARGET + 1,
-          10 * SHOT_CHUNK_TARGET + 1, kMax - 512, kMax - 511, kMax - 510, kMax}) {
+          10 * SHOT_CHUNK_TARGET + 1, kMax - kRoundUp - 1, kMax - kRoundUp,
+          kMax - kRoundUp + 1, kMax}) {
         SCOPED_TRACE("shots " + std::to_string(shots));
         const ShotChunks chunks = detail::chunk_shots(shots);
         // A run of no shots walks one trajectory, held as one shot.
