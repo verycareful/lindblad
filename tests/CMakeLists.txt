@@ -230,6 +230,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_sv_kernels.cpp
     test_v11321_collapse.cpp
     test_v11321_state_sampler.cpp
+    test_v11321_expectation.cpp
     v11321_helpers.cpp
 )
 
