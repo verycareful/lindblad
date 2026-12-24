@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -358,6 +359,17 @@ void expect_teleportation_never_errs(const Sim& sim) {
     }
 }
 
+// `rounds` fair coins, tossed one after another on one qubit, coin k into clbit
+// k modulo the width, in a register of `clbits`.
+inline lindblad::QuantumCircuit coins(int rounds, int clbits) {
+    lindblad::QuantumCircuit qc(1, clbits);
+    for (int k = 0; k < rounds; ++k) {
+        qc.h(0);
+        qc.measure(0, k % clbits);
+    }
+    return qc;
+}
+
 // =============================================================================
 // Failing runs
 // =============================================================================
@@ -401,6 +413,30 @@ inline lindblad::QuantumCircuit poisoned_before_sampling(int n) {
     for (int q = 0; q < n; ++q) qc.measure(q, q);
     return qc;
 }
+
+// Throws a std::runtime_error when it is called at one shot and instruction, and
+// counts its calls. It clones, so its run may use a team.
+class Thrower : public lindblad::Observer {
+public:
+    Thrower(int shot, int instruction) : shot_(shot), instruction_(instruction) {}
+    void observe(const lindblad::ObservationContext& ctx) override {
+        ++calls_;
+        if (ctx.shot == shot_ && ctx.instruction_index == instruction_)
+            throw std::runtime_error("thrown at shot " + std::to_string(shot_));
+    }
+    std::unique_ptr<lindblad::Observer> clone() const override {
+        return std::make_unique<Thrower>(shot_, instruction_);
+    }
+    void merge(lindblad::Observer& other) override {
+        calls_ += dynamic_cast<Thrower&>(other).calls_;
+    }
+    std::int64_t calls() const { return calls_; }
+
+private:
+    int shot_;
+    int instruction_;
+    std::int64_t calls_ = 0;
+};
 
 inline lindblad::RunPlan unsaved() {
     lindblad::RunPlan plan;
