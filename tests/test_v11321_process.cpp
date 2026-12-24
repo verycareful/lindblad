@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -422,6 +423,21 @@ TEST(V11321Passive, TheMeasuredBlockTimeIsZero) {
     if (!costs.block_time_ms.has_value())
         GTEST_SKIP() << "this OpenMP runtime does not say how long a worker spins";
     EXPECT_EQ(*costs.block_time_ms, 0);
+}
+
+TEST(V11321Passive, AColdRegionIsMeasuredWithoutAsking) {
+    if (!environment_is("OMP_WAIT_POLICY", "passive"))
+        GTEST_SKIP() << "OMP_WAIT_POLICY=passive is not set";
+    if (!detail::worker_spin_seconds())
+        GTEST_SKIP() << "this OpenMP runtime does not say how long a worker spins";
+    EXPECT_TRUE(detail::threading_cold_regions_quick());
+    const ThreadingCosts costs = StatevectorSimulator::measured_threading_costs();
+    EXPECT_EQ(detail::threading_costs_problem(costs), "");
+    ASSERT_EQ(costs.cold_region_seconds.size(), costs.team_sizes.size());
+    for (const double seconds : costs.cold_region_seconds) {
+        EXPECT_TRUE(std::isfinite(seconds));
+        EXPECT_GT(seconds, 0.0);
+    }
 }
 
 // =============================================================================

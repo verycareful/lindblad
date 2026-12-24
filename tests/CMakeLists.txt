@@ -235,6 +235,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_dm_kernels.cpp
     test_v11321_memory_budget.cpp
     test_v11321_hw_topology.cpp
+    test_v11321_threading_costs.cpp
     v11321_helpers.cpp
 )
 
