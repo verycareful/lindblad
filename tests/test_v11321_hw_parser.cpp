@@ -119,7 +119,8 @@ TEST(V11321HwParser, OnlyAWholePartitionIsATopology) {
     // has, or a list without itself, makes the whole answer empty.
     const std::string last = std::to_string(cpus.back().first);
     const std::string beyond = std::to_string(cpus.back().first + 1);
-    for (const std::string& odd : {std::string("unread"), std::string("x"), last + "," + beyond, beyond}) {
+    for (const std::string& odd :
+         {std::string("unread"), std::string("x"), last + "," + beyond, beyond}) {
         EXPECT_TRUE(hw::linux_processor_groups([&](const std::string& dir, std::string& text) {
                         text = own(dir);
                         if (text != last) return true;
@@ -129,10 +130,17 @@ TEST(V11321HwParser, OnlyAWholePartitionIsATopology) {
             << odd;
     }
     if (cpus.size() < 2) return;
+    // Two processors that each name the other alone: a partition, and nobody's.
+    const std::string first = std::to_string(cpus.front().first);
+    EXPECT_TRUE(hw::linux_processor_groups([&](const std::string& dir, std::string& text) {
+                    text = own(dir);
+                    text = text == last ? first : text == first ? last : text;
+                    return true;
+                }).empty());
     // The last processor claims the first, which claims itself alone.
     EXPECT_TRUE(hw::linux_processor_groups([&](const std::string& dir, std::string& text) {
                     text = own(dir);
-                    if (text == last) text = std::to_string(cpus.front().first) + "," + last;
+                    if (text == last) text = first + "," + last;
                     return true;
                 }).empty());
 }

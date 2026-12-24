@@ -698,8 +698,9 @@ TEST(V11321TeamModel, AWalkOfTheSweepReachesEveryQubit) {
         SCOPED_TRACE(std::to_string(m) + " qubits");
         SvSweep plain(m), marked(m);
         if (hw::llc_bytes() == 0 ||
-            (kBytesPerAmplitude << m) <= hw::llc_bytes() * hw::llc_instances())
+            (kBytesPerAmplitude << m) <= hw::llc_bytes() * hw::llc_instances()) {
             EXPECT_EQ(plain.walk(), static_cast<unsigned>((m + 2) / 3)) << "three gates a call";
+        }
         // The block of one sweep does nothing; the other's turns every target in
         // |1> by one angle, which shows on the amplitude of that qubit alone.
         constexpr double kAngle = 0.7;

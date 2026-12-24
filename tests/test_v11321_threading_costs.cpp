@@ -165,7 +165,8 @@ std::vector<EntryPoint> entry_points() {
                        sim.options.threading_costs = costs;
                        QuantumCircuit qc(2, 0);
                        qc.h(0);
-                       (void)sim.eval_expectation(qc, SparsePauliOp::from_list({{"ZI", Complex128(1.0, 0.0)}}));
+                       (void)sim.eval_expectation(
+                           qc, SparsePauliOp::from_list({{"ZI", Complex128(1.0, 0.0)}}));
                    },
                    false});
     for (const auto& [name, type] :
@@ -243,7 +244,9 @@ std::vector<int> documented_sizes() {
 }
 
 #if defined(_OPENMP) && defined(KMP_VERSION_MAJOR)
-// The runtime's block time for the length of a scope.
+// The calling thread's block time for the length of a scope. A measurement is kept
+// for one block time, and libomp's own drops to 0 once the process has more
+// threads than processors, unless it was set.
 class ScopedBlockTime {
 public:
     explicit ScopedBlockTime(int ms) : previous_(kmp_get_blocktime()) { kmp_set_blocktime(ms); }
@@ -253,6 +256,13 @@ public:
 
 private:
     int previous_;
+};
+#else
+// This runtime reports no block time, so there is none to hold.
+class ScopedBlockTime {
+public:
+    explicit ScopedBlockTime(int) {}
+    ~ScopedBlockTime() {}
 };
 #endif
 
@@ -346,11 +356,7 @@ TEST(V11321ThreadingCosts, TheTeamSizesComeFromTheMachine) {
 TEST(V11321ThreadingCosts, AMeasuredSetIsWholeAndKept) {
     for (const int cap : {0, 2}) {
         SCOPED_TRACE("limit " + std::to_string(cap));
-#ifdef _OPENMP
-        // More threads than processors change libomp's block time, and with it
-        // what the set is kept under.
-        if (cap > omp_get_num_procs()) continue;
-#endif
+        const ScopedBlockTime same(200);
         const detail::ScopedThreadCap held(cap, kContext);
         const ThreadingCosts costs = StatevectorSimulator::measured_threading_costs();
         EXPECT_EQ(detail::threading_costs_problem(costs), "");
@@ -433,15 +439,13 @@ TEST(V11321ThreadingCosts, OnlyThePartsAskedForAreMeasured) {
 
 TEST(V11321ThreadingCosts, SeveralFirstCallersReadOneMeasurement) {
 #ifdef _OPENMP
-    // A limit no other suite takes, so the store has no entry for it yet. It stays
-    // within the processors: libomp's block time drops to 0 once a team is
-    // larger, and a measurement is kept for one block time.
-    const int limit = std::min(7, omp_get_num_procs());
+    // A limit no other suite takes, so the store has no entry for it yet.
     std::array<ThreadingCosts, 4> read;
     std::vector<std::thread> callers;
     for (ThreadingCosts& mine : read)
-        callers.emplace_back([&mine, limit] {
-            const detail::ScopedThreadCap held(limit, kContext);
+        callers.emplace_back([&mine] {
+            const ScopedBlockTime same(200);
+            const detail::ScopedThreadCap held(7, kContext);
             mine = detail::measure_threading_costs(ThreadingParts::Region);
         });
     for (std::thread& t : callers) t.join();
@@ -490,11 +494,14 @@ TEST(V11321ThreadingCosts, ColdRegionsAreMeasuredWhenAskedForOrQuick) {
     }
     {
         // Seven samples a size, each past 60 ms, are more than the tenth of a
-        // second an unasked measurement may wait.
-        const ScopedBlockTime spins(60);
+        // second an unasked measurement may wait. What was asked for is kept, so
+        // a repetition in this process takes a block time of its own.
+        static int next_ms = 60;
+        const int block_ms = next_ms++;
+        const ScopedBlockTime spins(block_ms);
         EXPECT_FALSE(detail::threading_cold_regions_quick());
         const ThreadingCosts unasked = StatevectorSimulator::measured_threading_costs();
-        EXPECT_EQ(unasked.block_time_ms, 60);
+        EXPECT_EQ(unasked.block_time_ms, block_ms);
         EXPECT_TRUE(unasked.cold_region_seconds.empty());
         const ThreadingCosts asked = StatevectorSimulator::measured_threading_costs(true);
         expect_whole(asked.cold_region_seconds, sizes, "cold_region_seconds");
