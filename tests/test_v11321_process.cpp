@@ -37,7 +37,9 @@
 #include "v11321_helpers.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -131,6 +133,70 @@ std::optional<std::string> listing_on_a_terminal() {
     ::close(master);
     if (!ended || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
     return text;
+}
+#endif
+
+// What a child process is asked for and answers with.
+constexpr const char* kFusedStateRequest = "V11321_PRINT_FUSED_STATE";
+constexpr const char* kFusedStateMark = "fused state ";
+
+// Every bit of the state a seeded run with set fusion costs ends in, as text.
+std::string fused_state_text() {
+    QuantumCircuit qc(9, 0);
+    for (int layer = 0; layer < 4; ++layer) {
+        for (int q = 0; q < qc.n_qubits; ++q) qc.ry(0.37 + 0.11 * q + 0.7 * layer, q).rz(1.3 - 0.2 * q, q);
+        for (int q = 0; q + 1 < qc.n_qubits; ++q) qc.cx(q, q + 1);
+    }
+    StatevectorSimulator sim;
+    sim.options.fusion_costs = v11321::merging_costs();
+    const auto result = sim.run(qc, 0, 11);
+    std::string text;
+    for (const double* part : {result.final_state.real_parts, result.final_state.imag_parts})
+        for (std::size_t i = 0; i < result.final_state.dim; ++i)
+            text += std::to_string(std::bit_cast<std::uint64_t>(part[i])) + ",";
+    return text;
+}
+
+#if defined(__linux__)
+// The text after kFusedStateMark that this binary prints in a process of its
+// own, started with `threads` OpenMP threads; nothing where the child cannot be
+// had or prints none.
+std::optional<std::string> fused_state_of_a_child(int threads) {
+    int ends[2];
+    if (::pipe2(ends, O_CLOEXEC) != 0) return std::nullopt;
+    posix_spawn_file_actions_t actions;
+    ::posix_spawn_file_actions_init(&actions);
+    ::posix_spawn_file_actions_adddup2(&actions, ends[1], STDOUT_FILENO);
+    std::vector<std::string> settings;
+    for (char** entry = environ; *entry != nullptr; ++entry)
+        if (std::string(*entry).rfind("OMP_NUM_THREADS=", 0) != 0) settings.emplace_back(*entry);
+    settings.push_back("OMP_NUM_THREADS=" + std::to_string(threads));
+    settings.push_back(std::string(kFusedStateRequest) + "=1");
+    std::vector<char*> environment;
+    for (std::string& setting : settings) environment.push_back(setting.data());
+    environment.push_back(nullptr);
+    std::string program = "/proc/self/exe";
+    std::string filter = "--gtest_filter=V11321Child.PrintsItsFusedState";
+    char* argv[] = {program.data(), filter.data(), nullptr};
+    pid_t child = 0;
+    const int spawned =
+        ::posix_spawn(&child, program.c_str(), &actions, nullptr, argv, environment.data());
+    ::posix_spawn_file_actions_destroy(&actions);
+    ::close(ends[1]);
+    std::string text;
+    char buffer[4096];
+    if (spawned == 0)
+        for (ssize_t got; (got = ::read(ends[0], buffer, sizeof buffer)) > 0;)
+            text.append(buffer, static_cast<std::size_t>(got));
+    ::close(ends[0]);
+    if (spawned != 0) return std::nullopt;
+    int status = 0;
+    if (::waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return std::nullopt;
+    const std::size_t mark = text.find(kFusedStateMark);
+    if (mark == std::string::npos) return std::nullopt;
+    const std::size_t begin = mark + std::string(kFusedStateMark).size();
+    return text.substr(begin, text.find('\n', begin) - begin);
 }
 #endif
 
@@ -317,6 +383,31 @@ TEST(V11321Process, CliffordCountsIntMaxShots) {
     }
     EXPECT_EQ(counts.size(), 2u);
     EXPECT_EQ(total, kShots);
+}
+
+// =============================================================================
+// Two processes
+// =============================================================================
+
+// Run by SetFusionCostsGiveTwoProcessesTheSameBits, in a child.
+TEST(V11321Child, PrintsItsFusedState) {
+    if (std::getenv(kFusedStateRequest) == nullptr)
+        GTEST_SKIP() << "only for the process another test starts";
+    std::printf("%s%s\n", kFusedStateMark, fused_state_text().c_str());
+}
+
+TEST(V11321Process, SetFusionCostsGiveTwoProcessesTheSameBits) {
+#if defined(__linux__)
+    const std::string here = fused_state_text();
+    const int available = static_cast<int>(hw::available_threads());
+    for (const int threads : {1, available}) {
+        const auto child = fused_state_of_a_child(threads);
+        ASSERT_TRUE(child.has_value()) << "the child gave no state";
+        EXPECT_TRUE(*child == here) << "a child with " << threads << " threads ends in other bits";
+    }
+#else
+    GTEST_SKIP() << "the child is started through /proc, Linux only";
+#endif
 }
 
 // =============================================================================
