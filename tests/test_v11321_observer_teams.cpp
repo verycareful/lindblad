@@ -375,6 +375,7 @@ TEST(V11321ObserverForks, ACloneKeepsWhatItsOriginalWatches) {
                                             .plan = plan,
                                             .bundle = nullptr});
     };
+    // Fires the original too, so the original is read in a later statement.
     const auto cloned = [&]<class Kind>(Kind& original) {
         std::unique_ptr<Observer> copy = detail::clone_for_team(original);
         Kind* typed = dynamic_cast<Kind*>(copy.get());
@@ -390,7 +391,8 @@ TEST(V11321ObserverForks, ACloneKeepsWhatItsOriginalWatches) {
     };
 
     ProbabilityObserver probability("a");
-    EXPECT_EQ(cloned(probability)->probabilities(), probability.probabilities());
+    const auto probabilities = cloned(probability);
+    EXPECT_EQ(probabilities->probabilities(), probability.probabilities());
 
     AmplitudeObserver amplitude({5, 2}, "b");
     const auto amplitudes = cloned(amplitude);
@@ -400,10 +402,12 @@ TEST(V11321ObserverForks, ACloneKeepsWhatItsOriginalWatches) {
     EXPECT_EQ(amplitudes->amplitudes()[1].real, state.real_parts[2]);
 
     ExpectationObserver expectation(SparsePauliOp({PauliString("IXZ")}), "c");
-    EXPECT_EQ(cloned(expectation)->values(), expectation.values());
+    const auto expectations = cloned(expectation);
+    EXPECT_EQ(expectations->values(), expectation.values());
 
     PurityObserver purity("d");
-    EXPECT_EQ(cloned(purity)->values(), purity.values());
+    const auto purities = cloned(purity);
+    EXPECT_EQ(purities->values(), purity.values());
 
     ClassicalRegisterObserver bits("e");
     EXPECT_EQ(cloned(bits)->clbits(), clbits);

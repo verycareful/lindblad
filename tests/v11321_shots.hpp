@@ -236,10 +236,11 @@ void expect_same_on_every_team(const Sim& sim, const lindblad::QuantumCircuit& q
                     std::max(got.execution.shot_threads, got.execution.sampling_threads);
                 if (team > 1 && shots > 0) {
                     const int named = std::min(team, lindblad::detail::chunk_shots(shots).count);
-                    if (Sim::counts_idle_threads || got.execution.sampling_threads > 0)
+                    if (Sim::counts_idle_threads || got.execution.sampling_threads > 0) {
                         EXPECT_EQ(threads, named) << "the shots did not run on the team named";
-                    else
+                    } else {
                         EXPECT_LE(threads, named);
+                    }
                 }
                 widest = std::max(widest, threads);
                 if (::testing::Test::HasFailure()) return;
@@ -470,9 +471,10 @@ inline void expect_same_record(const lindblad::FailedRun& got, const lindblad::F
     std::visit(
         [&](const auto& state) {
             using State = std::decay_t<decltype(state)>;
-            if constexpr (!std::is_same_v<State, std::monostate>)
+            if constexpr (!std::is_same_v<State, std::monostate>) {
                 EXPECT_TRUE(same_bits(state, std::get<State>(want.state)))
                     << "the failing shots' states differ";
+            }
         },
         got.state);
 }
