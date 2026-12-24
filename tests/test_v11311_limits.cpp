@@ -23,6 +23,7 @@
 #include "lindblad/backends/local_backend.hpp"
 #include "lindblad/circuit.hpp"
 #include "lindblad/detail/memory_budget.hpp"
+#include "lindblad/detail/sv_sampler.hpp"
 #include "lindblad/errors.hpp"
 #include "lindblad/failed_run.hpp"
 #include "lindblad/hw_info.hpp"
@@ -110,12 +111,12 @@ TEST(V11311QubitLimit, OverTheEnforcedLimitTheRunIsToldWhatLiftsIt) {
 }
 
 TEST(V11311QubitLimit, LiftingAdmitsTheWidthAndTheMemoryCheckStillRefuses) {
-    // Never a real 64 GiB allocation: the cap refuses the run first.
+    // Never a real 32 GiB allocation: the cap refuses the run first.
     const int n = ENFORCED_MAX_QUBITS + 1;
     StatevectorSimulator sim;
     sim.options.qubit_limit = QubitLimit::Lift;
     sim.options.max_memory_mb = 1;
-    expect_refused("StatevectorSimulator::run", over_cap(2 * state_bytes(n), 1),
+    expect_refused("StatevectorSimulator::run", over_cap(state_bytes(n), 1),
                    [&] { (void)sim.run(wide(n), 0, 1); });
 }
 
@@ -148,9 +149,11 @@ TEST(V11311QubitLimit, TheLocalBackendFollowsAndPassesItsLimitAndCap) {
     EXPECT_EQ(backend.max_qubits(), LIFTED_MAX_QUBITS);
     // Both settings reach the backend: the width is admitted and the cap
     // refuses it, by the backend's own name.
-    const int n = ENFORCED_MAX_QUBITS + 1;
-    expect_refused("StatevectorSimulator::run", over_cap(2 * state_bytes(n), 1),
-                   [&] { (void)backend.run(wide(n), 4, 1); });
+    const int n = ENFORCED_MAX_QUBITS + 1, shots = 4;
+    const std::uint64_t need =
+        state_bytes(n) + detail::StateSampler::scratch_bytes(std::size_t{1} << n, shots);
+    expect_refused("StatevectorSimulator::run", over_cap(need, 1),
+                   [&] { (void)backend.run(wide(n), shots, 1); });
 }
 
 // =============================================================================
@@ -288,7 +291,7 @@ TEST(V11311MemoryCap, ZeroIsTheMachinesReadingAndARunOverItIsRefused) {
               "the memory this machine reports available (max_memory_mb = 0)");
     EXPECT_EQ(StatevectorSimulator::Options{}.max_memory_mb, 0u);
 
-    // 2^45 amplitudes twice over is 1 PiB, over any machine's reading: the
+    // 2^45 amplitudes are 512 TiB, over any machine's reading: the
     // automatic cap refuses it before anything is allocated.
     const int n = 45;
     StatevectorSimulator sim;
@@ -296,7 +299,7 @@ TEST(V11311MemoryCap, ZeroIsTheMachinesReadingAndARunOverItIsRefused) {
     const auto e = v11311::thrown<InvalidArgument>([&] { (void)sim.run(wide(n), 0, 1); });
     ASSERT_TRUE(e.has_value());
     v11311::expect_message(*e, {"StatevectorSimulator::run: the run needs " +
-                                    bytes_text(2 * state_bytes(n)) +
+                                    bytes_text(state_bytes(n)) +
                                     " for its state buffers, over the cap of ",
                                 " from the memory this machine reports available (max_memory_mb = 0)"});
 }
