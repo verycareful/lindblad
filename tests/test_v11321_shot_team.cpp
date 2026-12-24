@@ -301,7 +301,9 @@ TEST(V11321ShotTeam, TheCachesCapAnAutomaticTeam) {
         SCOPED_TRACE(std::to_string(per_cache) + " states to a cache");
         const std::uint64_t resident = resident_states(bytes);
         EXPECT_EQ(threads_of(cached(bytes, 1)), cached_team(bytes));
-        if (resident < 2) EXPECT_EQ(threads_of(cached(bytes, 1)), 1);
+        if (resident < 2) {
+            EXPECT_EQ(threads_of(cached(bytes, 1)), 1);
+        }
         cut |= resident >= 2 && resident < static_cast<std::uint64_t>(available());
         // The widest team the model could pick has the same cap.
         ShotTeamRequest chosen = cached(bytes, 1);
@@ -309,7 +311,9 @@ TEST(V11321ShotTeam, TheCachesCapAnAutomaticTeam) {
         chosen.chosen_team = std::numeric_limits<int>::max();
         EXPECT_EQ(threads_of(chosen), cached_team(bytes));
     }
-    if (available() >= 4) EXPECT_TRUE(cut) << "no size was cut to a team above one";
+    if (available() >= 4) {
+        EXPECT_TRUE(cut) << "no size was cut to a team above one";
+    }
 }
 
 TEST(V11321ShotTeam, WhatTheCacheRuleDoesNotCut) {
@@ -497,8 +501,9 @@ TEST(V11321ShotTeam, TheReportCarriesOnlyCostsThatDecided) {
             EXPECT_EQ(report.shot_threads, 2);
             EXPECT_EQ(report.threads_per_shot, 4);
             ASSERT_EQ(report.threading_costs.has_value(), set && decided);
-            if (set && decided)
+            if (set && decided) {
                 EXPECT_EQ(report.threading_costs->region_seconds, costs.region_seconds);
+            }
         }
     }
 }

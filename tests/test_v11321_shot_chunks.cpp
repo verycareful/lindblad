@@ -320,7 +320,9 @@ TEST(V11321ShotChunks, AThrowFromMakeWorkerIsReported) {
         // At the first shot of the chunk it would have run, with every shot
         // before that counted.
         EXPECT_EQ(out.failure->shot % chunks.chunk, 0);
-        if (team == 1) EXPECT_EQ(out.failure->shot, 0);
+        if (team == 1) {
+            EXPECT_EQ(out.failure->shot, 0);
+        }
         EXPECT_EQ(out.committed, out.failure->shot);
         EXPECT_EQ(out.counts, expected_counts(chunks, out.failure->shot));
     }
