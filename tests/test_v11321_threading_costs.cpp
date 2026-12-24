@@ -346,6 +346,11 @@ TEST(V11321ThreadingCosts, TheTeamSizesComeFromTheMachine) {
 TEST(V11321ThreadingCosts, AMeasuredSetIsWholeAndKept) {
     for (const int cap : {0, 2}) {
         SCOPED_TRACE("limit " + std::to_string(cap));
+#ifdef _OPENMP
+        // More threads than processors change libomp's block time, and with it
+        // what the set is kept under.
+        if (cap > omp_get_num_procs()) continue;
+#endif
         const detail::ScopedThreadCap held(cap, kContext);
         const ThreadingCosts costs = StatevectorSimulator::measured_threading_costs();
         EXPECT_EQ(detail::threading_costs_problem(costs), "");
@@ -428,13 +433,15 @@ TEST(V11321ThreadingCosts, OnlyThePartsAskedForAreMeasured) {
 
 TEST(V11321ThreadingCosts, SeveralFirstCallersReadOneMeasurement) {
 #ifdef _OPENMP
-    if (omp_get_num_procs() < 2) GTEST_SKIP() << "one processor";
-    // A limit of 7 threads, so the store has no entry for it yet.
+    // A limit no other suite takes, so the store has no entry for it yet. It stays
+    // within the processors: libomp's block time drops to 0 once a team is
+    // larger, and a measurement is kept for one block time.
+    const int limit = std::min(7, omp_get_num_procs());
     std::array<ThreadingCosts, 4> read;
     std::vector<std::thread> callers;
     for (ThreadingCosts& mine : read)
-        callers.emplace_back([&mine] {
-            const detail::ScopedThreadCap held(7, kContext);
+        callers.emplace_back([&mine, limit] {
+            const detail::ScopedThreadCap held(limit, kContext);
             mine = detail::measure_threading_costs(ThreadingParts::Region);
         });
     for (std::thread& t : callers) t.join();
@@ -492,16 +499,6 @@ TEST(V11321ThreadingCosts, ColdRegionsAreMeasuredWhenAskedForOrQuick) {
         const ThreadingCosts asked = StatevectorSimulator::measured_threading_costs(true);
         expect_whole(asked.cold_region_seconds, sizes, "cold_region_seconds");
         EXPECT_EQ(asked.region_seconds, unasked.region_seconds) << "the rest was measured again";
-    }
-    {
-        // Workers that never sleep have no cold region.
-        const ScopedBlockTime never(std::numeric_limits<int>::max());
-        if (kmp_get_blocktime() != std::numeric_limits<int>::max())
-            GTEST_SKIP() << "this runtime has no infinite block time";
-        EXPECT_FALSE(detail::threading_cold_regions_quick());
-        EXPECT_FALSE(detail::worker_spin_seconds().has_value());
-        EXPECT_TRUE(detail::measure_threading_costs(ThreadingParts::ColdRegions)
-                        .cold_region_seconds.empty());
     }
 #else
     GTEST_SKIP() << "this OpenMP runtime does not say how long a worker spins";

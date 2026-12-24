@@ -11,9 +11,10 @@
 //
 // An OpenMP runtime reads its wait policy, its places and its binding once,
 // when the process starts, so no test can change them from inside. This
-// binary is run three times by CTest: as it is, under OMP_WAIT_POLICY=passive
-// for the suites named V11321Passive*, and under OMP_PLACES=cores with
-// OMP_PROC_BIND=close for those named V11321Bound*. Each of those suites skips
+// binary is run four times by CTest: as it is, under OMP_WAIT_POLICY=passive
+// for the suites named V11321Passive*, under KMP_BLOCKTIME=infinite for those
+// named V11321Endless*, and under OMP_PLACES=cores with OMP_PROC_BIND=close for
+// those named V11321Bound*. Each of those suites skips
 // when its environment is not set, so the plain run stays green.
 //
 // The circuits, teams and comparisons every 1.1.32.1 suite relies on
@@ -438,6 +439,25 @@ TEST(V11321Passive, AColdRegionIsMeasuredWithoutAsking) {
         EXPECT_TRUE(std::isfinite(seconds));
         EXPECT_GT(seconds, 0.0);
     }
+}
+
+// =============================================================================
+// Under KMP_BLOCKTIME=infinite
+// =============================================================================
+
+TEST(V11321Endless, WorkersThatNeverSleepHaveNoColdRegion) {
+    if (!environment_is("KMP_BLOCKTIME", "infinite"))
+        GTEST_SKIP() << "KMP_BLOCKTIME=infinite is not set";
+    const ThreadingCosts region = detail::measure_threading_costs(detail::ThreadingParts::Region);
+    if (!region.block_time_ms.has_value())
+        GTEST_SKIP() << "this OpenMP runtime does not say how long a worker spins";
+    EXPECT_EQ(*region.block_time_ms, std::numeric_limits<int>::max());
+    EXPECT_FALSE(detail::threading_cold_regions_quick());
+    EXPECT_FALSE(detail::worker_spin_seconds().has_value());
+    // Asked for by name, there is still nothing to wait for.
+    const ThreadingCosts costs = StatevectorSimulator::measured_threading_costs(true);
+    EXPECT_TRUE(costs.cold_region_seconds.empty());
+    EXPECT_EQ(detail::threading_costs_problem(costs), "");
 }
 
 // =============================================================================

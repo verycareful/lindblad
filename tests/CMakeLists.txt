@@ -236,6 +236,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_memory_budget.cpp
     test_v11321_hw_topology.cpp
     test_v11321_threading_costs.cpp
+    test_v11321_team_model.cpp
     v11321_helpers.cpp
 )
 
@@ -341,12 +342,17 @@ target_include_directories(lindblad_process_tests
 add_test(NAME lindblad_process COMMAND lindblad_process_tests)
 add_test(NAME lindblad_process_passive
          COMMAND lindblad_process_tests "--gtest_filter=V11321Passive*")
+add_test(NAME lindblad_process_endless
+         COMMAND lindblad_process_tests "--gtest_filter=V11321Endless*")
 add_test(NAME lindblad_process_bound
          COMMAND lindblad_process_tests "--gtest_filter=V11321Bound*")
-set_tests_properties(lindblad_process lindblad_process_passive lindblad_process_bound
+set_tests_properties(lindblad_process lindblad_process_passive lindblad_process_endless
+                     lindblad_process_bound
     PROPERTIES LABELS "lindblad")
 set_property(TEST lindblad_process_passive PROPERTY
     ENVIRONMENT "OMP_WAIT_POLICY=passive")
+set_property(TEST lindblad_process_endless PROPERTY
+    ENVIRONMENT "KMP_BLOCKTIME=infinite")
 set_property(TEST lindblad_process_bound PROPERTY
     ENVIRONMENT "OMP_PLACES=cores;OMP_PROC_BIND=close")
 
