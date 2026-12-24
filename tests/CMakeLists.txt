@@ -214,6 +214,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11313_type_names.cpp
     test_v11321_shot_rng.cpp
     test_v11321_shot_chunks.cpp
+    test_v11321_shot_counts.cpp
     v11321_helpers.cpp
 )
 
