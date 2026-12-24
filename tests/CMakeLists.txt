@@ -222,6 +222,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_clifford_shots.cpp
     test_v11321_mps_shots.cpp
     test_v11321_shot_counting.cpp
+    test_v11321_observer_teams.cpp
     v11321_helpers.cpp
 )
 
