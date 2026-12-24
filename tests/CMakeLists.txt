@@ -212,6 +212,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11312_qasm2_expressions.cpp
     test_v11313_reproducibility.cpp
     test_v11313_type_names.cpp
+    test_v11321_shot_rng.cpp
     v11321_helpers.cpp
 )
 
