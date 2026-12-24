@@ -321,7 +321,7 @@ void apply_unitary(
     {
         detail::enter_region(group_placement);
         #pragma omp for schedule(static)
-        for (int gg = 0; gg < static_cast<int>(n_groups); ++gg) {
+        for (long long gg = 0; gg < static_cast<long long>(n_groups); ++gg) {
             // Resize thread-local buffers only when needed
             if (tl_indices.size() < block_size) {
                 tl_indices.resize(block_size);
