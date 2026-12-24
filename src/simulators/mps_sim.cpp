@@ -1963,7 +1963,6 @@ static bool mps_is_finite_with_norm(const MPSState& chain) {
     return chain.norm_sq() > 0.0;
 }
 
-// Every setting of the simulator, for a failed run's record.
 // One shot's work for detail::shot_team, which counts in one-qubit-gate
 // amplitudes.
 //
@@ -2043,6 +2042,7 @@ static std::uint64_t mps_thread_bound_bytes(int n_qubits, int max_bond_dim, bool
     return detail::saturating_add(chain, transient);
 }
 
+// Every setting of the simulator, for a failed run's record.
 static void record_options(detail::FailureCollector& failure, const MPSSimulator::Options& o,
                            int max_bond_dim) {
     using detail::option_value;

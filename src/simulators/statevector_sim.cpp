@@ -1815,7 +1815,7 @@ static std::size_t sv_shot_work(std::size_t dim, std::size_t instructions) {
 static bool sv_observers_clone(const RunPlan& plan) {
     const auto& attached = plan.observations.attachments();
     return std::all_of(attached.begin(), attached.end(), [](const auto& a) {
-        return a.observer != nullptr && a.observer->clone() != nullptr;
+        return a.observer != nullptr && detail::clone_for_team(*a.observer) != nullptr;
     });
 }
 

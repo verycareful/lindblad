@@ -140,8 +140,12 @@ ShotChunks chunk_shots(int shots) noexcept {
     ShotChunks ch;
     if (shots <= 0) return ch;  // one chunk of one trajectory
     ch.shots = shots;
-    ch.chunk = (shots + SHOT_CHUNK_TARGET - 1) / SHOT_CHUNK_TARGET;
-    ch.count = (shots + ch.chunk - 1) / ch.chunk;
+    // 64-bit: a rounding-up sum passes INT_MAX for shot counts near it. Both
+    // quotients are at most `shots`.
+    const std::int64_t total = shots;
+    const std::int64_t chunk = (total + SHOT_CHUNK_TARGET - 1) / SHOT_CHUNK_TARGET;
+    ch.chunk = static_cast<int>(chunk);
+    ch.count = static_cast<int>((total + chunk - 1) / chunk);
     return ch;
 }
 

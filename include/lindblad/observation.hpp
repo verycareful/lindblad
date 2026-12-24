@@ -202,9 +202,11 @@ struct ObservationContext {
 //
 // Threading: a run walks its shots across a team of threads when it can, and
 // an observer takes part only by saying how it is split. An observer whose
-// clone() returns null (the default) keeps the whole run on the thread that
-// called run(), where it is invoked in shot order and then instruction order,
-// never concurrently, and may hold mutable state without locking.
+// clone() returns null (the default), or an observer of another class than its
+// own (a clone() inherited from a base class), keeps the whole run on the
+// thread that called run(), where it is invoked in shot order and then
+// instruction order, never concurrently, and may hold mutable state without
+// locking.
 //
 // An observer that implements clone() and merge() lets its run use a team.
 // Each chunk of shots then fires into a clone of its own, on whichever thread
@@ -299,6 +301,12 @@ public:
     // it keeps is charged to the run's memory budget in shot order
     // (StateObserver), because a team cannot reproduce that order. A caller's
     // observer needs no budget handling, as ObservationContext::budget says.
+    //
+    // The clone must have this observer's own class. One of another class
+    // counts as declining: a class derived from an observer that clones
+    // inherits a clone() that makes the base class, which would run without
+    // the derived class's overrides. Such a class overrides clone() to take
+    // part in a team.
     //
     // Called from several threads at once on the same observer, so it must
     // read configuration only.
@@ -714,6 +722,12 @@ private:
     const StateView* state_;
     int uncaught_;
 };
+
+// A clone of `observer` for a shot team, or null when it declines. An observer
+// declines by returning null from Observer::clone, or by returning a clone of
+// another class: firing into that one would skip what the observer's own class
+// overrides. Every question of whether an observer splits is asked here.
+std::unique_ptr<Observer> clone_for_team(const Observer& observer);
 
 class ObservationRunner {
 public:

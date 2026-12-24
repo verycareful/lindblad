@@ -371,7 +371,7 @@ saying how it is split, with two virtual functions:
 
 - `clone()` returns a new observer with the same configuration (what it
   watches, its label) and none of the results. Returning null, the default,
-  declines.
+  declines, and so does returning an observer of another class.
 - `merge(other)` appends the firings of a clone to this observer's own.
 
 Each chunk of shots fires into a clone of its own, on whichever thread runs it,
@@ -382,6 +382,11 @@ as a run on one thread gives it: `points()` and every result vector are
 identical for every team size. The original receives no firing while a team
 runs. A clone gets `begin_run` with the arguments the run gave the original,
 and never `end_run`.
+
+A class derived from a built-in observer inherits a `clone()` that makes the
+built-in class, without the overrides of your own. It therefore declines until
+it overrides `clone()` to return its own class. It must also override `merge`
+if it keeps results the built-in class does not.
 
 One declining observer keeps the whole run on the calling thread, as does
 attaching a `StateObserver`, because the states it keeps are charged to the
@@ -545,7 +550,7 @@ early throws, which is the point of deciding it then. Deciding sooner changes WH
 reached, never what it is; an observer ruled out this way is then dropped, so it
 costs nothing per anchor for the rest of the run.
 
-An observer whose `clone()` returns null, the default, is invoked from the
+An observer whose `clone()` declines, as the default does, is invoked from the
 thread that called `run()`, in shot order and then instruction order, and never
 concurrently by that run, so an implementation may hold mutable state without
 locking. Such an observer keeps the whole run on that thread (see

@@ -156,9 +156,13 @@ shots are cut into at most
 a cut that depends on the shot count alone. Each chunk draws from its own
 `ShotRng` (xoshiro256**, in `lindblad/shot_rng.hpp`), started from the run's
 seed and the chunk's index, and one thread always runs a whole chunk. A seeded
-run therefore gives the same counts, the same `final_state` and, when it fails,
-the same record on any number of threads, including one: every sum the run
-draws against is folded in a fixed order, whatever the team. The record of a
+run therefore gives the same counts and, when it fails, the same record on any
+number of threads, including one: every sum the run draws against is folded in a
+fixed order, whatever the team. `final_state` is the same to rounding: the
+statevector simulator's can differ in its last bits, because its
+[fusion plan](#gate-fusion-r117) is priced for the threads each shot has, and is
+the same bits when the plan is fixed (`fusion_costs` set, or fusion off). The
+other simulators have no fusion plan, and theirs is the same bits. The record of a
 failed run names the lowest-numbered failing shot, and its counts hold exactly
 the shots before it, as a run on one thread would. A seed reproduces a run's
 counts within one release of the library, not across releases.
@@ -198,14 +202,14 @@ After a shot team ends, the OpenMP runtime keeps its idle threads spinning for a
 while (libomp for 200 ms by default). A single-threaded stretch that follows
 within that time, such as the next MPS run's evolution in a loop of short runs,
 runs slower for it: on a 24-thread machine two short MPS terminal-sampling rows
-took about 20% longer back to back, and the same rows ran faster than before
-the team existed once the threads slept. `OMP_WAIT_POLICY=passive` (the standard
+took 26% to 28% longer back to back with the idle threads spinning than with
+them asleep. `OMP_WAIT_POLICY=passive` (the standard
 variable; libomp's `KMP_BLOCKTIME=0` is the same here) makes idle threads sleep
 instead, at the price of a wake-up on each new region. It changes timing only,
 never results. A run called from inside a parallel region
 runs its shots on one thread, and so does a run with an observer attached that
 does not split (a `CallbackObserver`, a `StateObserver`, or one you wrote
-without `clone()`); the other observers fire into a clone per chunk and are
+without a `clone()` of its own class); the other observers fire into a clone per chunk and are
 folded back in shot order, so a watched run gives the same results on every
 team (see [Observation](observation.md#observers-on-a-shot-team)). Sampling
 terminal measurements fires no observer, since the observers fire once on the

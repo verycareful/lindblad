@@ -119,9 +119,11 @@ public:
         // shots at a time, each in its own L3 domain, run faster. A named team
         // is never more than max_parallel_threads allows. A run called from
         // inside a parallel region, or with an observer attached that cannot
-        // be cloned (see Observer::clone), runs its shots on one thread. Seeded counts, the final state and a failed
-        // run's record are the same whatever the team. Negative values are
-        // refused.
+        // be cloned (see Observer::clone), runs its shots on one thread.
+        // Seeded counts and a failed run's record are the same whatever the
+        // team. The final state is too, except that its last bits can differ
+        // where the fusion plan is priced for the threads each shot has
+        // (fusion on, fusion_costs unset). Negative values are refused.
         int max_parallel_shots = 0;
         // How the shot threads share the memory cap; see ShotMemory in
         // types.hpp.

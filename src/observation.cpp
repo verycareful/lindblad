@@ -23,6 +23,7 @@
 #include <exception>
 #include <limits>
 #include <stdexcept>
+#include <typeinfo>
 
 namespace lindblad {
 
@@ -1116,6 +1117,14 @@ ObservationRunner::ObservationRunner(const ObservationRunner& base, RunBudget* b
       bundle_(base.bundle_),
       budget_(budget) {}
 
+std::unique_ptr<Observer> clone_for_team(const Observer& observer) {
+    std::unique_ptr<Observer> clone = observer.clone();
+    if (!clone) return nullptr;
+    const Observer& made = *clone;
+    if (typeid(made) != typeid(observer)) return nullptr;
+    return clone;
+}
+
 bool ObservationRunner::forkable() {
     if (!active_) return false;
     if (forkable_ < 0) {
@@ -1123,7 +1132,7 @@ bool ObservationRunner::forkable() {
         const auto& primary = resolution_->primary;
         for (std::size_t i = 0; i < primary.size(); ++i) {
             if (primary[i] != static_cast<int>(i)) continue;
-            if (observer_[i]->clone() == nullptr) {
+            if (clone_for_team(*observer_[i]) == nullptr) {
                 forkable_ = 0;
                 break;
             }
@@ -1138,7 +1147,7 @@ std::unique_ptr<ObservationRunner> ObservationRunner::fork(RunBudget* budget) co
     for (std::size_t i = 0; i < primary.size(); ++i) {
         if (primary[i] < 0) continue;
         if (primary[i] == static_cast<int>(i)) {
-            std::unique_ptr<Observer> clone = observer_[i]->clone();
+            std::unique_ptr<Observer> clone = clone_for_team(*observer_[i]);
             if (!clone) return nullptr;
             out->observer_[i] = clone.get();
             out->owned_.push_back(std::move(clone));

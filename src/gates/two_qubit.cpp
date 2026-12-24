@@ -53,7 +53,7 @@ static inline void apply_controlled_matrix(
     double br, double bi,
     double cr, double ci,
     double dr, double di
-) noexcept {
+) {
     assert(ctrl != tgt);
     // Members: 1 = ctrl 1, tgt 0; 3 = ctrl 1, tgt 1.
     for_each_quad<0b1010>(sv, ctrl, tgt, [=](auto* r, auto* i) {
@@ -78,7 +78,7 @@ static inline void apply_controlled_matrix(
 static inline void apply_controlled_phase(
     Statevector& sv, int ctrl, int tgt,
     double cos_p, double sin_p
-) noexcept {
+) {
     assert(ctrl != tgt);
     // Member 3 = ctrl 1, tgt 1.
     for_each_quad_diagonal<0b1000>(sv, ctrl, tgt, [=](auto, auto& r, auto& i) {
