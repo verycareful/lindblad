@@ -212,6 +212,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11312_qasm2_expressions.cpp
     test_v11313_reproducibility.cpp
     test_v11313_type_names.cpp
+    v11321_helpers.cpp
 )
 
 # The R.1.16.0 diagnostic's strict leg. This flag governs the file's OWN
@@ -287,6 +288,42 @@ target_compile_definitions(lindblad_tests
 # Register tests with CTest
 include(GoogleTest)
 gtest_discover_tests(lindblad_tests PROPERTIES LABELS "lindblad")
+
+# Tests that need a process of their own. An OpenMP runtime reads its wait
+# policy, places and binding when the process starts, so the binary runs once
+# as it is and once under each environment; the suites a leg names skip when
+# their environment is not set.
+add_executable(lindblad_process_tests
+    test_v11321_process.cpp
+    v11311_failed_run_env.cpp
+    v11321_helpers.cpp
+    $<TARGET_OBJECTS:lindblad_banner_obj>
+)
+
+target_link_libraries(lindblad_process_tests
+    PRIVATE
+        lindblad_core
+        GTest::gtest
+        GTest::gtest_main
+)
+
+target_include_directories(lindblad_process_tests
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+add_test(NAME lindblad_process COMMAND lindblad_process_tests)
+add_test(NAME lindblad_process_passive
+         COMMAND lindblad_process_tests "--gtest_filter=V11321Passive*")
+add_test(NAME lindblad_process_bound
+         COMMAND lindblad_process_tests "--gtest_filter=V11321Bound*")
+set_tests_properties(lindblad_process lindblad_process_passive lindblad_process_bound
+    PROPERTIES LABELS "lindblad")
+set_property(TEST lindblad_process_passive PROPERTY
+    ENVIRONMENT "OMP_WAIT_POLICY=passive")
+set_property(TEST lindblad_process_bound PROPERTY
+    ENVIRONMENT "OMP_PLACES=cores;OMP_PROC_BIND=close")
 
 # R.1.12.1 Batch 5 : Python bindings test. Registered ONLY when the pybind
 # module is built (LINDBLAD_BUILD_PYTHON=ON); otherwise it is not added, so the
