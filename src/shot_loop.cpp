@@ -75,6 +75,38 @@ std::uint64_t resident_states(std::uint64_t per_thread_bytes) {
     return total;
 }
 
+// What bounds an automatic team before any time is asked about.
+struct AutomaticBounds {
+    bool one_thread_each = false;  // enough states fit one cache instance
+    std::uint64_t by_grain = 0;    // the threads the run's work fills
+    std::uint64_t resident = 0;    // the states the caches hold
+    int widest = 1;                // threads available, resident and chunks together
+};
+
+AutomaticBounds automatic_bounds(const ShotTeamRequest& req, const ShotChunks& chunks) {
+    AutomaticBounds b;
+    b.one_thread_each =
+        !req.cache_rule || states_fit_cache(req.per_thread_bytes, req.min_cached_states);
+    const std::uint64_t work = saturating_mul(static_cast<std::uint64_t>(req.work_per_shot),
+                                              static_cast<std::uint64_t>(chunks.shots));
+    const std::uint64_t threads = hw::available_threads();
+    b.by_grain = std::min<std::uint64_t>(threads, work / parallel_grain());
+    b.resident = req.cache_rule ? resident_states(req.per_thread_bytes)
+                                : std::numeric_limits<std::uint64_t>::max();
+    b.widest = static_cast<int>(std::min<std::uint64_t>(
+        std::min<std::uint64_t>(threads, b.resident), static_cast<std::uint64_t>(chunks.count)));
+    return b;
+}
+
+// The physical cores one L3 instance offers the calling thread's team, or 0
+// where the topology is not known.
+int cores_per_llc() {
+    const std::size_t smt = hw::smt_width();
+    return smt == 0 ? 0 : static_cast<int>(hw::threads_per_llc() / smt);
+}
+
+}  // namespace
+
 bool in_parallel_region() noexcept {
 #ifdef _OPENMP
     return omp_in_parallel() != 0;
@@ -83,7 +115,18 @@ bool in_parallel_region() noexcept {
 #endif
 }
 
-}  // namespace
+int automatic_team_limit(const ShotTeamRequest& req, const ShotChunks& chunks) {
+    if (req.serial_only || chunks.count <= 1 || in_parallel_region()) return 1;
+    const AutomaticBounds b = automatic_bounds(req, chunks);
+    if (!b.one_thread_each || b.by_grain < 2) return 1;
+    const std::uint64_t room =
+        req.cap_bytes > req.held_bytes ? req.cap_bytes - req.held_bytes : 0;
+    const std::uint64_t fit = req.per_thread_bytes == 0
+                                  ? std::numeric_limits<std::uint64_t>::max()
+                                  : saturating_add(1, room / req.per_thread_bytes);
+    return static_cast<int>(
+        std::max<std::uint64_t>(1, std::min<std::uint64_t>(static_cast<std::uint64_t>(b.widest), fit)));
+}
 
 bool states_fit_cache(std::uint64_t per_thread_bytes, std::size_t min_states) {
     if (per_thread_bytes == 0) return true;
@@ -180,33 +223,27 @@ ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks) {
     if (asked >= 2) {
         wanted = static_cast<std::size_t>(asked);
     } else {
-        const bool one_thread_each =
-            !req.cache_rule || states_fit_cache(req.per_thread_bytes, req.min_cached_states);
-        if (!one_thread_each && !req.split.split()) return serial();
-        const std::uint64_t work = saturating_mul(
-            static_cast<std::uint64_t>(req.work_per_shot),
-            static_cast<std::uint64_t>(chunks.shots));
-        const std::size_t threads = hw::available_threads();
-        const std::uint64_t by_grain = std::min<std::uint64_t>(threads, work / parallel_grain());
-        const std::uint64_t resident =
-            req.cache_rule ? resident_states(req.per_thread_bytes)
-                           : std::numeric_limits<std::uint64_t>::max();
-        wanted = std::min(by_grain, resident);
-        if (!one_thread_each) {
-            wanted = by_grain >= 2 ? static_cast<std::size_t>(req.split.workers) : 1;
+        const AutomaticBounds b = automatic_bounds(req, chunks);
+        if (!b.one_thread_each && !req.split.split()) return serial();
+        wanted = std::min(b.by_grain, b.resident);
+        if (!b.one_thread_each) {
+            wanted = b.by_grain >= 2 ? static_cast<std::size_t>(req.split.workers) : 1;
         }
         // A run under two grains of work stays serial without asking the
         // machine anything; above that the model decides, and where the costs
         // hold no figure the grain rule's team stands.
-        if (one_thread_each && req.modelled && by_grain >= 2) {
+        const bool sized = b.one_thread_each && req.modelled && b.by_grain >= 2;
+        if (sized && req.chosen_team > 0) {
+            wanted = static_cast<std::size_t>(std::min(req.chosen_team, b.widest));
+        } else if (sized) {
             ShotModelInput in;
             in.work_per_shot = req.work_per_shot;
             in.chunks = chunks;
             in.key_bits = req.key_bits;
             in.sampling = req.sampling;
-            in.max_team = static_cast<int>(std::min<std::uint64_t>(
-                std::min<std::uint64_t>(threads, resident),
-                static_cast<std::uint64_t>(chunks.count)));
+            in.max_team = b.widest;
+            if (const int cores = cores_per_llc(); req.sampling && cores > 0)
+                in.max_team = std::min(in.max_team, cores);
             const int team = modelled_shot_team(in, req.costs);
             if (team > 0) {
                 wanted = static_cast<std::size_t>(team);

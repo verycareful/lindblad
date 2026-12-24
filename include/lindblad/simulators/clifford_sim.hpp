@@ -344,6 +344,16 @@ public:
         // of a terminal circuit fires no observer and is not held to one. Seeded counts, the final state and a failed run's record are the
         // same whatever the team. Negative values are refused.
         int max_parallel_shots = 0;
+        // Whether the automatic team that samples a terminal circuit's final
+        // state is settled per circuit on the circuit's own runs (TeamSettling in
+        // types.hpp). Auto, the default, and FirstCall time each candidate team
+        // on the runs as they come and keep the fastest; Off keeps the modelled
+        // team; Adaptive is Auto, with a settled circuit's team searched again
+        // from time to time, for a process that shares its machine. Counts are the
+        // same either way. Applies where max_parallel_shots is 0 and
+        // threading_costs unset; a run whose shots each evolve a state of
+        // their own takes the modelled team.
+        TeamSettling team_settling = TeamSettling::Auto;
         // How the shot threads share the memory cap; see ShotMemory in
         // types.hpp.
         ShotMemory shot_memory = ShotMemory::Shrink;

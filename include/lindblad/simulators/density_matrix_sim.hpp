@@ -181,6 +181,9 @@ public:
         // time, for a process that shares its machine.
         // Results are the same bits either way. Applies where the team is
         // automatic: min_amplitudes_per_thread 0 and threading_costs unset.
+        // The team that samples a terminal circuit's final diagonal is settled
+        // apart from it, on the circuit's runs as they come, under the same
+        // option.
         TeamSettling team_settling = TeamSettling::Auto;
         // The most memory a run may use, in MiB (2^20 bytes). 0, the default,
         // is automatic: the memory this machine reports available, or

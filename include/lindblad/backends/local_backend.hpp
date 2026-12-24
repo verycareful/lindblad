@@ -64,9 +64,10 @@ public:
         // teams' threads on L3 domains; see StatevectorSimulator::Options::
         // thread_placement.
         ThreadPlacement thread_placement = ThreadPlacement::Auto;
-        // Whether the statevector and density-matrix backends settle their
-        // automatic team per circuit; see StatevectorSimulator::Options::
-        // team_settling.
+        // Whether the backend the run reaches settles its automatic teams per
+        // circuit: the gates' on the statevector and density-matrix backends,
+        // the one that samples a finished state on the density-matrix, Clifford
+        // and MPS backends. See TeamSettling in types.hpp.
         TeamSettling team_settling = TeamSettling::Auto;
         // The costs the automatic teams are decided from, on whichever backend
         // the run reaches: the passes' and the shots' on the statevector and

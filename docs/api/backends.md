@@ -69,7 +69,9 @@ Fields and defaults:
   `StatevectorSimulator::Options::thread_placement`)
 - `team_settling = TeamSettling::Auto`: whether the statevector and
   density-matrix backends settle their automatic team per circuit on the
-  circuit's own passes (see [Team Settling](simulators.md#team-settling))
+  circuit's own passes (see [Team Settling](simulators.md#team-settling)), and
+  the density-matrix, Clifford and MPS backends the team that samples a finished
+  state (see [The Sampling Team](simulators.md#the-sampling-team))
 - `threading_costs` (`ThreadingCosts`, unset): the costs the automatic teams
   are decided from, on whichever backend the run reaches; unset, each measures
   what it needs (see [Threading Costs](simulators.md#threading-costs))

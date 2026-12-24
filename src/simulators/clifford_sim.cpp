@@ -19,6 +19,7 @@
 #include "lindblad/detail/preflight.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/chunk_observers.hpp"
+#include "lindblad/detail/sampling_settle.hpp"
 #include "lindblad/detail/shot_loop.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/detail/threading_model.hpp"
@@ -1513,6 +1514,7 @@ static void record_options(detail::FailureCollector& failure,
     failure.add_option("max_memory_mb", detail::option_value(o.max_memory_mb));
     failure.add_option("prefix_reuse", detail::option_value(o.prefix_reuse));
     failure.add_option("max_parallel_shots", detail::option_value(o.max_parallel_shots));
+    failure.add_option("team_settling", detail::option_value(o.team_settling));
     failure.add_option("shot_memory", detail::option_value(o.shot_memory));
     failure.add_option("shot_team_min_cached_states",
                        detail::option_value(o.shot_team_min_cached_states));
@@ -1873,6 +1875,19 @@ CliffordSimulator::Result CliffordSimulator::run(
                 return result;
             }
 
+            // The team, from the work the sampling will do.
+            std::optional<detail::SamplingTeam> sampling_team;
+            const auto settle_sampling = [&]() -> const detail::ShotTeam& {
+                sampling_team.emplace(
+                    request, chunks, options.team_settling, circuit,
+                    std::initializer_list<std::uint64_t>{
+                        static_cast<std::uint64_t>(StateForm::Stabilizer), slab_sampling ? 1u : 0u,
+                        harnessed ? 1u : 0u, static_cast<std::uint64_t>(options.shot_counting)});
+                detail::report_shot_costs(result.execution, sampling_team->team(),
+                                          options.threading_costs);
+                return sampling_team->team();
+            };
+
             // Auto picks the slab here, which is where it applies.
             if (slab_sampling) {
                 // Extracting the slab is one elimination over the whole tableau,
@@ -1933,8 +1948,7 @@ CliffordSimulator::Result CliffordSimulator::run(
                 };
 
                 request.work_per_shot = clifford_slab_work(slab.dim, W, measured.size());
-                const detail::ShotTeam team = detail::shot_team(request, chunks);
-                detail::report_shot_costs(result.execution, team, options.threading_costs);
+                const detail::ShotTeam& team = settle_sampling();
                 detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts, chunk_failures,
                     [&](int) {
                         return SlabWorker{&slab, &measured, W, key_width,
@@ -1977,8 +1991,7 @@ CliffordSimulator::Result CliffordSimulator::run(
                 };
 
                 request.work_per_shot = clifford_pershot_work(circuit.n_qubits, measured.size());
-                const detail::ShotTeam team = detail::shot_team(request, chunks);
-                detail::report_shot_costs(result.execution, team, options.threading_costs);
+                const detail::ShotTeam& team = settle_sampling();
                 const int n_qubits = circuit.n_qubits;
                 detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts, chunk_failures,
                     [&](int) {
@@ -2002,6 +2015,7 @@ CliffordSimulator::Result CliffordSimulator::run(
 
             runner->end_run();
             finish(base);
+            sampling_team->done(result.execution, result.simulation_time_seconds);
             return result;
         }
 

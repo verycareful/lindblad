@@ -922,6 +922,15 @@ struct ThreadingCosts {
 //                       above 1 when the run split its threads between the
 //                       two (each shot thread on its own share of the L3
 //                       domains); 0 where shot_threads is.
+//   sampling_threads    how many threads drew the shots of a run that evolved
+//                       one state and sampled it through a shot loop (the
+//                       Clifford, MPS and density-matrix simulators); 0 for
+//                       any other run.
+//   sampling_settling   whether that team was settled on the circuit's own
+//                       runs, and if not, why (TeamSettlingStatus);
+//                       Unsupported where sampling_threads is 0.
+//   sampling_candidates how many teams that settling chooses among; 0 where
+//                       it does not apply.
 struct KernelTeamUse {
     std::string pass_class;
     std::uint64_t decisions = 0;
@@ -1011,9 +1020,10 @@ enum class PlacementStatus {
 // threads each), on whole shots of the circuit.
 // The plan itself is always built from the circuit run, on the settled team.
 //
-// TeamSettling is the option (team_settling, on the statevector and
-// density-matrix simulators; the density matrix has no fusion plan, and its
-// results are the same bits whatever team is settled on):
+// TeamSettling is the option (team_settling, on every simulator; the density
+// matrix has no fusion plan, and its results are the same bits whatever team is
+// settled on; Clifford and MPS settle only the team that samples a finished
+// state, described at the end):
 //   Auto       the default and the fastest: a circuit runs on the sweep's
 //              team until the time spent running circuits of its structure
 //              in this process reaches what settling costs, then settles
@@ -1062,7 +1072,19 @@ enum class PlacementStatus {
 //   InsideParallelRegion  the run was called from a thread of a parallel
 //                         region, whose own regions run on one thread.
 //   Unsupported           the backend threads no gates and so settles no team
-//                         (Clifford, MPS).
+//                         for them (Clifford, MPS).
+//   NamedTeam             sampling_settling only: max_parallel_shots named the
+//                         team.
+//
+// The team that samples a finished state (sampling_threads, sampling_settling)
+// is settled apart from the gates' team, on the circuit's own runs: they take
+// the candidate teams in turn, each is timed as it is, and the fastest is kept.
+// The counts are the same on every team, so no run is a trial and Auto and
+// FirstCall act alike: the search begins with a structure's first runs. Off
+// keeps the modelled team, and Adaptive searches again as described above. For
+// this team Pending is a run of the search, SettledNow, Kept and Switched the
+// run that ended it (on the search's last candidate; later runs take the
+// winner), and OneCandidate a run whose work or memory leaves one thread.
 enum class TeamSettling { Auto, FirstCall, Off, Adaptive };
 
 // The enumerator's name, for diagnostics.
@@ -1090,6 +1112,7 @@ enum class TeamSettlingStatus {
     PinnedCosts,
     InsideParallelRegion,
     Unsupported,
+    NamedTeam,
 };
 
 struct ExecutionReport {
@@ -1107,6 +1130,9 @@ struct ExecutionReport {
     int settling_candidates = 0;
     int shot_threads = 0;
     int threads_per_shot = 0;
+    int sampling_threads = 0;
+    TeamSettlingStatus sampling_settling = TeamSettlingStatus::Unsupported;
+    int sampling_candidates = 0;
 };
 
 // Mathematical constants (PI, INV_SQRT2, ...) live in constants.hpp, included

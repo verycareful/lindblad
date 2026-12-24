@@ -36,6 +36,7 @@
 #include "lindblad/detail/eigen_backend.hpp"
 #include "lindblad/detail/theta_harvest.hpp"
 #include "lindblad/detail/chunk_observers.hpp"
+#include "lindblad/detail/sampling_settle.hpp"
 #include "lindblad/detail/shot_loop.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/detail/threading_model.hpp"
@@ -2058,6 +2059,7 @@ static void record_options(detail::FailureCollector& failure, const MPSSimulator
     failure.add_option("max_memory_mb", option_value(o.max_memory_mb));
     failure.add_option("prefix_reuse", option_value(o.prefix_reuse));
     failure.add_option("max_parallel_shots", option_value(o.max_parallel_shots));
+    failure.add_option("team_settling", option_value(o.team_settling));
     failure.add_option("shot_memory", option_value(o.shot_memory));
     failure.add_option("shot_counting", option_value(o.shot_counting));
     failure.add_option("shot_counting_distinct_fraction",
@@ -2223,6 +2225,7 @@ MPSSimulator::Result MPSSimulator::run(
         };
 
         std::vector<int> clreg(n_clbits, 0);
+        std::optional<detail::SamplingTeam> sampling_team;
 
         // The shots run in chunks across a team (detail::run_shot_chunks):
         // chunk c draws from its own stream, so the counts do not depend on
@@ -2620,7 +2623,13 @@ MPSSimulator::Result MPSSimulator::run(
                         detail::saturating_mul(sizeof(int),
                                                static_cast<std::uint64_t>(nq + key_width)));
                     sampling.work_per_shot = mps_sample_work(nq, widest);
-                    const detail::ShotTeam team = detail::shot_team(sampling, chunks);
+                    sampling_team.emplace(
+                        sampling, chunks, options.team_settling, circuit,
+                        std::initializer_list<std::uint64_t>{
+                            static_cast<std::uint64_t>(StateForm::MPS),
+                            static_cast<std::uint64_t>(max_bond_dim), watcher ? 1u : 0u,
+                            static_cast<std::uint64_t>(options.shot_counting)});
+                    const detail::ShotTeam& team = sampling_team->team();
                     detail::report_shot_costs(result.execution, team, options.threading_costs);
 
                     struct SampleWorker {
@@ -2693,6 +2702,8 @@ MPSSimulator::Result MPSSimulator::run(
         auto t_end = std::chrono::high_resolution_clock::now();
         result.simulation_time_seconds =
             std::chrono::duration<double>(t_end - t_start).count();
+
+        if (sampling_team) sampling_team->done(result.execution, result.simulation_time_seconds);
 
         // No state at all, zero or non-finite, is refused rather than returned as
         // an answer. Only a waived physical check or a supplied chain with no norm

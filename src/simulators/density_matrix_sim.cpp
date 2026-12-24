@@ -24,6 +24,7 @@
 #include "lindblad/detail/dm_groups.hpp"
 #include "lindblad/detail/dm_kernels.hpp"
 #include "lindblad/detail/dm_team.hpp"
+#include "lindblad/detail/sampling_settle.hpp"
 #include "lindblad/detail/shot_loop.hpp"
 #include "lindblad/detail/team_settle.hpp"
 #include "lindblad/detail/sv_runs.hpp"
@@ -1512,6 +1513,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
         // this circuit's structure was settled on.
         detail::DmTeamModel* const model = dm_team_scope->model();
         DmSettling settling;
+        std::optional<detail::SamplingTeam> sampling_team;
         // The instructions that pass over the matrix in every walk.
         std::vector<std::size_t> steady_passes;
         for (std::size_t ii = 0; ii < n_inst; ++ii) {
@@ -2000,7 +2002,14 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                     one_matrix, detail::saturating_mul(2 * sizeof(double), probs.size()));
                 request.per_thread_bytes = 0;
                 request.work_per_shot = static_cast<std::size_t>(circuit.n_qubits) + meas.size();
-                const detail::ShotTeam team = detail::shot_team(request, chunks);
+                sampling_team.emplace(
+                    request, chunks, options.team_settling, circuit,
+                    std::initializer_list<std::uint64_t>{
+                        static_cast<std::uint64_t>(StateForm::DensityMatrix), watcher ? 1u : 0u,
+                        static_cast<std::uint64_t>(options.shot_counting),
+                        noise_model.readout_errors.size(),
+                        settling.key ? settling.key->lo : 0});
+                const detail::ShotTeam& team = sampling_team->team();
                 detail::report_shot_costs(result.execution, team, options.threading_costs);
 
                 // Each thread takes its own copy of the sampler (its register).
@@ -2050,6 +2059,15 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 *settling.key, result.simulation_time_seconds,
                 static_cast<double>(needs_per_shot ? std::max(1, shots) : 1) *
                     static_cast<double>(n_inst));
+        // A run timed before the gates' own team is settled, or while it is
+        // being settled, says nothing about the sampling's.
+        if (sampling_team)
+            sampling_team->done(result.execution, result.simulation_time_seconds,
+                                settling.status != TeamSettlingStatus::Pending &&
+                                    settling.status != TeamSettlingStatus::Busy &&
+                                    settling.status != TeamSettlingStatus::SettledNow &&
+                                    settling.status != TeamSettlingStatus::Kept &&
+                                    settling.status != TeamSettlingStatus::Switched);
         result.execution.team_settling = settling.status;
         result.execution.settling_candidates = settling.candidates;
         result.execution.threads_available = hw::available_threads();

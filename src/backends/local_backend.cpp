@@ -24,6 +24,7 @@ template <class Options>
 void set_shared_options(Options& options, const LocalBackend::Config& config) {
     options.max_parallel_threads = config.max_parallel_threads;
     options.threading_costs = config.threading_costs;
+    options.team_settling = config.team_settling;
     options.max_memory_mb = config.max_memory_mb;
     options.prefix_reuse = config.prefix_reuse;
     options.max_parallel_shots = config.max_parallel_shots;
@@ -37,7 +38,6 @@ template <class Options>
 void set_team_options(Options& options, const LocalBackend::Config& config) {
     options.min_amplitudes_per_thread = config.min_amplitudes_per_thread;
     options.thread_placement = config.thread_placement;
-    options.team_settling = config.team_settling;
 }
 
 template <class SimulatorResult>

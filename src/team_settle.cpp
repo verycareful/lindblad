@@ -45,13 +45,44 @@ void SettleKeyBuilder::add(std::uint64_t v) noexcept {
     hi_ = mix64(((hi_ << 17) | (hi_ >> 47)) ^ (v * 0xff51afd7ed558ccdULL + 0x632be59bd9b4e019ULL));
 }
 
-// Each instruction's fields are framed by their counts, so two instructions
-// cannot run into each other's operands.
+namespace {
+
+// An instruction of at most two operands, no clbit and no condition, in one
+// word: type (8 bits), whether a parameter is unresolved (1), the operand count
+// (2), then 26 bits an operand. The top bit is set, which marks the form; empty
+// for an instruction that does not fit. A gate costs one step of each chain
+// this way, which matters where a whole run takes tens of microseconds.
+constexpr int kOperandBits = 26;
+std::optional<std::uint64_t> packed_instruction(const Instruction& inst) noexcept {
+    const auto type = static_cast<std::uint64_t>(inst.type);
+    if (inst.qubits.size() > 2 || !inst.clbits.empty() || inst.has_condition || type >> 8)
+        return std::nullopt;
+    std::uint64_t word = 1;
+    word = (word << 8) | type;
+    word = (word << 1) | (inst.param_exprs.empty() ? 0u : 1u);
+    word = (word << 2) | inst.qubits.size();
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::uint64_t q =
+            i < inst.qubits.size() ? static_cast<std::uint32_t>(inst.qubits[i]) : 0u;
+        if (q >> kOperandBits) return std::nullopt;
+        word = (word << kOperandBits) | q;
+    }
+    return word << (64 - (1 + 8 + 1 + 2 + 2 * kOperandBits));
+}
+
+}  // namespace
+
+// An instruction that does not pack is framed by a word with the top bit clear
+// and by its counts, so two instructions cannot run into each other's operands.
 void SettleKeyBuilder::add_structure(const QuantumCircuit& circuit) {
     add(static_cast<std::uint64_t>(circuit.n_qubits));
     add(static_cast<std::uint64_t>(circuit.n_clbits));
     add(circuit.instructions.size());
     for (const Instruction& inst : circuit.instructions) {
+        if (const std::optional<std::uint64_t> word = packed_instruction(inst)) {
+            add(*word);
+            continue;
+        }
         add(static_cast<std::uint64_t>(inst.type));
         add(inst.qubits.size());
         for (const int q : inst.qubits) add(static_cast<std::uint64_t>(static_cast<std::uint32_t>(q)));

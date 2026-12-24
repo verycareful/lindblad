@@ -121,6 +121,10 @@ struct ShotTeamRequest {
     // not by evolving a state per shot: its threads stream shared tables, and
     // the model reads a team's gain from the streaming pass (shot_model.hpp).
     bool sampling = false;
+    // The team an automatic run takes instead of the model's, at most
+    // automatic_team_limit: one that sampling_settle.hpp has settled on or is
+    // timing. 0 = the model's.
+    int chosen_team = 0;
     // The shape split_shape gave the run (shot_split.hpp), {1, 1} for none.
     SplitShape split;
 };
@@ -168,12 +172,26 @@ void report_shot_team(ExecutionReport& report, const ShotTeam& team, const Threa
 //     false), it is the team of least modelled time (shot_model.hpp), at most
 //     the available threads and the states the caches hold resident; with
 //     modelled false, or where the costs hold no figure, min(available
-//     threads, that grain count, states resident). Where they do not fit it is
+//     threads, that grain count, states resident). A sampling run's modelled
+//     team is at most the cores of one L3 instance: its threads read shared
+//     tables and merge into one map, and lines that cross between instances
+//     cost more than the model's curve knows. chosen_team replaces the model's. Where they do not fit it is
 //     the request's split, or one thread without one.
 //   - Never more threads than chunks.
 //   - The memory policy then sizes it against room = cap - held (see
 //     ShotMemory in types.hpp).
 ShotTeam shot_team(const ShotTeamRequest& req, const ShotChunks& chunks);
+
+// The widest team of one thread per shot an automatic run could take: the
+// threads available, the states the caches hold resident, the chunks and the
+// memory's room, or 1 where the run stays on one thread whatever its shots cost
+// (serial_only, a single chunk, work under two grains, too few states per
+// cache instance).
+int automatic_team_limit(const ShotTeamRequest& req, const ShotChunks& chunks);
+
+// Whether the calling thread is inside an OpenMP parallel region, where a run's
+// own regions have one thread.
+bool in_parallel_region() noexcept;
 
 // Whether enough per-thread states fit one last-level-cache instance for
 // shots on one thread each to beat running every gate across threads

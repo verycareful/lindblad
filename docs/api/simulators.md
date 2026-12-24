@@ -183,7 +183,10 @@ of each size, the gain of a team of each size (for shots that evolve a state eac
 threads gain; for terminal sampling, what a streaming pass gains, which stops
 growing where memory does), the whole chunks a
 team cannot divide evenly, and the cost of merging the chunks' counts in order,
-which a run on one thread does not pay. The first automatic run of a process
+which a run on one thread does not pay. The modelled team of terminal sampling
+is at most the physical cores of one L3 cache instance, since its threads share
+tables and one map of counts; the circuit's own runs then
+[settle](#the-sampling-team) it. The first automatic run of a process
 takes a few milliseconds to measure them. A run too small to fill two threads'
 grains stays on one thread without measuring anything; a run whose caller set
 `min_amplitudes_per_thread` takes the grain rule alone; and where the machine's
@@ -653,7 +656,7 @@ matrix, than one shot at a time.
 
 The team a state size gets comes from a sweep of mixed passes (see `min_amplitudes_per_thread`), and the sweep is not the circuit. On the circuits measured on a part with two L3 domains of 12 threads each, it ranked the circuit's fastest team second to fourth, and the fusion plan built on its team differed from the one the faster team builds. Settling weighs the sweep's candidates on the circuit itself and keeps the winner for the circuit's structure.
 
-The statevector and density-matrix simulators settle. The steps below are the statevector's; the density matrix has no fusion plan, so its candidates all run the same passes (step 2 falls away), a short walk is timed from the run's starting state, and its results are the same bits whichever team wins. The Clifford and MPS simulators run a gate on one thread and have no team to settle.
+The statevector and density-matrix simulators settle. The steps below are the statevector's; the density matrix has no fusion plan, so its candidates all run the same passes (step 2 falls away), a short walk is timed from the run's starting state, and its results are the same bits whichever team wins. The Clifford and MPS simulators run a gate on one thread and have no such team to settle. Those two and the density-matrix simulator also settle the team that samples a finished state, in a way of its own ([The Sampling Team](#the-sampling-team)).
 
 How a circuit is settled:
 
@@ -685,6 +688,18 @@ What settling does not see:
 - The calling thread's bind at the start of a call and its restore at the end are outside the timing, a few microseconds a call on that part. The workers stay bound from call to call (see [Thread Placement](#thread-placement)).
 - It applies only where the team is automatic: `min_amplitudes_per_thread` 0 (`GrainRule` otherwise) and `threading_costs` unset (`PinnedCosts`), and not in a run called from a thread of a parallel region (`InsideParallelRegion`).
 
+#### The Sampling Team
+
+A circuit with terminal measurements evolves one state and draws every shot from it. On the Clifford, MPS and density-matrix simulators those draws run on a shot team, and which team is fastest depends on the circuit in ways the shot model does not see: one thread for a Clifford circuit on 80 qubits, four for another on 20. The counts are the same on every team, so the circuit's own runs find it and no run is spent on a trial:
+
+1. The search starts at the modelled team. Runs take that team, then the smaller candidate sizes (1, 2, 4, the cores and the threads of one L3 instance, all cores, all threads) one after another, then the larger ones.
+2. Each size is timed over three rounds of at least 10 ms, on whole runs, so that what a team's waiting threads cost the next run's gates is counted too. A size half again slower than the best in its first round is left at once, and a direction ends at a size more than a tenth slower than the best. One thread is tried in any case when its run would take about 10 ms at most, since it starts no team and merges nothing.
+3. The size with the lowest median is kept for every later run in the process of a circuit with the same structure and shot count.
+
+A run does not count while the threads of a wider team may still be spinning: after the first run, and after each step to a smaller size, the runs of the next 200 ms or so (LLVM's default) take the candidate team without being timed. The first two runs on a wider team, which start its threads, are not timed either, nor is a run beside another one of the same circuit, or a density-matrix run whose gates have not settled their own team. A program that runs a circuit a few times and ends therefore keeps the modelled team throughout.
+
+`team_settling` is the option here too. `Auto` and `FirstCall` act alike, `Off` keeps the modelled team, and `Adaptive` searches again from the settled team when the runs since have taken twenty times what the last search took, by the rules above. A named team (`max_parallel_shots` other than 0) or `threading_costs` leaves nothing to settle. `Result::execution` reports it as `sampling_threads`, `sampling_settling` and `sampling_candidates`.
+
 ### Execution Report
 
 `Result::execution` is an `ExecutionReport` (declared in `lindblad/types.hpp`), filled on every run of every simulator, and handed on as `BackendResult::execution` by `LocalBackend`, from values the run already holds, so asking costs nothing. It is the account of what the run was given and what it decided.
@@ -701,6 +716,7 @@ What settling does not see:
 - **team_settling**: a `TeamSettlingStatus`: `SettledNow` when this run settled its circuit's team before its first gate, `Settled` when an earlier run had, `Kept` or `Switched` when this run weighed a settled circuit again under `TeamSettling::Adaptive` and kept or changed its team, `Pending` when the circuit's runs have not yet repaid settling under `TeamSettling::Auto`, `Busy` when another thread was settling the same circuit, and otherwise why nothing is settled (`OneCandidate`, `ParallelShots`, `Off`, `GrainRule`, `PinnedCosts`, `InsideParallelRegion`; see [Team Settling](#team-settling)). `Unsupported` on the Clifford and MPS simulators.
 - **shot_threads**, **threads_per_shot**: how many threads walked the shots of a run sampled shot by shot, and the most kernel threads each shot could use. 1 and `threads_available` for shots one after another, the team and 1 for one shot per thread, both above 1 for a [split shot loop](#split-shot-loops), 0 and 0 for a run that evolved its state once.
 - **settling_candidates**: how many (team, layout) pairs the settling weighs for the run's state size: the sweep's within twice its fastest, at most four. 0 where there is no automatic measured team.
+- **sampling_threads**, **sampling_settling**, **sampling_candidates**: the team that drew the shots of a run sampled from one finished state on the Clifford, MPS and density-matrix simulators, how it was chosen (a `TeamSettlingStatus`: `Pending` while the circuit's runs are being timed, `SettledNow`, `Kept` or `Switched` on the run that ended the search, `Settled` afterwards, `NamedTeam` when `max_parallel_shots` named it, `OneCandidate` when the run's work or memory leaves one thread), and how many sizes the search chooses among (see [The Sampling Team](#the-sampling-team)). 0, `Unsupported` and 0 for any other run.
 
 ### Workflow
 
@@ -972,7 +988,8 @@ struct Options {
   `Auto`, the default, settles once the runs repay it, `FirstCall` at the first
   run of each structure, `Off` keeps the register width's team, and `Adaptive`
   weighs a settled circuit again from time to time. The results are the same
-  bits under all four
+  bits under all four. The team that samples the final diagonal follows the same
+  option (see [The Sampling Team](#the-sampling-team))
 - **max_memory_mb**: the most memory a run may use, in MiB (2^20 bytes). 0,
   the default, is automatic: the memory the machine reports available, else
   4096 MiB; `NO_MEMORY_CAP` means no cap (see
@@ -1227,6 +1244,7 @@ sim.options.threading_costs = {};  // unset = measured on this machine
 sim.options.max_memory_mb = 0;  // MiB; 0 = automatic
 sim.options.prefix_reuse = PrefixReuse::Hardware;
 sim.options.max_parallel_shots = 0;  // shot threads; 0 = automatic, 1 = serial
+sim.options.team_settling = TeamSettling::Auto;  // the sampling team
 sim.options.shot_memory = ShotMemory::Shrink;
 sim.options.shot_team_min_cached_states = 0;  // 0 = default (8)
 sim.options.shot_counting = ShotCounting::Auto;
@@ -1255,6 +1273,10 @@ MEASURE, RESET or conditioned instruction once, into a tableau every shot
 copies. That tableau is one of the three the run is checked for, so `Hardware`
 (the default) and `Manual` both take it; `Off` reruns the stretch in every shot.
 The counts are the same.
+
+`team_settling` says whether the automatic team that samples a terminal circuit
+is settled on the circuit's own runs (see
+[The Sampling Team](#the-sampling-team)). Counts do not depend on it.
 
 `max_parallel_shots` is how many threads a run's shots run on (see
 [Execution Semantics](#execution-semantics-frozen-in-r112)), as for the
@@ -2172,6 +2194,9 @@ simulators' `run(circuit, shots, seed)`.
   Seeded counts, the returned chain's tensors, its profile tallies and a failed
   run's record are the same whatever the team. A negative value is refused with
   `InvalidArgument`
+- **team_settling** (`TeamSettling`, default `Auto`): whether the automatic team
+  that samples terminal measurements is settled on the circuit's own runs (see
+  [The Sampling Team](#the-sampling-team)). Counts do not depend on it
 - **shot_memory** (`ShotMemory`, default `Shrink`): how the shot threads meet
   `max_memory_mb`. A chain grows during a shot, so a trajectory thread is sized
   for the widest chain its bond cap allows: the bond left of site $i$ is at most
