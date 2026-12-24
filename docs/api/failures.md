@@ -180,11 +180,11 @@ a run that fails or by `load_failed_run()`.
 |---|---|---|
 | `response` | `RunPlan::Options` | `Response::Auto` |
 | `ValidationOptions` | each instruction or call | `Validation::Throw` |
-| `svd_rejection` | `MPSSimulator`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
-| `svd_accept_gram` | `MPSSimulator`, `MPSState`, `QuditMPS` | `false` |
-| `svd_report` | `MPSSimulator`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
-| `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator`, `LocalBackend::Config` | `QubitLimit::Enforce` |
-| `max_memory_mb` | the statevector, density-matrix and Clifford `Options`, `MPSSimulator`, `LocalBackend::Config` | `0` (automatic) |
+| `svd_rejection` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
+| `svd_accept_gram` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `false` |
+| `svd_report` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
+| `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator::Options`, `LocalBackend::Config` | `QubitLimit::Enforce` |
+| `max_memory_mb` | every simulator's `Options`, `LocalBackend::Config` | `0` (automatic) |
 | `save_failed_runs` | `RunPlan::Options` | `SaveFailedRuns::Save` |
 | `failed_run_dir` | `RunPlan::Options` | empty (the default folder) |
 
@@ -234,7 +234,9 @@ which setting lifts it.
 Before the first gate, a run whose fixed buffers exceed the cap is refused with
 `InvalidArgument`, naming what it needs, the cap, and where the cap came from:
 
-- the statevector simulator counts two states, $2 \cdot 16 \cdot 2^n$ bytes;
+- the statevector simulator counts one state, $16 \cdot 2^n$ bytes, plus its
+  sampler's arrays when the run samples (a prefix snapshot is judged on its
+  own, and taken only when it fits);
 - the density-matrix simulator counts one matrix, $16 \cdot 4^n$ bytes (a prefix
   snapshot is judged on its own, and taken only when it fits);
 - the Clifford simulator counts three tableau-sized buffers;
@@ -246,6 +248,12 @@ every conversion an observer asks for, and the copies a `StateObserver` keeps to
 the end of the run. Going over raises `RuntimeFailure` naming the allocation,
 its size, the peak it would reach and the cap. The budget counts what Lindblad
 allocates, not the workspace a factorisation kernel below it uses.
+
+The amplitude arrays of a freed `Statevector` are kept for the next one, so that
+a loop of runs does not fault its state in again each time. What is kept never
+exceeds the size of the last-level caches together (64 MiB on a part with two of
+32 MiB), is not counted against a run's cap, and is given up when an allocation
+fails.
 
 ### Why an out-of-memory kill cannot be caught
 

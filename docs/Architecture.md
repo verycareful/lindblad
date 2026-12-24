@@ -292,6 +292,32 @@ Responsibilities:
 - The failed-run record: collected on a run's failure path, kept in a per-thread
   slot, saved to a checksummed folder, and read back by `load_failed_run`
 
+### 9. Threading
+
+- `include/lindblad/hw_info.hpp`, `src/hw_info.cpp`
+- `include/lindblad/detail/threading_model.hpp`, `src/threading_model.cpp`
+- `include/lindblad/detail/team_model.hpp`, `src/team_model.cpp`,
+  `include/lindblad/detail/dm_team.hpp`, `src/dm_team.cpp`
+- `include/lindblad/detail/team_settle.hpp`, `src/team_settle.cpp`,
+  `include/lindblad/detail/sampling_settle.hpp`, `src/sampling_settle.cpp`
+- `include/lindblad/detail/placement.hpp`, `src/placement.cpp`
+- `include/lindblad/shot_rng.hpp`, `include/lindblad/detail/shot_loop.hpp`,
+  `src/shot_loop.cpp`
+- `include/lindblad/detail/shot_model.hpp`, `src/shot_model.cpp`,
+  `include/lindblad/detail/shot_split.hpp`, `src/shot_split.cpp`
+
+Responsibilities:
+
+- What the machine is (caches, L3 domains, cores) and what parallelism costs on
+  it, measured on demand and kept for the process
+- The team a statevector or density-matrix pass runs on, and the team that
+  samples a finished state, settled per circuit on the circuit's own runs
+- Binding a team's threads to L3 domains, and giving way when other work holds
+  their cores
+- Running independent shots across threads: every shot draws from its own random
+  stream, so seeded counts do not depend on the team
+- Splitting the threads between shots and gate kernels
+
 ## Runtime Flow
 
 Typical runtime flow for an algorithm run:

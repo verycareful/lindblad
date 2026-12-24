@@ -146,8 +146,8 @@ QuantumCircuit qubit_chain(std::uint64_t seed) {
 double mps_fidelity(const QuantumCircuit& qc, SVDMethod method,
                     SvdRejection rejection = SvdRejection::Fix) {
     MPSSimulator mps;
-    mps.svd_method = method;
-    mps.svd_rejection = rejection;
+    mps.options.svd_method = method;
+    mps.options.svd_rejection = rejection;
     auto mr = mps.run(qc, /*max_bond_dim=*/64, /*shots=*/0, /*seed=*/1);
     StatevectorSimulator sv;
     auto sr = sv.run(qc, /*shots=*/0, /*seed=*/1);
@@ -267,10 +267,10 @@ TEST(V11291SvdKernels, BdcAndRescueAreTheDefaultOnEverySurface) {
     EXPECT_EQ(state.svd_report, SvdReport::Warn);
 
     const MPSSimulator sim{};
-    EXPECT_EQ(sim.svd_method, SVDMethod::BDC);
-    EXPECT_EQ(sim.svd_rejection, SvdRejection::Fix);
-    EXPECT_FALSE(sim.svd_accept_gram);
-    EXPECT_EQ(sim.svd_report, SvdReport::Warn);
+    EXPECT_EQ(sim.options.svd_method, SVDMethod::BDC);
+    EXPECT_EQ(sim.options.svd_rejection, SvdRejection::Fix);
+    EXPECT_FALSE(sim.options.svd_accept_gram);
+    EXPECT_EQ(sim.options.svd_report, SvdReport::Warn);
 
     const QuditMPS qudit(3, 3);
     EXPECT_EQ(qudit.svd_method, SVDMethod::BDC);
@@ -300,10 +300,10 @@ TEST(V11291SvdKernels, TheSimulatorHandsItsSelectionToTheChainItBuilds) {
                     SCOPED_TRACE(std::string(to_string(m)) + " " + to_string(rejection) +
                                  (gram ? " gram " : " no gram ") + to_string(report));
                     MPSSimulator sim;
-                    sim.svd_method = m;
-                    sim.svd_rejection = rejection;
-                    sim.svd_accept_gram = gram;
-                    sim.svd_report = report;
+                    sim.options.svd_method = m;
+                    sim.options.svd_rejection = rejection;
+                    sim.options.svd_accept_gram = gram;
+                    sim.options.svd_report = report;
                     const auto r = sim.run(qc, 64, 0, 1);
                     EXPECT_EQ(r.final_state.svd_method, m);
                     EXPECT_EQ(r.final_state.svd_rejection, rejection);
@@ -410,7 +410,7 @@ TEST(V11291SvdKernels, TruncationIsNotBookedAsFloorRejectedWeight) {
     for (SVDMethod m : kKernels) {
         SCOPED_TRACE(to_string(m));
         MPSSimulator sim;
-        sim.svd_method = m;
+        sim.options.svd_method = m;
         const auto r = sim.run(qubit_chain(9), /*max_bond_dim=*/2, 0, 1);
         EXPECT_GT(r.final_state.truncation_error(), 0.0);
         if (r.final_state.gram_fallback_count() == 0)
@@ -555,7 +555,7 @@ namespace {
     for (SVDMethod m : kernels) {
         for (int rep = 0; rep < 2; ++rep) {
             MPSSimulator sim;
-            sim.svd_method = m;
+            sim.options.svd_method = m;
             (void)sim.run(qubit_chain(4), 64, 0, 1);
 
             QuditMPS mps(4, 3);

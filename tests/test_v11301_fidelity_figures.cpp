@@ -568,7 +568,7 @@ TEST(V11301FidelityBound, TheFloorHoldsOnBindingQubitRuns) {
                 SCOPED_TRACE("n=" + std::to_string(n) + " layers=" + std::to_string(layers) +
                              " cap=" + std::to_string(cap) + " " + to_string(form));
                 MPSSimulator sim;
-                sim.canonical_form = form;
+                sim.options.canonical_form = form;
                 const MPSState s = sim.run(qc, cap, 0, 21).final_state;
                 const double truth = v11301::fidelity(v11301::dense(s), exact);
                 const double tol =

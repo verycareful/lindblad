@@ -8,9 +8,9 @@
 # Commercial License Agreement with the Author.
 
 cmake_minimum_required(VERSION 3.21)
-project(lindblad VERSION 1.1.31.3 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
+project(lindblad VERSION 1.1.32.0 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.31.3")
+set(LINDBLAD_VERSION_LABEL "1.1.32.0.49")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -276,6 +276,15 @@ add_library(lindblad_core STATIC
     src/svd_verify.cpp
     src/unitary_repair.cpp
     src/hw_info.cpp
+    src/threading_model.cpp
+    src/team_model.cpp
+    src/team_settle.cpp
+    src/sampling_settle.cpp
+    src/dm_team.cpp
+    src/placement.cpp
+    src/shot_loop.cpp
+    src/shot_model.cpp
+    src/shot_split.cpp
     src/validation.cpp
     src/validate_physical.cpp
     src/svd_truncate.cpp

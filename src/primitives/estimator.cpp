@@ -11,6 +11,7 @@
 #include "lindblad/failed_run.hpp"
 #include "lindblad/detail/failure_collector.hpp"
 #include "lindblad/detail/pauli_rules.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/simulators/density_matrix_sim.hpp"
 #include "lindblad/transpiler.hpp"
@@ -226,8 +227,10 @@ std::vector<double> Estimator::run_batch(
     };
     std::vector<std::exception_ptr> errors(n);
     std::vector<std::optional<FailedRun>> records(n);
+    const detail::RegionPlacement placement = detail::region_placement(detail::TeamLayout::Unplaced);
     #pragma omp parallel for schedule(dynamic, 1)
     for (int i = 0; i < static_cast<int>(n); ++i) {
+        detail::enter_region(placement);
         const std::uint64_t stored_before = detail::failed_run_stores();
         try {
             results[i] = run_single(circuit, observable, parameter_values[i]);

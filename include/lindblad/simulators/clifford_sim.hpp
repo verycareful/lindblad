@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lindblad/observation.hpp"
+#include "lindblad/shot_rng.hpp"
 #include "lindblad/types.hpp"
 
 #include <cstdint>
@@ -84,7 +85,10 @@ public:
 
     // Measurement — returns 0 or 1.
     // rng is only consumed when the outcome is random (stabilizer has X-support on qubit).
+    // The two overloads collapse identically and differ only in the engine the
+    // random bit is drawn from; a run's shots draw from ShotRng.
     int measure(int qubit, bool random, std::mt19937_64& rng);
+    int measure(int qubit, bool random, ShotRng& rng);
 
     // The computational-basis outcome distribution of a stabilizer state is
     // UNIFORM over a coset of a linear subspace of F_2^n, never anything more
@@ -244,6 +248,11 @@ private:
 
     void rowmult(int dest, int src);
 
+    // measure() for either engine. Defined, and instantiated for both, in the
+    // source file only.
+    template <class Engine>
+    int measure_with(int qubit, bool random, Engine& rng);
+
     // The failed-run state file writes and rebuilds the tableau's storage.
     friend struct detail::StateFileAccess;
 };
@@ -291,6 +300,19 @@ public:
         StabilizerState::Elimination elimination =
             StabilizerState::Elimination::Plain;
 
+        // The most OpenMP threads the run may use; 0 leaves OpenMP's own choice
+        // (OMP_NUM_THREADS, else every core). A tableau's gates run on one
+        // thread, so what it caps is the shot loops, a named
+        // max_parallel_shots included. The caller's setting is restored when
+        // the call returns. Negative values are refused.
+        int max_parallel_threads = 0;
+        // The threading costs an automatic shot team is sized from, in place
+        // of measuring this machine's: set it from StatevectorSimulator::
+        // measured_threading_costs (or by hand) to fix the decision. A set
+        // value that is not coherent is refused before the first gate (see
+        // ThreadingCosts in types.hpp).
+        ThreadingCosts threading_costs;
+
         // The most memory a run may use, in MiB (2^20 bytes). 0, the default,
         // is automatic: the memory this machine reports available, or
         // FALLBACK_MEMORY_CAP_MB when it gives no coherent reading.
@@ -301,19 +323,78 @@ public:
         // goes on. At ordinary widths it never binds: it is here so every
         // backend answers to the same option.
         uint64_t max_memory_mb = 0;
+        // Whether a per-shot run keeps a snapshot of the stretch before its
+        // first MEASURE, RESET or conditioned instruction; see PrefixReuse in
+        // types.hpp. The snapshot is one of the three tableaux a run is
+        // checked for, so Hardware and Manual both take it.
+        PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+
+        // How many threads a run's shots run on: 0, the default, is automatic
+        // (the run's work decides, as it does for a statevector gate kernel's
+        // threads); 1 is serial; k >= 2 is at most k, never more than
+        // max_parallel_threads allows. It covers every loop a
+        // run walks shot by shot: trajectories (mid-circuit measurement,
+        // feedforward, reset), where each shot thread holds its own tableau
+        // beside the run's three and shot_memory says how those tableaux meet
+        // max_memory_mb; PerShot sampling, where each shot thread holds one
+        // working copy; and Slab sampling, where a shot thread holds only its
+        // outcome vector and counts. A run called from inside a parallel
+        // region, or with an observer attached that cannot be cloned (see
+        // Observer::clone), runs its trajectories on one thread; the sampling
+        // of a terminal circuit fires no observer and is not held to one. Seeded counts, the final state and a failed run's record are the
+        // same whatever the team. Negative values are refused.
+        int max_parallel_shots = 0;
+        // Whether the automatic team that samples a terminal circuit's final
+        // state is settled per circuit on the circuit's own runs (TeamSettling in
+        // types.hpp). Auto, the default, and FirstCall time each candidate team
+        // on the runs as they come and keep the fastest; Off keeps the modelled
+        // team; Adaptive is Auto, with a settled circuit's team searched again
+        // from time to time, for a process that shares its machine. Counts are the
+        // same either way. Applies where max_parallel_shots is 0 and
+        // threading_costs unset; a run whose shots each evolve a state of
+        // their own takes the modelled team.
+        TeamSettling team_settling = TeamSettling::Auto;
+        // How the shot threads share the memory cap; see ShotMemory in
+        // types.hpp.
+        ShotMemory shot_memory = ShotMemory::Shrink;
+        // How many of its working states must fit in one last-level cache
+        // instance before an automatic team (max_parallel_shots = 0) puts a
+        // run's shots across threads: 0 is SHOT_TEAM_MIN_CACHED_STATES; see
+        // types.hpp. A smaller value moves the hand-over to wider registers,
+        // a larger one to narrower. A named team (max_parallel_shots >= 2)
+        // does not consult it, and counts are the same at any value.
+        // A Slab sampling thread holds only an outcome vector and a register,
+        // so only a value far above the default keeps that sampling serial.
+        std::size_t shot_team_min_cached_states = 0;
+        // How a run sampled shot by shot keeps its counts, and the Auto mode's
+        // cutoff (0 = SHOT_COUNTING_DISTINCT_FRACTION, else in (0, 1]; other
+        // values are refused); see ShotCounting in types.hpp. Counts are the
+        // same in every mode.
+        ShotCounting shot_counting = ShotCounting::Auto;
+        double shot_counting_distinct_fraction = 0.0;
     };
 
     Options options;
+
+    CliffordSimulator() = default;
+    explicit CliffordSimulator(const Options& opts) : options(opts) {}
 
     static bool is_clifford(const QuantumCircuit& circuit);
 
     struct Result {
         StabilizerState final_state;
         std::unordered_map<std::string, int> counts;
+        double simulation_time_seconds = 0.0;
 
         // Whatever the run's labelled observers collected. Empty unless the
         // RunPlan attached observers carrying labels.
         ObservationBundle observations;
+
+        // What the run was given and what it decided (ExecutionReport in
+        // types.hpp): the thread limit and, for a run sampled shot by shot, its
+        // shot team. A tableau's gates run on one thread, so team_rule is None
+        // and kernel_teams empty. Filled on every run.
+        ExecutionReport execution;
 
         Result(int n) : final_state(n) {}
         Result(Result&&) = default;

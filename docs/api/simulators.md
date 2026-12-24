@@ -133,15 +133,88 @@ MEASURE, RESET or conditioned instruction (on the density-matrix backend, first
 MEASURE or conditioned instruction, since RESET and noise are channels there) is
 the same in every shot and draws nothing. An unobserved run of more than one
 shot computes it once and starts every shot from a copy, so the counts for a
-seed are exactly those of a run that repeats it. The MPS and Clifford backends
-always do this, since a chain or a tableau is small beside the gates it saves;
-the statevector and density-matrix backends do it as `Options::prefix_reuse`
-says (`PrefixReuse::Hardware` by default: take the copy when the operating
-system reports at least twice its size available and the run with it fits
-`max_memory_mb`; `Manual`: when it fits `max_memory_mb`; `Off`: never). An
+seed are exactly those of a run that repeats it. `Options::prefix_reuse`
+decides. On the statevector and density-matrix backends `PrefixReuse::Hardware`,
+the default, takes the copy when the operating system reports at least twice its
+size available and the run with it fits `max_memory_mb`, and `Manual` when it
+fits `max_memory_mb`. On the MPS and Clifford backends both take it, since a
+chain or a tableau is small beside the gates it saves. `Off` never does. An
 observed run repeats the prefix in every shot, so each anchor fires once per
 shot with that shot's index. On the MPS backend the profile figures count what
 was performed: the shared start's splits once, each trajectory's own per shot.
+
+**Shots across threads.** The statevector, density-matrix, Clifford and MPS
+simulators run the shots of a run sampled shot by shot across a team of
+threads. On the density-matrix backend that covers both of its shot loops: the
+trajectories of a circuit with mid-circuit measurement or feedforward, and the
+sampling of terminal measurements from the final matrix's diagonal. On the
+Clifford backend it covers its three: the trajectories, `Slab` sampling and
+`PerShot` sampling. On the MPS backend it covers its two: the trajectories and
+the sequential sampling of terminal measurements from the final chain. The
+shots are cut into at most
+`SHOT_CHUNK_TARGET` (512, in `lindblad/types.hpp`) chunks of consecutive shots,
+a cut that depends on the shot count alone. Each chunk draws from its own
+`ShotRng` (xoshiro256**, in `lindblad/shot_rng.hpp`), started from the run's
+seed and the chunk's index, and one thread always runs a whole chunk. A seeded
+run therefore gives the same counts and, when it fails, the same record on any
+number of threads, including one: every sum the run draws against is folded in a
+fixed order, whatever the team. `final_state` is the same to rounding: the
+statevector simulator's can differ in its last bits, because its
+[fusion plan](#gate-fusion-r117) is priced for the threads each shot has, and is
+the same bits when the plan is fixed (`fusion_costs` set, or fusion off). The
+other simulators have no fusion plan, and theirs is the same bits. The record of a
+failed run names the lowest-numbered failing shot, and its counts hold exactly
+the shots before it, as a run on one thread would. A seed reproduces a run's
+counts within one release of the library, not across releases.
+
+A named team is never more than the threads the call may start:
+`Options::max_parallel_threads`, else OpenMP's own limit. `ShotMemory::Exact`
+above that limit is refused with `InvalidArgument`.
+
+The team comes from `Options::max_parallel_shots` (0, automatic, by default),
+`Options::shot_team_min_cached_states` and `Options::shot_memory`, each extra
+thread holding a state of its own (a thread sampling terminal measurements
+holds only its counts); while it runs, each thread runs its gates alone, or on a
+kernel team of its own when the run is [split](#split-shot-loops). The
+MPS simulator has no `shot_team_min_cached_states`: that margin weighs a shot
+team against running every gate across threads, or against shots that stream
+their state from memory, and an MPS shot is compute-bound with no threaded
+kernels to trade it against, so its automatic team follows the work alone.
+
+An automatic team (`max_parallel_shots = 0`) is the one that takes the least
+time on the machine, from what the machine measures: the cost of starting a team
+of each size, the gain of a team of each size (for shots that evolve a state each, what independent
+threads gain; for terminal sampling, what a streaming pass gains, which stops
+growing where memory does), the whole chunks a
+team cannot divide evenly, and the cost of merging the chunks' counts in order,
+which a run on one thread does not pay. The modelled team of terminal sampling
+is at most the physical cores of one L3 cache instance, since its threads share
+tables and one map of counts; the circuit's own runs then
+[settle](#the-sampling-team) it. The first automatic run of a process
+takes a few milliseconds to measure them. A run too small to fill two threads'
+grains stays on one thread without measuring anything; a run whose caller set
+`min_amplitudes_per_thread` takes the grain rule alone; and where the machine's
+costs hold no figure, the grain rule decides. `Options::threading_costs`, when
+set, replaces the measurement on every simulator (the merge is then priced as
+free).
+
+After a shot team ends, the OpenMP runtime keeps its idle threads spinning for a
+while (libomp for 200 ms by default). A single-threaded stretch that follows
+within that time, such as the next MPS run's evolution in a loop of short runs,
+runs slower for it: on a 24-thread machine two short MPS terminal-sampling rows
+took 26% to 28% longer back to back with the idle threads spinning than with
+them asleep. `OMP_WAIT_POLICY=passive` (the standard
+variable; libomp's `KMP_BLOCKTIME=0` is the same here) makes idle threads sleep
+instead, at the price of a wake-up on each new region. It changes timing only,
+never results. A run called from inside a parallel region
+runs its shots on one thread, and so does a run with an observer attached that
+does not split (a `CallbackObserver`, a `StateObserver`, or one you wrote
+without a `clone()` of its own class); the other observers fire into a clone per chunk and are
+folded back in shot order, so a watched run gives the same results on every
+team (see [Observation](observation.md#observers-on-a-shot-team)). Sampling
+terminal measurements fires no observer, since the observers fire once on the
+single gate pass before it, so an observer does not hold that loop to one
+thread.
 
 Every sample and every collapse, on every backend, draws from the state's own
 normalised distribution: each outcome's weight divided by the total. A state
@@ -211,15 +284,27 @@ See [Statevector API](statevector.md) for full details. State stored as:
 ```cpp
 struct Options {
     int max_parallel_threads = 0;  // 0 = auto (all cores)
+    std::size_t min_amplitudes_per_thread = 0;  // 0 = automatic
     uint64_t max_memory_mb = 0;    // MiB; 0 = automatic
     QubitLimit qubit_limit = QubitLimit::Enforce;  // 30 qubits; Lift: 59
     PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+    int max_parallel_shots = 0;    // shot threads; 0 = automatic, 1 = serial
+    ShotMemory shot_memory = ShotMemory::Shrink;
+    std::size_t shot_team_min_cached_states = 0;  // 0 = default (8)
+    ShotCounting shot_counting = ShotCounting::Auto;
+    double shot_counting_distinct_fraction = 0;  // 0 = default (0.5)
     int precision = 64;            // 32 or 64 bit (not yet used)
     bool zero_threshold = true;
     double threshold = 1e-10;      // Unused; for API compatibility
     bool fusion_enable = true;     // master switch for gate fusion
     int fusion_threshold = 0;      // min qubits to engage fusion; 0 = auto
     int fusion_max_qubit = 5;      // max fused-block width, 2..6
+    FusionCosts fusion_costs;      // unset = measured on this machine
+    FusionCalibration fusion_calibration = FusionCalibration::Hybrid;
+    ThreadingCosts threading_costs;   // unset = measured on this machine
+    ThreadPlacement thread_placement = ThreadPlacement::Auto;
+    TeamSettling team_settling = TeamSettling::Auto;
+    bool record_phase_times = false;  // fill Result::phase_times
 };
 ```
 
@@ -231,13 +316,66 @@ struct Options {
   simulators side by side, keep theirs. `apply_instruction`, a one-gate
   primitive, runs under the caller's setting. A negative value is refused
   with `std::invalid_argument` before anything runs
+- **min_amplitudes_per_thread**: how many threads each gate kernel and each
+  other pass over the state starts. 0, the default, is automatic: the first
+  time a state of a given size is met, a sweep of mixed passes (three
+  one-qubit gates, a diagonal gate and a dense block of three qubits, with the
+  targets changing from call to call as a circuit's do) is timed on a scratch
+  state of that size at each team size the machine's topology suggests (1, 2,
+  4, the cores and threads of one L3 instance, every physical core, every
+  thread), each over stretches of at least 2 ms: shorter stretches let a team
+  spread over both L3 domains rank first by noise at about 18 qubits, where
+  circuits run on it two to three times slower than on one domain. A stretch
+  covers the targets a whole number of times, since a gate on a high qubit
+  costs a team spread over two L3 domains several times what one on a low qubit
+  does; a state larger than the L3 caches together is timed one sweep at a
+  time. The two fastest teams are then timed again against each other in five
+  alternating rounds, and the one with the fastest stretch is kept for the rest
+  of the process. Every pass of a run on a state of that size takes it: gates,
+  diagonal gates, dense blocks of any width, the flat passes (a fill, a sum, a
+  collapse, the sampler's block sums), the run's passes over smaller arrays,
+  and the passes the fusion costs are timed on, so the fusion plan is priced
+  on the team that runs it. `team_settling` can then replace it, per circuit,
+  with a team timed on the circuit's own passes (see
+  [Team Settling](#team-settling)). One team serves all passes
+  because a circuit's passes follow one another on the same state: a pass on a
+  team of another size, or spread over other L3 domains, finds the amplitudes
+  in caches its threads do not share and has to move them first. A dense block
+  on every thread between gates on the cores of one L3 instance runs four to
+  five times slower than both on one team at 16 to 20 qubits, a cost no pass
+  timed on its own can see. Timing sees what a model cannot: how far
+  amplitudes move between cores at that state size, on the placement this
+  process got, under the wait policy it runs with. A state larger than twice
+  the L3 caches together is timed on a window of that size and every larger
+  state shares its answer. The scratch state is charged to the run's memory
+  cap beside the run's own buffers; where it does not fit, the pass takes the
+  grain rule and the size is timed on a later call that has the room. The
+  first run at each new size therefore costs about a tenth of a second up to
+  a few tenths, once per process; Result::execution says
+  what every pass chose. A value k >= 1 selects the grain rule instead: a
+  one-qubit gate on an n-qubit state uses min(threads available, 2^n / k)
+  threads and runs serially when that is one, and other passes count their
+  amplitudes by their work relative to that gate (a fill, a sum, a collapse or
+  the sampler's block sums at half, a permutation at twice, a dense k-qubit
+  unitary at 2^(k-1) times); 1 threads every gate of two or more amplitudes.
+  Where the automatic team has no figure for a pass (no kernel to time at that
+  size, a figure missing from costs given in `threading_costs`), that pass takes
+  the grain rule with `DEFAULT_MIN_AMPLITUDES_PER_THREAD` (2048, in
+  `lindblad/types.hpp`). `Statevector::probabilities()` always runs on one
+  thread. The setting holds for the length of `run()`, `simulate_circuit()` and
+  `eval_expectation()`; the gate functions called directly use the grain rule
+  with the default. The thread count both rules start from is the one
+  `max_parallel_threads` allows
 - **max_memory_mb**: the most memory a run may use, in MiB (2^20 bytes). 0,
   the default, is automatic: the memory the machine reports available, else
   4096 MiB; `NO_MEMORY_CAP` means no cap (see
-  [The memory cap](failures.md#the-memory-cap)). A statevector run always holds
-  two states, the working buffer and the copy returned in `Result::final_state`
-  ($2 \cdot 16 \cdot 2^n$ bytes), and a run that needs more than the cap is
-  refused with `InvalidArgument` before anything is allocated, naming what it
+  [The memory cap](failures.md#the-memory-cap)). A statevector run needs one
+  state, the working buffer handed over as `Result::final_state` when the run
+  ends ($16 \cdot 2^n$ bytes), plus the sampler's arrays when `shots > 0`
+  (at most $12 \cdot 2^n$ bytes and 1 MiB of draws, and far less when there
+  are fewer shots than amplitudes); the prefix snapshot a run sampled shot by
+  shot may take is taken only when it fits beside the state. A run that needs
+  more than the cap is refused with `InvalidArgument` before anything is allocated, naming what it
   needs, the cap and where the cap came from. The copies and conversions its
   observers take are checked against the same cap while the run goes on.
   Fixed-size bookkeeping is not counted
@@ -251,11 +389,81 @@ struct Options {
   `Manual`, or `Off`; see [Execution Semantics](#execution-semantics-frozen-in-r112)).
   The snapshot is released before the result's copy is made, so for this
   simulator it never raises the two-state peak
+- **max_parallel_shots**: how many threads a run sampled shot by shot runs its
+  shots on (see [Execution Semantics](#execution-semantics-frozen-in-r112)).
+  `0`, the default, is automatic: the shots go across threads only when at
+  least `SHOT_TEAM_MIN_CACHED_STATES` (8, in `lindblad/types.hpp`) states fit
+  one last-level-cache instance, which is 18 qubits on a 32 MiB cache. Above
+  that, each thread would stream its own state from memory, and the run takes
+  its shots one after another with every gate threaded, or a few at a time, each
+  on a kernel team ([split shot loops](#split-shot-loops)). The team then grows with the run's work, as
+  a gate kernel's does. `1` is serial,
+  with every gate threaded as usual; `k >= 2` is at most `k` threads, never more
+  than the run has chunks nor than `max_parallel_threads` allows. The counts do
+  not depend on it. A negative value is refused with `InvalidArgument`
+- **shot_team_min_cached_states**: how many states must fit one last-level-cache
+  instance before an automatic team (`max_parallel_shots = 0`) puts the shots
+  across threads. `0`, the default, is `SHOT_TEAM_MIN_CACHED_STATES` (8). A
+  smaller value moves the hand-over to wider registers (each halving admits one
+  more qubit), a larger one to narrower ones. A named team
+  (`max_parallel_shots >= 2`) does not consult it, and a value so large that no
+  state fits keeps every automatic run from putting one shot on each thread
+  (it may still split; `max_parallel_shots = 1` is what keeps shots serial). An automatic team is also cut to
+  the states that fit the machine's caches together: in each last-level-cache
+  instance, 75 percent of `hw::llc_bytes()` in states, and no more than the
+  instance has processors for, summed over the instances. Past that the threads
+  stream their states from memory and run slower than fewer. The cut assumes the
+  operating system spreads the threads over the caches; threads pinned into
+  one cache instance keep all their states in it. A named team is never cut. The counts do not depend on it
+- **shot_memory**: how the shot threads' states meet `max_memory_mb`, each
+  thread holding one state ($16 \cdot 2^n$ bytes) beside the run's own and the
+  prefix snapshot. `ShotMemory::Shrink`, the default, runs as many threads as
+  fit and never refuses a run that fits on one thread. `SerialIfShort` runs the
+  whole team asked for or one thread. `Exact` runs exactly
+  `max_parallel_shots` threads, which must then be set, and refuses the run with
+  `InvalidArgument` before the first gate when their states do not fit.
+  `FixedShare` splits what the cap leaves into one share per thread and refuses
+  a named team whose share cannot hold a state; an automatic team takes only as
+  many shares as hold one. Declared in `lindblad/types.hpp`
+- **shot_counting**, **shot_counting_distinct_fraction**: how a run sampled
+  shot by shot keeps its counts. The counts are the same in every mode; only
+  the speed differs. Each chunk of shots is counted on its own thread and the
+  chunks are merged in order on one, so on a team that merge is serial work. A
+  register of up to 64 clbits can be counted under a 64-bit integer, which is
+  cheap when outcomes repeat, but whose bitstring is then built when the run
+  returns, on one thread, once per distinct outcome; a bitstring key costs a
+  string per shot, built on the shot's own thread, and the merge builds none.
+  `ShotCounting::Auto`, the default, chooses per chunk on each thread: when
+  more than `shot_counting_distinct_fraction` of a chunk's shots were distinct
+  outcomes, its counts go under bitstrings at once and the next chunk is
+  counted under bitstrings, otherwise under integers. `Packed` counts under
+  integers throughout, `PackedPerChunk` under integers within a chunk with
+  each thread building its chunk's bitstrings as the chunk ends, and `Strings`
+  under a bitstring for every shot. A register wider than 64 clbits is counted
+  under bitstrings in every mode. `shot_counting_distinct_fraction = 0` selects
+  the default, 0.5; any other value must lie in (0, 1], else the run is refused
+  with `InvalidArgument` before the first gate. At 1, `Auto` counts as `Packed`.
+  `Auto` is within 5% of the fastest of the four modes on most runs: measured on
+  a 24-thread machine over statevector, density-matrix and Clifford runs with 16
+  to 10^6 distinct outcomes, it was on 54 of 56 run and team pairs. On a team a
+  chunk is judged by its own distinct outcomes, which overstates how distinct the
+  whole run is, so a short run that repeats a few thousand outcomes can be
+  counted under bitstrings when integers are faster (10^5 shots with 2413
+  distinct outcomes on 24 threads took 11.8 ms under `Auto` and 9.2 ms under
+  `Packed`); set `Packed` for such a run. Declared in `lindblad/types.hpp`
 - **precision**: Reserved for future 32-bit float variants
 - **zero_threshold**, **threshold**: Legacy fields; may be removed in future versions
 - **fusion_enable**: Master switch for the gate-fusion pre-pass (see Gate Fusion below); `false` runs every circuit unfused
-- **fusion_threshold**: Minimum circuit qubit count at which fusion engages. `0` (the default) derives the point from the hardware at runtime: the first $n$ whose statevector ($16 \cdot 2^n$ bytes) exceeds one last-level-cache instance. An explicit value pins the point verbatim; values below the auto point can regress cache-resident circuits, so overriding downward is for experimentation, not production. `run()` rejects negative values.
+- **fusion_threshold**: Minimum circuit qubit count at which fusion engages. `0` (the default) lets cost decide at every size: a block forms only where the passes it saves, over every run of the plan, cost more than composing it (see [Gate Fusion](#gate-fusion-r117)). A positive value engages fusion from that width up and chooses the plan by the passes' costs alone, composing not weighed, as the caller asked for fusion at that size; below the width the circuit runs unfused. `run()` rejects negative values.
 - **fusion_max_qubit**: Maximum width of a fused block in qubits, valid range 2 to 6. Follows the Qiskit Aer option name; Aer's default width (5) is also the default here.
+- **fusion_costs**: What the fusion pre-pass weighs when it chooses blocks (see [Gate Fusion](#gate-fusion-r117)): the cost of a pass of a dense block on $k$ qubits (`dense[k - 1]`), of a diagonal block of any width (`diagonal`), and of one CZ, CP or CCZ whose qubits are at 3 or above (`controlled_phase`), each in units of one single-qubit gate's pass over the state. Left unset (every entry zero, the default), they are measured on this machine the first time a run fuses. Set, nothing is measured: the values are used as given, so they can come from an earlier measurement or from your own knowledge of the machine, and they fix the fusion plan, so a seeded run gives the same bits on every run. A set value must have every entry the run uses (`dense[0]` to `dense[fusion_max_qubit - 1]`, `diagonal`, `controlled_phase`) finite and positive, else `run()` throws `lindblad::InvalidArgument`.
+- **fusion_calibration**: How unset `fusion_costs` are measured: `Hybrid` (the default), `OneThread` or `RunThreads`. `Hybrid` and `OneThread` take under half a second, once per process; `RunThreads` takes a few seconds the first time. See [Gate Fusion](#gate-fusion-r117) for what each measures and how they differ.
+- **threading_costs**: what a parallel region and a pass over a state cost on this machine, at a handful of team sizes (`ThreadingCosts`, see [Threading Costs](#threading-costs)). Default constructed, none are given and the automatic team times the passes itself (see `min_amplitudes_per_thread`). Set, `run()`, `simulate_circuit()` and `eval_expectation()` check the whole set at their start (the team sizes ascending from 1, one finite positive entry per team size in every vector, `shared`, `memory_bound` and `cold_region_seconds` either whole or empty) and throw `lindblad::InvalidArgument` naming what is wrong; the automatic team is then decided from this set alone, the team that minimises a region's cost plus the pass's time at that size, and nothing is timed. With `min_amplitudes_per_thread` above 0 no decision reads the costs. `measured_threading_costs` returns a set measured on this machine.
+- **thread_placement**: whether the automatic team also chooses where its threads run (`ThreadPlacement` in `lindblad/types.hpp`). `Auto`, the default, times each state size's sweep with its team packed into the fewest L3 domains and spread evenly over them, keeps the faster together with the team size, and binds the team's threads to their domains while the pass runs; see [Thread Placement](#thread-placement). `None` leaves every thread where the operating system puts it.
+- **team_settling**: whether the automatic team is settled per circuit on the circuit's own passes (`TeamSettling` in `lindblad/types.hpp`; see [Team Settling](#team-settling)). `Auto`, the default and the fastest, settles a circuit once the time spent running circuits of its structure in the process repays the settling; seeded results can differ in the last bits between the runs before and after it. `FirstCall` settles at the first run of each structure, so every run of it repeats the same bits, and pays the settling up front. `Off` keeps the state size's team from the sweep. `Adaptive` settles as `Auto` does and weighs a settled circuit again from time to time, for a process that shares its machine. It applies where the team is automatic (`min_amplitudes_per_thread` 0, `threading_costs` unset); `Result::execution.team_settling` says what each run did.
+- **record_phase_times**: whether `run()` reports where its wall-clock time
+  went, in `Result::phase_times` (see [Phase Times](#phase-times)). `false`,
+  the default, reads no clock for it
 
 ### Result Structure
 
@@ -265,6 +473,8 @@ struct Result {
     std::unordered_map<std::string, int> counts;      // Sampled bitstrings (if shots > 0)
     std::vector<double> expectation_values;           // Empty; use Estimator for expectations
     double simulation_time_seconds = 0.0;
+    std::optional<PhaseTimes> phase_times;           // only when asked for
+    ExecutionReport execution;                       // every run
     ObservationBundle observations;
 };
 ```
@@ -274,8 +484,243 @@ struct Result {
 - **counts**: Measurement outcome histogram; keys are bitstrings (e.g., "01"), values are occurrence counts
 - **expectation_values**: Reserved for future use (currently not populated by simulator)
 - **observations**: whatever the run's labelled observers collected, empty unless the `RunPlan` attached observers carrying labels. A run that fails flushes its observers into the failed-run record instead
+- **simulation_time_seconds**: seconds from the end of option validation to
+  the end of the run's evolution and sampling; it excludes the checks on the
+  finished state and handing it over as `final_state`
+- **phase_times**: where the run's time went, set only when
+  `Options::record_phase_times` is `true` (see [Phase Times](#phase-times))
+- **execution**: what the run was given and what it decided (see
+  [Execution Report](#execution-report)); filled on every run
 
 A run that fails throws rather than returning a `Result` (see [Failures](failures.md)), so a returned result is always an answer.
+
+### Phase Times
+
+With `Options::record_phase_times = true`, `Result::phase_times` holds a
+`PhaseTimes` (declared in `lindblad/types.hpp`) splitting the run into five
+phases, in seconds from `std::chrono::steady_clock`. The phases tile the run
+from entry to the point its result is complete, with no gap and no overlap, so
+`total()` is that whole span.
+
+- **setup**: everything before the first instruction can run: validation,
+  the checks before the first gate, the memory budget, a repaired copy of the
+  circuit, the working state and its initial value, and RNG seeding
+- **fusion**: the gate-fusion pre-pass, and exactly `0` when fusion does not
+  engage (see [Gate Fusion](#gate-fusion-r117))
+- **evolution**: applying the circuit to the state: the single forward pass,
+  every shot's trajectory in a run sampled shot by shot (prefix snapshot,
+  restores and collapses included), or the single seeded trajectory, together
+  with the observation harness
+- **sampling**: turning states into counts: the sampler's block sums, the
+  draws, the bitstrings and the counts map. In a run sampled shot by shot on one
+  thread, each shot's bitstring and count land here, which costs two clock
+  reads per shot. When its shots run on several threads, the whole shot loop is
+  charged to evolution and none of it here, since one clock cannot divide
+  several threads' time
+- **final_copy**: the checks on the finished state and handing it over as
+  `final_state` (the working buffer is moved, not copied)
+
+```cpp
+#include "lindblad/simulators/statevector_sim.hpp"
+
+using namespace lindblad;
+
+StatevectorSimulator::Options opts;
+opts.record_phase_times = true;
+StatevectorSimulator sim(opts);
+
+auto result = sim.run(circuit, /*shots=*/1024, /*seed=*/42);
+const PhaseTimes& t = *result.phase_times;
+// t.evolution / t.total() is the share spent applying gates
+```
+
+Left at `false`, a run reads no clock for this and `phase_times` is empty.
+
+### Threading Costs
+
+`ThreadingCosts` (declared in `lindblad/types.hpp`) holds what the machine charges for parallelism, measured on this machine or set by the caller. Every vector holds one entry per team size in `team_sizes`, which is ascending and starts at 1: the sizes 1, 2 and 4, the cores and the threads of one L3 instance, every physical core, and every thread the process may use, each only if it is at most the threads available. Where the topology cannot be detected, the machine counts as one domain of every thread available.
+
+| Field | Meaning |
+|---|---|
+| `region_seconds` | one parallel region of that team, from the thread that starts it to its join, when it follows another within the wait policy's block time |
+| `block_time_ms` | the wait policy's block time in milliseconds, unset when the runtime does not report it |
+| `cold_region_seconds` | the same region after the team has slept; empty unless measured |
+| `in_cache.streaming` | seconds per amplitude of a one-qubit pass over a state each of whose threads' share sits in its core's cache (about 128 KiB of amplitudes per thread) |
+| `in_cache.diagonal` | the same for a controlled phase, which touches a quarter of the cache lines |
+| `in_cache.dense[k - 1]` | the same for a dense block of k qubits, k = 1 to 6 |
+| `shared.streaming`, `shared.diagonal`, `shared.dense[k - 1]` | the same passes with the targets changing from pass to pass, as a circuit's gates change them: each thread's share is re-mapped, so amplitudes move between cores, and between L3 instances once a team spans two |
+| `memory_bound.streaming`, `memory_bound.diagonal` | the same two passes over a state larger than every L3 instance together |
+
+Every pass figure has the region that started its team taken out (no more than half of the time measured), so a pass over A amplitudes at a team size costs the region's seconds plus A times the figure. A dense block's memory-bound pass is not rated separately: it is the longer of its dense pass and the memory-bound streaming pass, so `memory_bound.dense` stays empty. `shared` is empty when it was not measured, and a reader then falls back on `in_cache`. `memory_bound` is empty as a whole when it could not be measured, because no L3 size was detected, the operating system did not report room for the scratch state, or the memory cap of the run that asked left no room for it (the scratch state is twice the L3 caches' total size); there is then no memory-bound figure rather than a guessed one, and `memory_bound_note` says which. A later call with more room measures it.
+
+```cpp
+#include "lindblad/simulators/statevector_sim.hpp"
+using namespace lindblad;
+
+ThreadingCosts costs = StatevectorSimulator::measured_threading_costs();
+
+StatevectorSimulator::Options opts;
+opts.threading_costs = costs;   // fixes the costs of every later run
+```
+
+`static ThreadingCosts StatevectorSimulator::measured_threading_costs(bool measure_cold_regions = false, std::uint64_t max_memory_mb = 0)` returns the costs of the calling thread's current thread limit and processors, measuring them now unless this process already did. `max_memory_mb` is the cap the memory-bound scratch state must fit under, as in `Options::max_memory_mb`. The first call takes a few tenths of a second on a part with 12 cores and 24 threads (the region costs about 15 ms, the streaming and diagonal passes about 30 ms, the changing-target passes about 30 ms, the dense blocks about 150 ms, and the memory-bound passes about 60 ms, which includes allocating and touching the scratch state); fewer threads take less. A run does not measure them: they are for pinning, and for reading what the machine charges. A second call returns at once. The figures are the fastest of several alternating stretches, since interference only ever slows a stretch down.
+
+`block_time_ms` is the wait policy's block time: how long an idle thread spins before it sleeps. LLVM's libomp reports it (200 ms by default, 0 under `OMP_WAIT_POLICY=passive`, the largest `int` when the threads never sleep); GNU's libgomp does not, and it is then unset. `region_seconds` is a region that follows another within that time. `cold_region_seconds` is a region after the team has slept, the median of seven samples, not the fastest, since a thread's wake-up varies from wake to wake and a run meets the typical cost. Every sample waits out the block time, so they are measured only when `measure_cold_regions` is `true`, which takes `team sizes x 7 x block time` (about 9 seconds at libomp's default), or when that wait is under a tenth of a second, as under a passive wait policy. They stay empty when the block time is unknown or infinite, since a measurement would have nothing to wait for. Under a passive wait policy a "warm" region is a cold one, and `block_time_ms` of 0 says so.
+
+What a region costs depends on where the operating system places the threads. Without OpenMP binding a team of every thread can cost over ten times as much as with `OMP_PLACES=threads OMP_PROC_BIND=close`, and one process can read either, so a measurement taken at the largest team size varies from process to process. A team of every hardware thread shares a CPU with some other task in a third to a half of the repetitions on a lightly loaded desktop, and each shared CPU adds about 12 microseconds to the region, in steps; the figure is the fastest of several stretches taken together, so it does not show the steps. A team that spans two L3 instances also pays when a circuit's gate targets change (the `shared` figures), which depends on where its threads landed in the same way.
+
+### Thread Placement
+
+A team whose threads the operating system places on its own lands differently from one process to the next. A small team tends to be packed into one L3 domain and a large one split across them, and a pass over a state larger than one domain's L3 can run several times slower packed than spread, while one that fits a domain can run slower spread. On a part with two L3 domains of 32 MiB and 12 threads each, a 20-qubit statevector pass ran 2.2 times as long with six threads spread over both domains as with the six in one, and a 22-qubit one 5.4 times as long with twelve threads in one domain as spread; left to the operating system, the same twelve-thread run took between 127 and 312 ms from process to process.
+
+With `thread_placement` at `Auto` the timing that chooses a state size's team (see `min_amplitudes_per_thread`) times every team size under two layouts, and the two fastest (team size, layout) pairs are timed again against each other as described there:
+
+- **Packed**: the domains filled in order from the calling thread's first one, each up to the processors the calling thread may use in it, the team's thread numbers in contiguous blocks per domain.
+- **Spread**: the threads divided as evenly over the domains as their processors allow, again in contiguous blocks.
+
+Where the two coincide (a team of one, a team as large as every processor) one is timed. A team smaller than the processors of one domain is timed packed only: spread, it pays cross-domain traffic on every pass for no cache it can use, and on the same part it ran 2 to 6 times as long as packed on every circuit measured.
+
+While the pass runs, each thread of its team is bound to one logical processor of its domain, by its place in the domain's block: one processor of each physical core first, then the cores' second hardware threads (`hw::core_processors`). The second hardware thread of the calling thread's own core comes last in its domain: between passes the calling thread does the run's serial work while the team's other threads wait by spinning, and a thread spinning on the same core slows it. On a quantum volume circuit of 14 qubits a team of eleven then ran in 0.69 ms, against 0.91 ms with that processor taken. It matters to a team with more threads than its domain has cores and fewer than it has processors, which is what a `max_parallel_threads` between the two can give; the sizes timed under no limit are not among them. Bound to the whole domain instead, two threads of a team can share a core while another core idles; on the part above, a twelve-thread team alternating gates and dense blocks then ran 1.6 to 2.8 times the sum of its parts, and binding one thread to each processor removed that. A thread beyond its domain's processors, and every thread when the cores cannot be read, is bound to the whole domain; `Result::execution.placement_per_core` says which happened. A thread compares its processor with the one it was last bound to and asks the operating system only when they differ, so consecutive passes placed alike cost no system call, in one run or across runs.
+
+What a placed call leaves behind when it returns:
+
+- The calling thread is back on the mask it had when the call began, so a thread started afterwards, which inherits that mask, is not confined to one processor.
+- OpenMP's worker threads stay bound where the call put them, so the next run that wants them there binds nothing. Binding and restoring them on every run made a 14-qubit QFT on twelve threads take 0.221 ms against 0.189 ms, and an 18-qubit one 1.20 ms against 1.07. No two workers left bound share a processor: one that a later layout needs for another thread is released first.
+- A region of the library that is not placed (a shot team, a run with `thread_placement` at `None`, the other simulators, an estimator batch, a qudit gate) releases the workers it uses to the mask of the call that bound them.
+- A parallel region of your own is outside the library's reach: its workers run on the processors the last placed call left them on. Set `thread_placement` to `None` where that matters, or bind OpenMP's threads yourself (`OMP_PROC_BIND`), which placement leaves alone.
+- A change of the calling thread's own mask takes effect at the next call. A worker that something else moved between calls is bound again when it is found on another processor.
+
+A bound thread cannot leave a processor that another program is using. The operating system then alternates the two, a few milliseconds each, and the whole team waits for that thread at the end of every region: on the part above, one busy process on one of its cores took a 14-qubit QFT from 0.14 to 3.0 ms a run, against 0.15 ms unbound. A placed run therefore watches for it and gives way:
+
+- About every 10 ms each bound thread reads how long it has waited for its processor. It counts as blocked when it has waited for a quarter of 50 ms or more, while in its team; a single short interruption does not count.
+- A blocked team that fits one domain moves to the next domain, when the domains are alike (as many processors and cores, as large an L3), since it was timed on such a domain.
+- When it cannot move, or is blocked again after moving, its threads are unbound and run where the operating system puts them, with the same teams as before.
+- After a second it goes back to the domain it started on, and after twice as long each time it is blocked there again soon, up to 64 seconds. A move between domains rated equally fast (below) is for good.
+- A thread that has just joined its team or changed processor is not judged for 50 ms, in which the operating system can move other threads away.
+
+A team on every processor the call may use stays bound: it shares with whatever else runs, and would find no processor free unbound either. The same holds for a [split shot loop](#split-shot-loops) that uses them all.
+
+Giving way can happen in the middle of a run and changes no result. `Result::execution` counts it (`placement_moves`, `placement_releases`) and reports `GaveWay` for a run that was unbound for any part of its length. What a calling thread has learnt holds for its later runs. Each calling thread starts on the domain whose processors the operating system rates fastest (`hw::processor_ratings`), since the chiplets of one part can differ: on the part above the second ran the same circuits 5 to 8 percent slower. Where the ratings are equal or not published it starts on the domain it is running in, and where the domains are not alike otherwise, on the first. Several processes therefore start on the same domain and then separate; more processes than domains run unbound most of the time. A team first timed while the machine is busy can be a poor choice for that size afterwards; see `Adaptive` under [Team Settling](#team-settling).
+
+Placement applies only where all of these hold, and `Result::execution.placement` says which did not:
+
+- the operating system lets a thread be bound (Linux; elsewhere the status is `Unavailable`), and the L3 domains could be read (`hw::llc_domains`), and the kernel reports how long a thread waits for a processor (`/proc/thread-self/schedstat`);
+- the calling thread may run on two or more L3 domains (`OneDomain` otherwise: a process confined to one domain, by `taskset` or a cpuset, has nothing to choose);
+- the caller has not bound OpenMP's threads itself with `OMP_PLACES` or `OMP_PROC_BIND` (`CallerBinding`: that binding is kept as it is);
+- the call is not itself made from a thread of a parallel region (`InsideParallelRegion`);
+- `min_amplitudes_per_thread` is 0 (`GrainRule` otherwise) and `threading_costs` is unset (`PinnedCosts` otherwise: those costs hold no figure for a layout);
+- `thread_placement` is `Auto` (`Off` otherwise).
+
+Placement changes no arithmetic: every thread computes the same share of the state whatever domain it runs in. With the fusion plan fixed (`fusion_costs` set, or fusion off), seeded counts and the final state are identical with and without it. A measured fusion plan is timed under the run's placement, as under its thread limit, so it can differ between the two and the results with it in the last bits. Timing both layouts doubles what the first run at each new size costs to measure; a placed table is kept apart from an unplaced one, so a process that runs with and without placement measures each once.
+
+### Split Shot Loops
+
+On the statevector and density-matrix simulators, a state
+too large for shots to go one to a thread can still be small enough to sit in
+one last-level cache. The run can then walk a few shots side by side, each on
+the cores of one L3 domain with a kernel team of its own, so that no gate moves
+amplitudes between domains. An automatic run weighs 1, 2, 4, ... shots per
+domain, as many as have states that fit the domain's cache, each with one
+thread per physical core or one per logical processor, against running every
+gate on the whole team, and takes the fastest. A named team
+(`max_parallel_shots = k`) of states that large gets as many kernel threads per
+shot, from one up to its share of the machine, as run fastest. The total never
+exceeds `max_parallel_threads`.
+
+The choice is timed: the sweep of mixed gates that picks the single team runs on
+every shot thread at once, and the figures are kept for the process. The timing
+takes a few hundred milliseconds (most of it waiting for the idle threads of
+earlier teams to sleep), so it is done only once the runs of that size have been
+long enough to repay it (at the first run under `TeamSettling::FirstCall`); until then the shots run one after another, or one to a
+thread for a named team.
+
+The sweep is not the circuit, and where a state just fills one cache it can rank
+the shapes wrong. The simulator therefore settles the shape on the circuit itself, as it settles a team ([team settling](#team-settling), and the
+same `Options::team_settling`): each shape whose sweep time comes within twice
+the best, at most four, runs whole shots of the circuit (on the statevector
+simulator with the fusion plan the shape builds) on every shot thread at once, and the one with the lowest median is kept for
+the circuit's structure for the process. The trial's outcomes are dropped, so
+the counts do not change. It needs one more state per shot thread, and a run
+without memory for them keeps the sweep's choice.
+
+A split needs thread placement in force
+([thread placement](#thread-placement)): a machine with one L3 domain, a
+caller's own `OMP_PLACES` or `OMP_PROC_BIND`, `thread_placement` at `None`, a
+set `min_amplitudes_per_thread` or `threading_costs`, and a call from inside a
+parallel region all run without one. The shots beside the calling thread's run
+on threads of their own that end with the run. `Result::execution` reports the
+shape as `shot_threads` and `threads_per_shot`. Counts do not depend on it; the
+final state can differ in its last bits, since the fusion plan is priced for the
+threads each shot has. On a 24-thread part with two 32 MiB caches, automatic
+runs sampled shot by shot ran 1.7 times to 2.5 times faster at 19 and 20 qubits,
+level to 1.4 times faster at 21, and 1.3 times faster on a 10-qubit density
+matrix, than one shot at a time.
+
+### Team Settling
+
+The team a state size gets comes from a sweep of mixed passes (see `min_amplitudes_per_thread`), and the sweep is not the circuit. On the circuits measured on a part with two L3 domains of 12 threads each, it ranked the circuit's fastest team second to fourth, and the fusion plan built on its team differed from the one the faster team builds. Settling weighs the sweep's candidates on the circuit itself and keeps the winner for the circuit's structure.
+
+The statevector and density-matrix simulators settle. The steps below are the statevector's; the density matrix has no fusion plan, so its candidates all run the same passes (step 2 falls away), a short walk is timed from the run's starting state, and its results are the same bits whichever team wins. The Clifford and MPS simulators run a gate on one thread and have no such team to settle. Those two and the density-matrix simulator also settle the team that samples a finished state, in a way of its own ([The Sampling Team](#the-sampling-team)).
+
+How a circuit is settled:
+
+1. The candidates are the sweep's (team size, layout) pairs within twice the sweep's fastest time, at most four, the sweep's own choice first. With one candidate there is nothing to weigh (`OneCandidate`).
+2. Each candidate builds the run's fusion plan on its own team: the fusion costs are measured on that team (once per team, then cached for the process), and the plan is composed from them.
+3. Each plan is timed on the run's working state before the initial state is written, so settling takes no memory beyond the state the memory cap already counts. A plan whose walk takes about 20 ms or less is timed as a run spends it: its blocks composed again and every pass applied, per call. A longer plan is sampled: eight windows spread evenly along the plan, each of up to eight consecutive passes (one pass per window when the state is larger than twice every L3 together), the time scaled by the plan's passes over the sampled ones. Every candidate is timed the same way.
+4. Each candidate's stretch lasts at least 2 ms; three rounds then time every candidate once, the order rotated from round to round, and the lowest median wins (the sweep's choice on a tie).
+
+Before a candidate is timed, the OpenMP worker threads its team leaves out are moved to the L3 domains it does not use. A worker waits for its next region by spinning for a while (200 ms by default under LLVM's OpenMP runtime), and one left over from a larger candidate would otherwise spin on the second hardware thread of a core the smaller team works on: a quantum volume circuit of 14 qubits took 0.97 ms on six threads right after a run on twelve, and 0.73 ms with the leftover workers moved. Where there is nowhere to move them (a machine with one L3 domain, a team spread over every domain, a run that is not placed) settling waits until they sleep, as long as the OpenMP runtime says its threads spin; confined to one domain of that part, the 14-qubit circuit then settled at 0.67 ms, against 0.83 without the wait. A runtime that does not report that time (GCC's) is not waited for. An untimed call before each timed stretch moves the state into the team's caches, so the order the candidates are timed in does not decide between them. The same sharing is why a team that fills a domain's second hardware threads can lose to a smaller one: composing the fusion plan is serial work on the calling thread, and on that circuit it took 0.59 ms beside a spinning worker on the same core against 0.40 ms alone.
+
+The winner is kept for every later run in the process of a circuit with the same structure: the same gates on the same qubits in the same order, the same conditions, the same shot count and execution path, the same fusion options (on the density matrix, the same noise channels on the same instructions), thread limit and team table. Angles and matrix entries are not part of it, so a variational loop that changes only its angles settles once. The plan itself is always built from the circuit being run, on the settled team. A settled structure is never forgotten; under `Adaptive` it is weighed again.
+
+Every pass of a run, settled or not, runs on the run's one team: the passes over the state, the run's passes over smaller arrays (the sampler's, a reduction's partials) and the passes its fusion costs are timed on. A pass over a smaller array on that size's own team would switch teams between passes and move the amplitudes between the caches of the two teams' cores (qft n14 took 0.21 ms a run that way against 0.15 ms on one team).
+
+`team_settling` chooses when:
+
+- **Auto** (the default): a circuit runs on the sweep's team until the time spent running circuits of its structure in the process reaches what settling is estimated to cost (each candidate's timed stretches at the structure's last measured time per pass, plus a fusion calibration for each candidate whose costs are not yet measured), then settles once. This rent-or-buy rule never spends more than twice what the better of settling at once and never settling would have. The plan can change at the run that settles, and seeded results with it in the last bits: a fused block rounds differently from the gates it replaces. `Result::execution.team_settling` is `SettledNow` on that run.
+- **FirstCall**: settles at the first run of each structure, so every run of it in the process has the same team and plan and repeats the same bits. Each new structure pays the settling once, up front.
+- **Off**: every circuit keeps the sweep's team; its plan is still built on that team.
+- **Adaptive**: settles as `Auto` does, then weighs the circuit again between runs, for a long-lived process whose machine is shared. A team chosen before another program took part of the machine, or while one had it, is replaced once a later weighing finds a faster one.
+
+Under `Adaptive`, a settled circuit is weighed again when its runs since the last weighing have taken twenty times what that weighing cost, so the weighing takes about a twentieth of the time at most. The wait doubles each time the same team wins, and returns to its shortest when another team wins or when the runs have become slower: the mean run time was higher in every quarter of the last such stretch than in any quarter of the first one after the weighing. A settled team is replaced only by one whose slowest timed round is faster than its own fastest, so two teams that are level do not alternate. `Result::execution.team_settling` is `Kept` on a run that weighed the circuit again and kept its team, and `Switched` on one that changed it. Each run still has one team from its first gate to its last: a single long run is not adjusted while it runs. A circuit weighed again is timed on every team the sweep tried, not only the shortlist, since the sweep may itself have run on a busy machine; which domain a team runs on is not weighed: a run whose processors another program takes gives way by itself (see [Thread Placement](#thread-placement)). Seeded statevector results can change in the last bits at each `Switched` run, since the fusion plan follows the team; with `fusion_costs` set, a run that evolves its state once keeps its plan and its bits. Density-matrix results do not change. A circuit is settled under `Adaptive` separately from the other modes, so an `Adaptive` run never changes the team a `FirstCall` run repeats.
+
+Measured on that part, settling took about 0.7 s at 13 to 18 qubits, 0.6 to 1.0 s at 21 qubits and about 10 s at 26 qubits, and under `Auto` it fired after 0.6 to 1.0 s of runs at 13 to 18 qubits and after three runs at 26 qubits. Where it waits for leftover workers it takes up to six waits more, 1.2 s at LLVM's default spin time (`KMP_BLOCKTIME`), and `Auto` counts them before it decides to settle. Confined to one domain, the 14- and 18-qubit circuits above settled after 2 to 6.5 s of runs. Settled, a QFT on 14 qubits ran in 0.152 ms against 0.221 ms on the sweep's team, a 14-qubit scaling circuit in 0.183 against 0.242 ms, a 12-qubit Grover search in 270 against 322 ms, and a 26-qubit scaling circuit in 2420 against 2597 ms. On twelve physical cores in two domains, a quantum volume circuit settled at 0.67 ms on six threads against 0.92 ms on twelve at 14 qubits, and at 4.2 against 4.7 ms at 18 qubits; an 18-qubit QFT settled at 1.02 against 1.14 ms.
+
+What settling does not see:
+
+- A run sampled shot by shot whose shots may run on a team of threads (`max_parallel_shots` other than 1, more than one shot) settles how its threads are [split](#split-shot-loops) between shots and gates, on whole shots of the circuit. It is not settled (`ParallelShots`) where there are no two shapes to weigh: the shots go one to a thread, no split was timed close to the best or none has been timed yet, or the memory cap leaves no room for the trial's states.
+- The calling thread's bind at the start of a call and its restore at the end are outside the timing, a few microseconds a call on that part. The workers stay bound from call to call (see [Thread Placement](#thread-placement)).
+- It applies only where the team is automatic: `min_amplitudes_per_thread` 0 (`GrainRule` otherwise) and `threading_costs` unset (`PinnedCosts`), and not in a run called from a thread of a parallel region (`InsideParallelRegion`).
+
+#### The Sampling Team
+
+A circuit with terminal measurements evolves one state and draws every shot from it. On the Clifford, MPS and density-matrix simulators those draws run on a shot team, and which team is fastest depends on the circuit in ways the shot model does not see: one thread for a Clifford circuit on 80 qubits, four for another on 20. The counts are the same on every team, so the circuit's own runs find it and no run is spent on a trial:
+
+1. The search starts at the modelled team. Runs take that team, then the smaller candidate sizes (1, 2, 4, the cores and the threads of one L3 instance, all cores, all threads) one after another, then the larger ones.
+2. Each size is timed over three rounds of at least 10 ms, on whole runs, so that what a team's waiting threads cost the next run's gates is counted too. A size half again slower than the best in its first round is left at once, and a direction ends at a size more than a tenth slower than the best. One thread is tried in any case when its run would take about 10 ms at most, since it starts no team and merges nothing.
+3. The size with the lowest median is kept for every later run in the process of a circuit with the same structure and shot count.
+
+A run does not count while the threads of a wider team may still be spinning: after the first run, and after each step to a smaller size, the runs of the next 200 ms or so (LLVM's default) take the candidate team without being timed. The first two runs on a wider team, which start its threads, are not timed either, nor is a run beside another one of the same circuit, or a density-matrix run whose gates have not settled their own team. A program that runs a circuit a few times and ends therefore keeps the modelled team throughout.
+
+`team_settling` is the option here too. `Auto` and `FirstCall` act alike, `Off` keeps the modelled team, and `Adaptive` searches again from the settled team when the runs since have taken twenty times what the last search took, by the rules above. A named team (`max_parallel_shots` other than 0) or `threading_costs` leaves nothing to settle. `Result::execution` reports it as `sampling_threads`, `sampling_settling` and `sampling_candidates`.
+
+### Execution Report
+
+`Result::execution` is an `ExecutionReport` (declared in `lindblad/types.hpp`), filled on every run of every simulator, and handed on as `BackendResult::execution` by `LocalBackend`, from values the run already holds, so asking costs nothing. It is the account of what the run was given and what it decided.
+
+- **threads_available**: the most threads a parallel region of the run could start: OpenMP's limit for the calling thread when the run began, which `OMP_NUM_THREADS` and `Options::max_parallel_threads` both set.
+- **parallel_grain**: the amplitudes each thread must get before a gate kernel of the run goes parallel under the grain rule (`Options::min_amplitudes_per_thread`, or its default; the grain a pass without a figure falls back on when the team is automatic).
+- **threading_costs**: set when a decision of the run was made from threading costs, which is when `Options::threading_costs` was set, with the costs it used; empty when none was.
+- **team_rule**: `TeamRule::Auto` when `min_amplitudes_per_thread` was 0, `TeamRule::Grain` when it was set, `TeamRule::None` on the Clifford and MPS simulators, whose gates run on one thread.
+- **kernel_teams**: one `KernelTeamUse` per pass class the run met (`Gate`, `Diagonal`, `Dense1` to `Dense6`, in that order): `decisions` (how many times a pass asked for a team), `min_team` and `max_team` (the smallest and largest team chosen), `histogram` (how many decisions got each team size, indexed by team size), `grain_fallbacks` (how many of the decisions had no figure and took the grain rule; 0 under the grain rule), and `packed` and `spread` (how many of the decisions placed their team packed into the fewest L3 domains or spread over them; the rest ran unplaced).
+- **placement**: a `PlacementStatus`: `Placed` when the run's teams were placed as their timing chose, `GaveWay` when they were unbound for some or all of the run because other work held their processors, otherwise why they were not placed (`Off`, `GrainRule`, `PinnedCosts`, `CallerBinding`, `OneDomain`, `InsideParallelRegion`, `Unavailable`; see [Thread Placement](#thread-placement)). `Unsupported` on the Clifford and MPS simulators.
+- **placement_moves**, **placement_releases**: how many times the run moved its teams to another L3 domain, and how many times it unbound them, because other work held a thread's processor (see [Thread Placement](#thread-placement)).
+- **placement_failures**: binds and releases the operating system refused during the run. The threads concerned ran on as they were, and the next run asks again.
+- **placement_per_core**: `true` when the run's placed threads were bound one to a logical processor, physical cores before their second hardware threads; `false` when the cores could not be read and each placed thread was bound to its whole domain, and whenever `placement` is not `Placed`. A pass that runs serially is a decision of one thread. A run called from a shot loop's own thread starts no team and records nothing.
+- **team_settling**: a `TeamSettlingStatus`: `SettledNow` when this run settled its circuit's team before its first gate, `Settled` when an earlier run had, `Kept` or `Switched` when this run weighed a settled circuit again under `TeamSettling::Adaptive` and kept or changed its team, `Pending` when the circuit's runs have not yet repaid settling under `TeamSettling::Auto`, `Busy` when another thread was settling the same circuit, and otherwise why nothing is settled (`OneCandidate`, `ParallelShots`, `Off`, `GrainRule`, `PinnedCosts`, `InsideParallelRegion`; see [Team Settling](#team-settling)). `Unsupported` on the Clifford and MPS simulators.
+- **shot_threads**, **threads_per_shot**: how many threads walked the shots of a run sampled shot by shot, and the most kernel threads each shot could use. 1 and `threads_available` for shots one after another, the team and 1 for one shot per thread, both above 1 for a [split shot loop](#split-shot-loops), 0 and 0 for a run that evolved its state once.
+- **settling_candidates**: how many (team, layout) pairs the settling weighs for the run's state size: the sweep's within twice its fastest, at most four. 0 where there is no automatic measured team.
+- **sampling_threads**, **sampling_settling**, **sampling_candidates**: the team that drew the shots of a run sampled from one finished state on the Clifford, MPS and density-matrix simulators, how it was chosen (a `TeamSettlingStatus`: `Pending` while the circuit's runs are being timed, `SettledNow`, `Kept` or `Switched` on the run that ended the search, `Settled` afterwards, `NamedTeam` when `max_parallel_shots` named it, `OneCandidate` when the run's work or memory leaves one thread), and how many sizes the search chooses among (see [The Sampling Team](#the-sampling-team)). 0, `Unsupported` and 0 for any other run.
 
 ### Workflow
 
@@ -299,8 +744,8 @@ std::unordered_map<std::string, int> counts = result.counts;
 1. User calls `run(circuit, shots, seed)`
 2. Create Statevector initialized to $|0\cdots0\rangle$
 3. Iterate over circuit instructions, calling `apply_instruction`
-4. If shots > 0, sample `sv.sample_counts(shots, seed)` via cumulative distribution
-5. Return Result with final state and counts
+4. If shots > 0, sample the counts with the block sampler `Statevector::sample_counts` uses
+5. Return Result with the final state (the working state itself, not a copy) and counts
 
 ### Fast Expectation Values
 
@@ -310,16 +755,62 @@ For variational inner loops, `StatevectorSimulator::eval_expectation(circuit, ob
 
 ### Gate Fusion (R.1.17)
 
-When the statevector outgrows one last-level-cache instance, `run()` executes a fused equivalent of the circuit: consecutive fusable gates are greedily merged while the union of their supports stays within `fusion_max_qubit` qubits, each block is composed into a dense $2^k \times 2^k$ unitary (by applying the member gates to basis columns through the simulator's own dispatch, so every gate type composes exactly), and the block is applied as a single `apply_unitary` stride pass. Bandwidth-bound simulation is where fusion pays — $k$ gates cost $k$ full sweeps of $2^n$ amplitudes unfused, one sweep fused — while cache-resident states are compute-bound: there the specialised per-gate kernels win and a dense block would only add arithmetic. Measurements on a 32 MiB-L3 machine put the boundary exactly at the cache size (fusing a state equal to the LLC instance ran 3.3x slower; twice the LLC, 2.7x faster), so the engagement point is the first $n$ whose state exceeds one LLC instance — detected at runtime, per L3 instance rather than package total because on multi-CCD parts a thread's working set lives in its own CCD's slice. When the cache size cannot be detected, 32 MiB is assumed (engaging at $n \geq 22$), which errs toward engaging later: a missed fusion win costs far less than a mid-range regression. `fusion_threshold` pins the point explicitly; `fusion_enable = false` disables the pre-pass entirely. Below the engagement point circuits execute unfused and bit-identically to earlier releases.
+Where it pays, `run()` executes a fused equivalent of the circuit. Consecutive fusable gates may be merged into blocks of at most `fusion_max_qubit` qubits; each block is composed into one $2^k \times 2^k$ unitary (by applying the member gates to basis columns through the simulator's own dispatch, so every gate type composes exactly) and applied as a single `apply_unitary` pass.
 
-Semantics are untouched by construction: `MEASURE` / `RESET` / `BARRIER`, classically-conditioned instructions, unresolved parameterised gates, and the structured ops (`MCX` / `MCP` / `PERMUTATION`, which already have fast native paths) are never fused — they flush the current block and pass through verbatim. Single-gate blocks emit the original instruction. The fused plan is built once per `run()` and, on the per-shot trajectory path, reused across every shot.
+Which gates merge is decided by cost. Within each stretch of fusable gates, `run()` picks the plan with the lowest total cost over every way of splitting the stretch into consecutive blocks that fit the width limit, using `Options::fusion_costs`:
+
+- a gate left on its own costs its own pass: 1 for most gates, `dense` or `diagonal` for a `UNITARY` instruction, and for CZ, CP and CCZ the share of the state's cache lines it loads and stores: `controlled_phase` when two of its qubits are at 3 or above (a quarter of the lines), twice that for each qubit fewer up there, never more than 1;
+- a block of diagonal gates (Z, S, S†, T, T†, RZ, P, U1, CZ, CP, CRZ, RZZ, CCZ, or a diagonal `UNITARY`) is diagonal itself and costs `diagonal`, about one pass at any width;
+- any other block costs `dense[k - 1]` for its width $k$;
+- composing a block takes time, once per plan, and counts as part of its cost: the measured seconds per member gate at the block's width, times the members, in units of one single-qubit gate's pass over the state, divided by how many times the plan runs (once, or once per shot of one shot thread for the part of a per-shot circuit after its first measurement, reset or conditioned instruction; the part before it runs once when the prefix is reused). A circuit run for many shots therefore fuses more readily than one run once, and a circuit too small for any block to repay its composition runs unfused and is then bit-identical to the unfused path;
+- when two plans cost the same, the one with fewer merged gates wins, so equal costs leave gates as written.
+
+A block of two gates is therefore merged only when one pass of the block, with its share of the composing, is cheaper than the two gates' passes. A long run of controlled phases, as in a QFT, becomes a few diagonal blocks, each one complex multiply per amplitude.
+
+**Measured costs.** How much a dense block costs relative to a single-qubit gate depends on the machine (its arithmetic rate against its memory bandwidth) and on how many threads the run uses, so unset `fusion_costs` are measured, the first time a run could fuse, on a prefix of the run's own state before its initial state is written (no memory beyond the state the budget already counts). Every pass changes its targets from call to call, as a circuit's gates do, and runs on the threads the run's own passes get (the automatic team, or the grain rule's under a set `min_amplitudes_per_thread`). Where the shots of a run go one to a thread, those passes run on one thread each, so every pass is timed on one, in every calibration mode, and composing a block is spread over the shots one thread runs. The prefix is the whole state up to four last-level-cache instances, and four instances' worth beyond that. Every time taken is the fastest of seven short stretches, and every cost is rounded to quarter steps. The result is kept for the rest of the process, one entry per calibration mode, thread count and state size class. `Options::fusion_calibration` chooses how:
+
+- `Hybrid` (the default) times each dense block's arithmetic on the team the block's own pass would get, on a scratch state small enough for every thread's share to stay in its core's cache (never larger than the run's state, so a short pass pays its fixed costs as the run's does), and takes the longer of that and a single-qubit gate's pass. The gate passes, the diagonal block and the controlled phase are timed on the run's threads over the run's state. Only the arithmetic is timed away from the run's memory, so the measurement is short (under half a second) and follows the run's threads: on a state much larger than the caches, a dense block costs barely more than one gate, because its arithmetic spreads over the threads while every pass waits on memory.
+- `OneThread` times everything on one thread. It is the steadiest from run to run, but on many threads and a state larger than the caches it rates dense blocks and controlled phases dearer than they are, so the plan fuses less than it could rather than more.
+- `RunThreads` times every kernel directly on the run's threads over the run's state, in longer stretches, and takes a few seconds the first time.
+
+Before measuring anything else, a short reading of one gate's pass and the least that composing a member costs are set against the most any stretch of the circuit could save (a block costs at least one pass, so fusing $m$ gates of the ordinary kinds saves at most $m - 1$); when no stretch can repay its composing, nothing more is measured and the circuit runs as written. A stretch holding a matrix gate has no such bound and goes on to the measurement. The first measurement for each state size takes a quarter of a second or so and is kept for the rest of the process.
+
+A state about the size of the last-level cache times unevenly in every mode, since how much of it stays in cache varies from run to run; the measured costs there can differ between processes. A measured block cost, dense or diagonal, is never below 1: a block's pass loads and stores every cache line once, as a single-qubit gate's does, so a lower reading can only come from the two passes meeting different cache states, and a plan built on it would fuse far more than pays.
+
+Because the measurement follows the machine's speed, two runs can choose different fusions and their results can then differ in the last bits. Setting `fusion_costs` fixes the plan; `measured_fusion_costs` returns the values to set:
+
+```cpp
+#include "lindblad/simulators/statevector_sim.hpp"
+
+using lindblad::StatevectorSimulator;
+
+// Measure once (or reuse this process's measurement), then pin it.
+StatevectorSimulator::Options opts;
+opts.fusion_costs = StatevectorSimulator::measured_fusion_costs(24);
+StatevectorSimulator sim(opts);  // every run of sim fuses the same way
+```
+
+`static FusionCosts measured_fusion_costs(int n_qubits, FusionCalibration calibration = FusionCalibration::Hybrid)` returns the costs a run on `n_qubits` would measure under the calling thread's current thread limit, measuring them on a scratch state unless this process already did. It throws `lindblad::InvalidArgument` when `n_qubits` is below 1.
+
+**Engagement.** Under the default `fusion_threshold` of 0 every circuit size is a candidate and cost decides, as above. `fusion_threshold` set to a positive width engages fusion from that width up and picks the plan by the passes' costs alone: composing is then not weighed, which can outweigh the gain for a state of a few thousand amplitudes. Set `fusion_costs` (all entries finite and positive) and nothing is timed: the plan follows those costs and the circuit alone, composing is not weighed (it is a time, and the costs carry none), so the plan does not depend on the machine's speed or the shot count. `fusion_enable = false` disables the pre-pass entirely. An observed run is not fused unless its plan sets `Fusion::Keep`. Only `run()` fuses: `simulate_circuit()` and `eval_expectation()` apply the circuit as written.
+
+Semantics are untouched by construction: `MEASURE` / `RESET` / `BARRIER`, classically-conditioned instructions, unresolved parameterised gates, and the structured ops (`MCX` / `MCP` / `PERMUTATION`, which already have fast native paths) are never fused; they end the stretch and pass through verbatim. Single-gate blocks emit the original instruction. The fused plan is built once per `run()` and, on the per-shot trajectory path, reused across every shot.
 
 ### Complexity Analysis
 
 - **Time**: $O(2^n k)$ where $k$ = number of instructions; $O(2^{2k})$ for $k$-qubit gates
 - **Space**: $O(2^n)$ for statevector
-- **Parallelization**: Each gate parallelizes if $2^n \geq 2^{20}$ (via OpenMP)
-- **Measurement**: $O(2^n + \text{shots} \cdot \log 2^n)$ to sample (cumulative distribution + binary search)
+- **Parallelization**: each gate and each pass over the state runs on a team of
+  OpenMP threads: under the default (`min_amplitudes_per_thread` of 0) the
+  state size's measured team, or the team the circuit was settled on (see
+  [Team Settling](#team-settling)), or with `threading_costs` set the team that
+  costs least by those costs; under a set value the grain rule (at least that many amplitudes per thread, counting
+  a pass that does less per amplitude than a one-qubit gate at half its size),
+  and never more threads than `max_parallel_threads` allows. A pass whose team
+  is one thread runs serially
+- **Measurement**: $O(2^n + \text{shots} \cdot (\log(2^n / b) + b))$ to sample,
+  where $b \leq 1024$ is the sampler's block width (block sums, then a binary
+  search and a walk through one block per shot)
 
 ### Use Cases
 
@@ -427,10 +918,12 @@ For noise channels with $m$ Kraus operators $\{K_1, \ldots, K_m\}$ satisfying $\
 
 $$\rho \to \sum_{i=1}^{m} K_i \rho K_i^\dagger$$
 
-**Implementation (R.1.13 gates; R.1.17 channels)**: `apply_gate` is an OpenMP
-row-block AXPY over contiguous rows (`rho = U rho U†` via an in-place ket
-multiply plus a row-local bra multiply, parallel over background groups /
-rows). `apply_kraus` fuses the **whole channel into one superoperator** and
+**Implementation**: `apply_gate` computes `rho = U rho U†` as an in-place ket
+multiply plus a row-local bra multiply, parallel over background groups and
+rows. All passes multiply small groups of entries, four groups at a time in
+vector registers, and hold up to 64 entries of a group on the stack: gates and
+channels on up to three qubits, and gates on up to six, use no heap buffer
+inside the pass. `apply_kraus` fuses the **whole channel into one superoperator** and
 applies it in a **single pass** over $\rho$:
 
 $$S_{(r_o c_o),(r_i c_i)} = \sum_k K_k[r_o, r_i] \cdot \overline{K_k[c_o, c_i]}, \qquad \text{vec}(\rho'_{\text{block}}) = S \cdot \text{vec}(\rho_{\text{block}})$$
@@ -460,11 +953,47 @@ row/column relabel or diagonal phase (no dense matrix).
 
 ```cpp
 struct Options {
+    int max_parallel_threads = 0;                      // 0 = auto (all cores)
+    std::size_t min_amplitudes_per_thread = 0;         // 0 = automatic
+    ThreadingCosts threading_costs;                    // unset = measured on this machine
+    ThreadPlacement thread_placement = ThreadPlacement::Auto;
+    TeamSettling team_settling = TeamSettling::Auto;
     uint64_t max_memory_mb = 0;                        // MiB; 0 = automatic
     PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+    int max_parallel_shots = 0;                        // shot threads; 0 = automatic, 1 = serial
+    ShotMemory shot_memory = ShotMemory::Shrink;
+    std::size_t shot_team_min_cached_states = 0;       // 0 = default (8)
+    ShotCounting shot_counting = ShotCounting::Auto;
+    double shot_counting_distinct_fraction = 0;        // 0 = default (0.5)
 };
 ```
 
+- **max_parallel_threads**: the most OpenMP threads any parallel region of
+  `run()` may use, as for the statevector simulator: 0 leaves OpenMP's own
+  choice in force (`OMP_NUM_THREADS`, else every core), the cap holds for the
+  length of the call and the caller's setting is back when it returns. A
+  negative value is refused with `std::invalid_argument` before the first gate
+- **min_amplitudes_per_thread**: how many threads each pass over the matrix
+  starts; see [Threading](#threading). 0, the default, is automatic; a value
+  above 0 is the grain rule
+- **threading_costs**: costs the automatic team decides from instead of
+  measuring, as for the statevector simulator (`ThreadingCosts`, see
+  [Threading Costs](#threading-costs)). A set value that is not coherent is
+  refused with `lindblad::InvalidArgument` before the first gate, and it is not
+  read when `min_amplitudes_per_thread` is above 0
+- **thread_placement**: whether the automatic team also chooses where its
+  threads run, as for the statevector simulator (see
+  [Thread Placement](#thread-placement)). A register width's sweep is timed at
+  each team size packed and spread, the two fastest pairs are timed again
+  against each other, and every pass class of that width shares the winner
+- **team_settling**: whether the automatic team is settled per circuit on the
+  circuit's own passes, and a run sampled shot by shot on whole shots of it,
+  as for the statevector simulator (see [Team Settling](#team-settling)).
+  `Auto`, the default, settles once the runs repay it, `FirstCall` at the first
+  run of each structure, `Off` keeps the register width's team, and `Adaptive`
+  weighs a settled circuit again from time to time. The results are the same
+  bits under all four. The team that samples the final diagonal follows the same
+  option (see [The Sampling Team](#the-sampling-team))
 - **max_memory_mb**: the most memory a run may use, in MiB (2^20 bytes). 0,
   the default, is automatic: the memory the machine reports available, else
   4096 MiB; `NO_MEMORY_CAP` means no cap (see
@@ -481,6 +1010,43 @@ struct Options {
   `Hardware` takes it only when the machine reports at least twice its size
   available and the run with it still fits `max_memory_mb`, and `Manual` only
   when it fits `max_memory_mb`
+- **max_parallel_shots**: how many threads a run's shots run on (see
+  [Execution Semantics](#execution-semantics-frozen-in-r112)), as for the
+  statevector simulator. `0`, the default, is automatic. For trajectories the
+  shots go across threads only when at least `SHOT_TEAM_MIN_CACHED_STATES`
+  density matrices fit one last-level-cache instance, which is 9 qubits on a
+  32 MiB cache, and the team then grows with the run's work. Terminal sampling
+  holds no matrix per thread, so its team grows with the shot count alone. `1`
+  is serial, with every kernel threaded as usual; `k >= 2` is at most `k`
+  threads, never more than the run has chunks nor than `max_parallel_threads`
+  allows. The counts do not depend on it.
+  A negative value is refused with `InvalidArgument`
+- **shot_team_min_cached_states**: the margin of the automatic trajectory team,
+  as for the statevector simulator: how many density matrices must fit one
+  last-level-cache instance (`0` is `SHOT_TEAM_MIN_CACHED_STATES`, 8). Terminal
+  sampling holds no matrix per thread, so no value keeps it on one thread
+- **shot_memory**: how the trajectory threads' matrices meet `max_memory_mb`,
+  each thread holding one density matrix ($16 \cdot 4^n$ bytes) beside the
+  run's own and the prefix snapshot. The modes are those of the statevector
+  simulator: `Shrink` (the default), `SerialIfShort`, `Exact` and `FixedShare`.
+  Terminal sampling needs no memory per thread, so no mode limits its team
+- **shot_counting**, **shot_counting_distinct_fraction**: how the counts of
+  trajectories and of terminal sampling are kept, with the modes and the
+  cutoff of the statevector simulator. The counts are the same in every mode
+
+### Threading
+
+A run starts a parallel region for each pass over the matrix: the ket and bra multiplications of a gate (`Ket1` to `Ket3`, `Bra1` to `Bra3`, by the gate's qubits, wider gates rated as 3), a channel applied as one superoperator pass (`Superop1` to `Superop3`), a full-register permutation (`Permute`), a multi-controlled phase (`Phase`), and the trace against a Pauli string that `expectation_value_sparse` takes (`Trace`). How many threads each starts depends on `Options::min_amplitudes_per_thread`:
+
+- **0, automatic** (the default). The first time a register of a given width is met, a sweep of the passes a noisy circuit runs (the ket and bra multiplies of a one-qubit gate and of a two-qubit gate and the superoperator pass of a channel on each, with the targets changing from call to call as a circuit's do) is timed on a scratch matrix of that width at each team size the machine's topology suggests (1, 2, 4, the cores and threads of one L3 instance, every physical core, every thread). The two fastest teams are then timed again against each other in five alternating rounds, and the one with the fastest stretch is kept for the rest of the process. Every pass of that width takes it. One team serves all passes because a circuit's passes follow one another on the same matrix: a pass that finds it partitioned differently from the pass before reads rows another core holds, and a matrix that fits the cores' private caches at the full team runs several times slower once its passes alternate between team sizes, which a team chosen for each pass from that pass alone cannot see. Timing stops after two team sizes in a row that are slower than the fastest so far, so a register too small to pay for a region is settled after the sizes 1, 2 and 4. A register whose matrix is larger than the L3 caches hold together shares the team of the widest one that fits. The scratch matrix is charged to the run's memory cap beside the run's own matrix; where it does not fit, the pass takes the fixed rule and the width is timed on a later call that has the room. The first run at a new width costs about 15 to 30 ms for registers up to 8 qubits and about 300 ms at 10 qubits, once per process. A team is never larger than the pass's loop, and never larger than `max_parallel_threads` allows. The team a width gets can differ from process to process on a machine whose threads are not bound to cores, since where the operating system places a team changes what each size costs.
+- **A value k above 0, the grain rule.** A pass takes min(threads available, elements of the matrix it touches / k) threads and runs serially when that is one; a ket or bra multiply touches the rows or columns of its background groups, a channel pass its sub-blocks, a permutation or a phase every entry, and a trace 16 entries per row. 1 threads every pass.
+- **The fixed rule** is what a `DensityMatrix` used with no simulator around it takes, and what a pass without a figure falls back on: every thread for a pass touching at least 2^16 entries, one for a smaller one.
+
+With `threading_costs` set nothing is timed, and the team is decided for each pass class. Each pass is read as the statevector pass of the same arithmetic per element, and the statevector's model of region and pass costs picks the team: a ket or bra multiply on k qubits is a dense block of k qubits, a channel on k qubits one of 2k qubits, a phase a diagonal, a permutation a one-qubit pass of twice the work, and the trace a one-qubit pass of four times the work over one entry per row. This is an approximation: the one place a decision rests on a figure not timed on the pass's own kernel.
+
+Results do not depend on the team. A pass writes each entry from one thread, and the trace is a sum in fixed segments (a number of segments that depends on the register's width alone, partials folded in segment order), so a run's final matrix, counts and expectation values have the same bits on one thread and on every thread, under every rule. `expectation_value_sparse` is that sum; a reduction clause would have left its order to the OpenMP runtime.
+
+`Result::execution` is an `ExecutionReport`, as for the statevector simulator, filled on every run: `threads_available`, `team_rule` (`Auto` or `Grain`), `parallel_grain` (the option's value, 0 under the automatic rule), and under the automatic rule one `KernelTeamUse` per pass class the run met, in the order above, with its decisions, the smallest and largest team chosen, the histogram of teams and `grain_fallbacks`, the decisions that took the fixed rule because the cell had no figure. A pass that runs serially is a decision of one thread. While a trajectory run's shots go one to a thread, each thread's passes run on that thread alone and record nothing; in a [split shot loop](#split-shot-loops) every shot thread's passes are counted. `shot_threads` and `threads_per_shot` give the shape, as for the statevector simulator. Each class also counts the decisions placed `packed` and `spread`, and the report carries `placement`, `placement_moves`, `placement_releases` and `placement_failures` as for the statevector simulator (see [Thread Placement](#thread-placement)), and `team_settling` and `settling_candidates` (see [Team Settling](#team-settling)).
 
 ### DensityMatrixSimulator Workflow
 
@@ -530,7 +1096,7 @@ Both checks cost O(dim^2), the same as the trace.
 `n_qubits` wide and written with `I`, `X`, `Y` and `Z`, and a Hermitian
 operator.
 
-Extracts diagonal terms of Pauli strings using bit masks; computes traces without full matrix multiplication:
+Extracts diagonal terms of Pauli strings using bit masks; computes traces without full matrix multiplication, summing the rows in fixed segments so that the value has the same bits whatever team computes it:
 
 $$\langle P \rangle = 2^{-n} \text{Tr}(P_0 \rho) \quad \text{where} \quad P_0 \text{ is diagonal Pauli}$$
 
@@ -677,7 +1243,16 @@ there rather than being skipped.
 CliffordSimulator sim;
 sim.options.sampling = CliffordSimulator::Options::Sampling::Auto;
 sim.options.elimination = StabilizerState::Elimination::Plain;
+sim.options.max_parallel_threads = 0;  // 0 = OpenMP's own limit
+sim.options.threading_costs = {};  // unset = measured on this machine
 sim.options.max_memory_mb = 0;  // MiB; 0 = automatic
+sim.options.prefix_reuse = PrefixReuse::Hardware;
+sim.options.max_parallel_shots = 0;  // shot threads; 0 = automatic, 1 = serial
+sim.options.team_settling = TeamSettling::Auto;  // the sampling team
+sim.options.shot_memory = ShotMemory::Shrink;
+sim.options.shot_team_min_cached_states = 0;  // 0 = default (8)
+sim.options.shot_counting = ShotCounting::Auto;
+sim.options.shot_counting_distinct_fraction = 0;  // 0 = default (0.5)
 ```
 
 `max_memory_mb` is the memory cap every backend answers to (see
@@ -687,6 +1262,55 @@ working copy or the sampling slab, and a run whose three exceed the cap is
 refused before any is allocated. At ordinary widths it never binds. A
 conversion an observer asks for, a dense statevector of $16 \cdot 2^n$ bytes,
 is checked against it while the run goes on.
+
+`max_parallel_threads` is the most OpenMP threads the run may use, as for the
+statevector simulator. A tableau's gates run on one thread, so what it caps is
+the shot loops. A negative value is refused with `InvalidArgument`.
+
+`threading_costs` is what an automatic shot team is sized from in place of
+measuring the machine (`ThreadingCosts`, see
+[Threading Costs](#threading-costs)). A set value that is not coherent is
+refused with `InvalidArgument` before the first gate.
+
+`prefix_reuse` is whether a per-shot run evolves the stretch before its first
+MEASURE, RESET or conditioned instruction once, into a tableau every shot
+copies. That tableau is one of the three the run is checked for, so `Hardware`
+(the default) and `Manual` both take it; `Off` reruns the stretch in every shot.
+The counts are the same.
+
+`team_settling` says whether the automatic team that samples a terminal circuit
+is settled on the circuit's own runs (see
+[The Sampling Team](#the-sampling-team)). Counts do not depend on it.
+
+`max_parallel_shots` is how many threads a run's shots run on (see
+[Execution Semantics](#execution-semantics-frozen-in-r112)), as for the
+statevector simulator: `0`, the default, is automatic, `1` is serial, and
+`k >= 2` is at most `k` threads, never more than the run has chunks nor than
+`max_parallel_threads` allows. A tableau
+is small beside a last-level cache, so the automatic team grows with the run's
+work alone. The counts and `final_state` do not depend on it. A negative value
+is refused with `InvalidArgument`.
+
+`shot_team_min_cached_states` is the margin of the automatic team, as for the
+statevector simulator (`0` is `SHOT_TEAM_MIN_CACHED_STATES`, 8). A tableau is
+small beside a last-level cache, so it moves the hand-over only for a register
+wide enough that the tableaux no longer fit.
+
+`shot_memory` is how the shot threads meet `max_memory_mb`, with the modes of
+the statevector simulator: `Shrink` (the default), `SerialIfShort`, `Exact` and
+`FixedShare`. Beside the run's three buffers, a trajectory thread holds one
+tableau of its own (two for a circuit with no MEASURE, whose sample is drawn
+from a copy of the trajectory's end state), and a `PerShot` thread holds one
+working copy. A `Slab` thread holds only its outcome vector, so no mode limits
+that team in practice. A team that cannot be had is refused with
+`InvalidArgument` before the first gate.
+
+`shot_counting` and `shot_counting_distinct_fraction` are how the counts of
+trajectories, `PerShot` and `Slab` sampling are kept, with the modes and the
+cutoff of the statevector simulator. `Slab` sampling of a wide random state is
+where they matter most: nearly every outcome is distinct, so `Auto` counts it
+under bitstrings built on the shot threads. The counts are the same in every
+mode.
 
 A gate with no tableau form, or a rotation that is not a multiple of $\pi/2$,
 is refused with `InvalidArgument` before the first gate, through the same
@@ -895,7 +1519,7 @@ What a rejection gets is set by three fields:
   unverified use is counted either way.
 
 Each setting that is not its default emits a short one-time note per MPS layer
-saying it is in force. `MPSSimulator` carries the same fields, with
+saying it is in force. `MPSSimulator::Options` carries the same fields, with
 `svd_method` and `canonical_form`, and copies them onto every chain it builds.
 
 That identity is an equality for a true truncated SVD, so the allowance above
@@ -1321,7 +1945,7 @@ enum class UncheckedGates { Track, AssumeUnitary };
 
 UncheckedGates MPSState::unchecked_gates = UncheckedGates::Track;
 UncheckedGates QuditMPS::unchecked_gates = UncheckedGates::Track;
-UncheckedGates MPSSimulator::unchecked_gates = UncheckedGates::Track;
+UncheckedGates MPSSimulator::Options::unchecked_gates = UncheckedGates::Track;
 ```
 
 - `Track` (the default) measures the matrix for the chain's records. The caller
@@ -1453,7 +2077,7 @@ Statevector MPSState::to_statevector() const {
 using namespace lindblad;
 
 // `circuit` is any QuantumCircuit ending in terminal measurements.
-MPSSimulator sim;  // canonical_form = Always, svd_method = BDC
+MPSSimulator sim;  // options.canonical_form = Always, options.svd_method = BDC
 auto result = sim.run(circuit, /*max_bond_dim=*/64, /*shots=*/1024, /*seed=*/42);
 
 // result.counts holds the bitstrings (qubit 0 rightmost). The chain behind
@@ -1467,7 +2091,7 @@ if (const auto bound = chain.fidelity_lower_bound()) {
 }
 ```
 
-`MPSSimulator` has only its default constructor: the chain is built inside
+`MPSSimulator` takes nothing but its `Options`: the chain is built inside
 `run()`, and the register width comes from the circuit. Note the argument
 order, `run(circuit, max_bond_dim, shots, seed)`, which differs from the other
 simulators' `run(circuit, shots, seed)`.
@@ -1517,7 +2141,7 @@ simulators' `run(circuit, shots, seed)`.
     the budget, nothing extra is discarded
 - **svd_method** (`SVDMethod`, default `BDC`): the kernel every bond split asks
   for first; `Jacobi`, `EigenBDC` and `EigenJacobi` are selectable (see the
-  kernel table under `MPSState`). Set on `MPSSimulator` for `run()` or on an
+  kernel table under `MPSState`). Set on `MPSSimulator::options` for `run()` or on an
   `MPSState` driven directly
 - **svd_rejection** (`SvdRejection`, default `Fix`): what a factorisation the
   verify rung rejects gets: repaired down the ladder (`Fix`), the end of the run
@@ -1529,20 +2153,74 @@ simulators' `run(circuit, shots, seed)`.
   repeat count), or only counted (`Silent`)
 - **canonical_form** (`CanonicalForm`, default `Always`): which bond splits
   first move the orthogonality centre onto their block; `Auto` moves it only
-  where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator` for
+  where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator::options` for
   `run()` or on an `MPSState` driven directly
 - **qubit_limit** (`QubitLimit`, default `Enforce`): the chain's dense limit,
   25 qubits under `Enforce` and 31 under `Lift`, which a gate over three or
   more qubits, `MCX` with more than two controls, `MCP`, `PERMUTATION` and
   `to_statevector()` need (see [QubitLimit](failures.md#qubitlimit)). Set on
-  `MPSSimulator` for `run()`, which copies it onto every chain it builds, or on
+  `MPSSimulator::options` for `run()`, which copies it onto every chain it builds, or on
   an `MPSState` driven directly
+- **max_parallel_threads** (`int`, default `0`, OpenMP's own limit): the most
+  OpenMP threads the run may use. A chain's gates run on one thread, so what it
+  caps is the shot loops. A negative value is refused with `InvalidArgument`
+- **threading_costs** (`ThreadingCosts`, default unset): what an automatic shot
+  team is sized from in place of measuring the machine (see
+  [Threading Costs](#threading-costs)). A set value that is not coherent is
+  refused with `InvalidArgument` before the first gate
+- **prefix_reuse** (`PrefixReuse`, default `Hardware`): whether a per-shot run
+  evolves the stretch before its first MEASURE, RESET or conditioned instruction
+  once, into a chain every shot copies. A chain is small beside the gates it
+  saves, so `Hardware` and `Manual` both take it; `Off` reruns the stretch in
+  every shot, with the same counts, and the profile then counts its splits once
+  per shot
 - **max_memory_mb** (`uint64_t`, default `0`, automatic): the run's memory cap
   (see [The memory cap](failures.md#the-memory-cap)). An MPS run has no fixed
   footprint to refuse up front; every two-site update, dense fallback, dense
   sampling pass and observer conversion is checked against the cap before it
   allocates, and going over raises `RuntimeFailure` naming the shot and
   instruction
+- **max_parallel_shots** (`int`, default `0`, automatic): how many threads a
+  run's shots run on (see [Execution Semantics](#execution-semantics-frozen-in-r112)).
+  `1` is serial and `k >= 2` is at most `k` threads, never more than the run has
+  chunks of shots nor than `max_parallel_threads` allows. It covers the trajectories of a circuit with mid-circuit
+  measurement, feedforward or a RESET, where every shot evolves a chain of its
+  own, and the sequential sampling of terminal measurements, where every thread
+  reads the one final chain. Automatic grows the team with the run's work, a
+  shot's arithmetic times the shots, and starts as soon as a few shots of tens
+  of microseconds each are enough to pay for the threads. Measured on a
+  24-thread machine, a team of 2 already won at 2 shots of 170 microseconds, and
+  trajectory runs of 32 or more shots were 5 to 16 times faster on 24 threads
+  than on one. An observer that cannot be cloned (see
+  [Observation](observation.md#observers-on-a-shot-team)), or a call from inside
+  a parallel region, keeps the trajectories on one thread;
+  sampling terminal measurements fires no observer and is not held to one.
+  Seeded counts, the returned chain's tensors, its profile tallies and a failed
+  run's record are the same whatever the team. A negative value is refused with
+  `InvalidArgument`
+- **team_settling** (`TeamSettling`, default `Auto`): whether the automatic team
+  that samples terminal measurements is settled on the circuit's own runs (see
+  [The Sampling Team](#the-sampling-team)). Counts do not depend on it
+- **shot_memory** (`ShotMemory`, default `Shrink`): how the shot threads meet
+  `max_memory_mb`. A chain grows during a shot, so a trajectory thread is sized
+  for the widest chain its bond cap allows: the bond left of site $i$ is at most
+  $\min(\chi, 2^i, 2^{n-i})$, plus the larger of one two-site update at the
+  widest bonds and, when the shot's gates take the dense fallback, that
+  fallback's peak. That bound is what `Shrink` (the default), `SerialIfShort`,
+  `Exact` and `FixedShare` measure against the cap, as for the statevector
+  simulator, so no run that fits on one thread is refused because of the team.
+  The bound is generous for a chain that stays narrow: under a tight cap the team
+  can be smaller than the run could have held. A sampling thread holds three
+  vectors of the bond dimension and its register. A team that cannot be had is
+  refused with `InvalidArgument`; a `FixedShare` or `Exact` refusal that depends
+  on the start chain's size comes after the stretch before the first MEASURE,
+  RESET or conditioned instruction has run, since an MPS chain has no size
+  before it
+- **shot_counting**, **shot_counting_distinct_fraction**: how a run sampled
+  shot by shot keeps its counts, with the modes and the cutoff of the
+  statevector simulator (see [Options](#options)). The counts are the same in
+  every mode. A fraction that is not 0 and not in (0, 1] is refused with
+  `InvalidArgument` before the first gate
 
 ## Simulator Selection Guide
 

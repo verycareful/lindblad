@@ -65,6 +65,10 @@ The statevector simulator derives its gate-fusion engagement point from the
 machine's last-level cache size rather than a hardcoded width:
 [docs/api/hw-info.md](api/hw-info.md)
 
+Every simulator chooses its own threads by default (for the gate kernels, the
+shots, or both) and reports what a run was given in `Result::execution`:
+[docs/api/simulators.md](api/simulators.md)
+
 ### Minimal examples
 
 **Exact statevector**:
@@ -249,7 +253,8 @@ Gate operations on `Statevector`:
 Performance features:
 
 - SIMD vectorization with 64-byte alignment for AVX-512
-- OpenMP parallelization for dimensions ≥ 2^20
+- OpenMP teams sized to each pass over the state: by the work each thread gets, and inside a
+  simulator run by what this machine is measured to do with the pass
 - Cache-optimized loop structure for two-qubit gates (hi/lo step decomposition)
 - Specialized diagonal paths for phase gates (RZ, P, CZ, CP, RZZ)
 

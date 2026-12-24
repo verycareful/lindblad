@@ -137,6 +137,54 @@ public:
 class DensityMatrixSimulator {
 public:
     struct Options {
+        // The most threads any parallel region of a run may use: the kernels
+        // that multiply ρ by a gate or apply a channel, the permutation and
+        // phase passes, and the reductions. 0, the default, leaves OpenMP's own
+        // limit (OMP_NUM_THREADS, else every core) in force; k >= 1 caps it at
+        // k for the length of the call, and the caller's setting is back on
+        // return. Negative values are refused before the first gate.
+        int max_parallel_threads = 0;
+        // How a pass over ρ chooses its threads. 0, the default, is automatic:
+        // every pass over a register takes the team in which a sweep of
+        // passes ran fastest on this machine, timed once per process on a
+        // scratch matrix of the register's width (at most as wide as the L3
+        // caches hold) and kept; what each pass got is read from
+        // Result::execution. A value above 0 is a grain: a pass
+        // takes min(threads, elements of ρ it touches / grain) threads, so 1
+        // puts every pass on every thread and a large value runs serially.
+        // Seeded counts, the final state and every expectation value are
+        // identical whichever rule or team runs. A DensityMatrix used with no
+        // simulator around it keeps one fixed rule: every thread for a pass
+        // touching at least 2^16 elements, one otherwise.
+        std::size_t min_amplitudes_per_thread = 0;
+        // The threading costs the automatic team decides from, in place of
+        // measuring: set it from StatevectorSimulator::measured_threading_costs
+        // (or by hand) to fix the decisions. A density-matrix pass is read as
+        // the statevector pass of the same arithmetic per element (a ket or bra
+        // multiply on k qubits as a dense block of k qubits, a channel on k
+        // qubits as one of 2k, a phase as a diagonal), so a pinned decision
+        // approximates the timed one. A set value that is not coherent is
+        // refused before the first gate (see ThreadingCosts); it is not read
+        // when min_amplitudes_per_thread is above 0.
+        ThreadingCosts threading_costs;
+        // Whether the automatic team also chooses where its threads run; see
+        // StatevectorSimulator::Options::thread_placement. A width's passes are
+        // timed under both layouts with the team sizes and share the fastest.
+        ThreadPlacement thread_placement = ThreadPlacement::Auto;
+        // Whether the automatic team is settled per circuit on the circuit's
+        // own passes, and a run sampled shot by shot on whole shots of it
+        // (TeamSettling in types.hpp). Auto, the default, settles a circuit
+        // once the time spent running circuits of its structure in this
+        // process repays the settling; FirstCall settles at the first run of
+        // each structure; Off keeps the register width's team from the sweep;
+        // Adaptive is Auto, with a settled circuit weighed again from time to
+        // time, for a process that shares its machine.
+        // Results are the same bits either way. Applies where the team is
+        // automatic: min_amplitudes_per_thread 0 and threading_costs unset.
+        // The team that samples a terminal circuit's final diagonal is settled
+        // apart from it, on the circuit's runs as they come, under the same
+        // option.
+        TeamSettling team_settling = TeamSettling::Auto;
         // The most memory a run may use, in MiB (2^20 bytes). 0, the default,
         // is automatic: the memory this machine reports available, or
         // FALLBACK_MEMORY_CAP_MB when it gives no coherent reading.
@@ -151,9 +199,45 @@ public:
         // types.hpp. Here the snapshot is a second density matrix, so
         // Hardware and Manual take it only when that second one fits.
         PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+        // How many threads a run's shots run on: 0, the default, is automatic
+        // (the run's work decides, as it does for a statevector gate kernel's
+        // threads); 1 is serial; k >= 2 is at most k. It covers both loops a
+        // run can walk shot by shot: trajectories (mid-circuit measurement,
+        // feedforward), where each shot thread holds its own density matrix
+        // beside the run's and shot_memory says how those matrices meet
+        // max_memory_mb, and the sampling of terminal measurements, where a
+        // shot thread holds only its counts. A trajectory's kernels run on its
+        // shot thread, or on a kernel team of their own where a few shots at a
+        // time, each in its own L3 domain, run faster. A named team is never
+        // more than max_parallel_threads allows. A run called from inside a
+        // parallel region, or with an observer attached that cannot be cloned
+        // (see Observer::clone), runs its trajectories on one thread. Seeded counts, the final state and a failed run's record are
+        // the same whatever the team. Negative values are refused.
+        int max_parallel_shots = 0;
+        // How the shot threads share the memory cap; see ShotMemory in
+        // types.hpp.
+        ShotMemory shot_memory = ShotMemory::Shrink;
+        // How many of its working states must fit in one last-level cache
+        // instance before an automatic team (max_parallel_shots = 0) puts a
+        // run's shots across threads: 0 is SHOT_TEAM_MIN_CACHED_STATES; see
+        // types.hpp. A smaller value moves the hand-over to wider registers,
+        // a larger one to narrower. A named team (max_parallel_shots >= 2)
+        // does not consult it, and counts are the same at any value.
+        // The sampling of terminal measurements holds no per-thread state, so
+        // this value never keeps it on one thread.
+        std::size_t shot_team_min_cached_states = 0;
+        // How a run sampled shot by shot keeps its counts, and the Auto mode's
+        // cutoff (0 = SHOT_COUNTING_DISTINCT_FRACTION, else in (0, 1]; other
+        // values are refused); see ShotCounting in types.hpp. Counts are the
+        // same in every mode.
+        ShotCounting shot_counting = ShotCounting::Auto;
+        double shot_counting_distinct_fraction = 0.0;
     };
 
     Options options;
+
+    DensityMatrixSimulator() = default;
+    explicit DensityMatrixSimulator(const Options& opts) : options(opts) {}
 
     struct Result {
         DensityMatrix final_state;
@@ -163,6 +247,13 @@ public:
         // Whatever the run's labelled observers collected. Empty unless the
         // RunPlan attached observers carrying labels.
         ObservationBundle observations;
+
+        // What the run was given: the threads it could start, the team rule
+        // and, under the automatic one, the team each kind of pass took (the
+        // classes Ket1 to Ket3, Bra1 to Bra3, Superop1 to Superop3, Permute,
+        // Phase and Trace). parallel_grain is the option's value, 0 under the
+        // automatic rule. Filled on every run.
+        ExecutionReport execution;
     };
 
     // plan = the harness: where the run starts and what is watched while it

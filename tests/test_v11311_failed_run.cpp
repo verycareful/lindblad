@@ -155,11 +155,11 @@ std::vector<Backend> backends() {
              MPSSimulator sim;
              // Every setting away from its default, so the record and the
              // state file are shown to carry each one.
-             sim.svd_method = SVDMethod::Jacobi;
-             sim.svd_rejection = SvdRejection::Throw;
-             sim.svd_accept_gram = true;
-             sim.svd_report = SvdReport::Silent;
-             sim.canonical_form = CanonicalForm::Auto;
+             sim.options.svd_method = SVDMethod::Jacobi;
+             sim.options.svd_rejection = SvdRejection::Throw;
+             sim.options.svd_accept_gram = true;
+             sim.options.svd_report = SvdReport::Silent;
+             sim.options.canonical_form = CanonicalForm::Auto;
              (void)sim.run(qc, 6, shots, seed, plan);
          }},
         {"CliffordSimulator::run", "clifford",

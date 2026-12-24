@@ -20,6 +20,17 @@
 #include "lindblad/detail/failure_collector.hpp"
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/preflight.hpp"
+#include "lindblad/detail/chunk_observers.hpp"
+#include "lindblad/detail/dm_groups.hpp"
+#include "lindblad/detail/dm_kernels.hpp"
+#include "lindblad/detail/dm_team.hpp"
+#include "lindblad/detail/sampling_settle.hpp"
+#include "lindblad/detail/shot_loop.hpp"
+#include "lindblad/detail/team_settle.hpp"
+#include "lindblad/detail/sv_runs.hpp"
+#include "lindblad/detail/thread_cap.hpp"
+#include "lindblad/detail/threading_model.hpp"
+#include "lindblad/hw_info.hpp"
 #include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 #include "lindblad/noise.hpp"
@@ -28,6 +39,7 @@
 
 #include <optional>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -135,7 +147,7 @@ bool DensityMatrix::is_valid(double atol) const {
 // Localized sub-block application helpers
 //
 // rho is row-major dim×dim, so a full row is contiguous. Gates: the ket
-// (left) multiply is a complex AXPY over contiguous dim-length rows,
+// (left) multiply combines contiguous dim-length rows,
 // parallelised over background groups; the bra (right) multiply stays
 // row-local and parallelises over rows. Channels: applied as ONE fused
 // superoperator pass over vectorized sub-blocks (see
@@ -144,11 +156,14 @@ bool DensityMatrix::is_valid(double atol) const {
 // ~48 full-rho sweeps and two dim² scratch allocations per call.
 // =============================================================================
 
-namespace {
+// The kernels are in detail:: so that the team model (dm_team.cpp) can time
+// the code a run executes. Each asks dm_team for its threads (dm_team.hpp).
+namespace detail {
 
-// OMP-gate threshold: total complex elements touched by a pass. Below this the
-// parallel/simd machinery costs more than it saves (small-register DM tests).
-constexpr size_t DM_PAR_THRESHOLD = 1u << 16;
+// The register's width from its dimension (a power of two), and a gate's or
+// channel's qubit count from its sub-block dimension.
+inline int dm_qubits(size_t dim) { return static_cast<int>(std::bit_width(dim)) - 1; }
+inline int dm_gate_qubits(size_t sub_dim) { return static_cast<int>(std::bit_width(sub_dim)) - 1; }
 
 // Build the sub-block offset table (MSB-first internal addressing: sub-index
 // bit qi maps to physical qubit qubits[k-1-qi]) and the background-index table
@@ -183,6 +198,49 @@ void dm_build_tables(int n_qubits, size_t dim, const std::vector<int>& qubits,
     }
 }
 
+// The groups of one row of ρ, by the background column they start at, in the
+// blocks a team shares out. Background indices, ascending, are consecutive
+// below the lowest target, whose bit is the smallest offset but the first: a
+// block is such a run where it holds kEntries groups or more, else kEntries
+// groups, else (a register with fewer) all there are.
+struct ColumnBlocks {
+    ColumnBlocks(const std::vector<size_t>& sub_off, const std::vector<size_t>& columns)
+        : bg(columns) {
+        size_t run = bg.size();
+        for (size_t s = 1; s < sub_off.size(); ++s) run = std::min(run, sub_off[s]);
+        consecutive = run >= kEntries;
+        size = consecutive ? run : std::min(kEntries, bg.size());
+        count = bg.size() / size;
+    }
+    void apply(const GroupProduct& product, Complex128* row, size_t block,
+               GroupProduct::Member* scratch) const {
+        const size_t* const at = bg.data() + block * size;
+        if (consecutive) product.apply_run(row + *at, size, scratch);
+        else product.apply_scattered(row, at, size, scratch);
+    }
+    const std::vector<size_t>& bg;
+    bool consecutive = false;
+    size_t size = 1;    // groups in a block
+    size_t count = 0;   // blocks in a row
+};
+
+// Room for one group a thread, where a group does not fit the stack. Allocated
+// before the region, so a failure reaches the caller as an exception.
+static std::vector<GroupProduct::Member> dm_group_scratch(const GroupProduct& product, int team) {
+    return std::vector<GroupProduct::Member>(product.scratch_members() *
+                                             static_cast<size_t>(std::max(team, 1)));
+}
+
+static GroupProduct::Member* dm_thread_scratch(std::vector<GroupProduct::Member>& scratch,
+                                               const GroupProduct& product) {
+    if (scratch.empty()) return nullptr;
+#ifdef _OPENMP
+    return scratch.data() + product.scratch_members() * static_cast<size_t>(omp_get_thread_num());
+#else
+    return scratch.data();
+#endif
+}
+
 // Single-pass channel application (R.1.17): for every (row-background,
 // col-background) pair, vec(rho_block)' = S · vec(rho_block), where the
 // block is the sub_dim × sub_dim sub-matrix addressed by sub_off on both
@@ -191,122 +249,134 @@ void dm_build_tables(int n_qubits, size_t dim, const std::vector<int>& qubits,
 //   S[(ro·sd + co)·sd² + (ri·sd + ci)] = Σ_k K[ro,ri] · conj(K[co,ci]).
 // Every rho element is read and written exactly once: ONE memory sweep for
 // the whole channel regardless of its Kraus-operator count.
-void dm_superop_apply_inplace(Complex128* __restrict data,
+void dm_superop_apply_inplace(Complex128* data,
                               const std::vector<Complex128>& S,
                               const std::vector<size_t>& sub_off,
                               const std::vector<size_t>& bg,
                               size_t sub_dim, size_t dim) {
-    const int n_bg = static_cast<int>(bg.size());
     const size_t sd2 = sub_dim * sub_dim;
-    #pragma omp parallel if(bg.size() * bg.size() * sd2 >= DM_PAR_THRESHOLD)
+    std::vector<size_t> off(sd2);
+    for (size_t r = 0; r < sub_dim; ++r)
+        for (size_t c = 0; c < sub_dim; ++c) off[r * sub_dim + c] = sub_off[r] * dim + sub_off[c];
+    const GroupProduct product(S, std::move(off), /*conjugated=*/false);
+    const ColumnBlocks columns(sub_off, bg);
+    const int n_rows = static_cast<int>(bg.size());
+    const int n_blocks = static_cast<int>(columns.count);
+    const TeamChoice choice = dm_team({bg.size() * bg.size() * sd2, dm_qubits(dim),
+                              dm_superop_class(dm_gate_qubits(sub_dim)), bg.size() * bg.size()});
+    const int team = choice.threads;
+    std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
+    const RegionPlacement placement = region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
     {
-        thread_local std::vector<Complex128> vin, vout;
-        if (vin.size() < sd2) { vin.resize(sd2); vout.resize(sd2); }
+        enter_region(placement);
+        GroupProduct::Member* const mine = dm_thread_scratch(scratch, product);
         #pragma omp for schedule(static) collapse(2)
-        for (int rb = 0; rb < n_bg; ++rb) {
-            for (int cb = 0; cb < n_bg; ++cb) {
-                const size_t base_r = bg[static_cast<size_t>(rb)];
-                const size_t base_c = bg[static_cast<size_t>(cb)];
-                for (size_t ri = 0; ri < sub_dim; ++ri) {
-                    const Complex128* __restrict row =
-                        data + (base_r + sub_off[ri]) * dim + base_c;
-                    for (size_t ci = 0; ci < sub_dim; ++ci)
-                        vin[ri * sub_dim + ci] = row[sub_off[ci]];
-                }
-                for (size_t o = 0; o < sd2; ++o) {
-                    Complex128 sum(0.0, 0.0);
-                    const Complex128* __restrict srow = S.data() + o * sd2;
-                    for (size_t i = 0; i < sd2; ++i) {
-                        const Complex128 s = srow[i];
-                        if (s.real == 0.0 && s.imag == 0.0) continue;
-                        sum += s * vin[i];
-                    }
-                    vout[o] = sum;
-                }
-                for (size_t ro = 0; ro < sub_dim; ++ro) {
-                    Complex128* __restrict row =
-                        data + (base_r + sub_off[ro]) * dim + base_c;
-                    for (size_t co = 0; co < sub_dim; ++co)
-                        row[sub_off[co]] = vout[ro * sub_dim + co];
-                }
-            }
-        }
+        for (int rb = 0; rb < n_rows; ++rb)
+            for (int cb = 0; cb < n_blocks; ++cb)
+                columns.apply(product, data + bg[static_cast<size_t>(rb)] * dim,
+                              static_cast<size_t>(cb), mine);
     }
 }
 
-// Ket (left) multiply, in-place: rho = U·rho on the row index. Output rows
-// overlap input rows, so each background group's sub_dim rows are snapshotted
-// (thread-local, grows to the largest sub_dim*dim seen — reused across gates
-// so no per-gate allocation) before the AXPY writes back.
-void dm_ket_apply_inplace(Complex128* __restrict data,
+// Ket (left) multiply, in-place: rho = U·rho on the row index. A group is one
+// column's sub_dim entries, and the groups of a row background start on the
+// consecutive entries of one row.
+void dm_ket_apply_inplace(Complex128* data,
                           const std::vector<Complex128>& U,
                           const std::vector<size_t>& sub_off,
                           const std::vector<size_t>& bg,
                           size_t sub_dim, size_t dim) {
+    std::vector<size_t> off(sub_off);
+    for (size_t& o : off) o *= dim;
+    const GroupProduct product(U, std::move(off), /*conjugated=*/false);
+    std::vector<size_t> starts(dim);
+    std::iota(starts.begin(), starts.end(), size_t{0});
+    const ColumnBlocks columns({}, starts);
     const int n_bg = static_cast<int>(bg.size());
-    #pragma omp parallel if(bg.size() * dim >= DM_PAR_THRESHOLD)
+    const TeamChoice choice = dm_team({bg.size() * dim, dm_qubits(dim), dm_ket_class(dm_gate_qubits(sub_dim)),
+                              bg.size()});
+    const int team = choice.threads;
+    std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
+    const RegionPlacement placement = region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
     {
-        thread_local std::vector<Complex128> snap;
-        if (snap.size() < sub_dim * dim) snap.resize(sub_dim * dim);
+        enter_region(placement);
+        GroupProduct::Member* const mine = dm_thread_scratch(scratch, product);
         #pragma omp for schedule(static)
-        for (int bi = 0; bi < n_bg; ++bi) {
-            const size_t base = bg[static_cast<size_t>(bi)];
-            for (size_t s = 0; s < sub_dim; ++s) {
-                const Complex128* row = data + (base + sub_off[s]) * dim;
-                std::copy(row, row + dim, snap.begin() + static_cast<ptrdiff_t>(s * dim));
-            }
-            for (size_t ro = 0; ro < sub_dim; ++ro) {
-                Complex128* __restrict d = data + (base + sub_off[ro]) * dim;
-                const Complex128 u0 = U[ro * sub_dim];
-                const Complex128* s0 = snap.data();
-                for (size_t c = 0; c < dim; ++c) d[c] = u0 * s0[c];
-                for (size_t ri = 1; ri < sub_dim; ++ri) {
-                    const Complex128 u = U[ro * sub_dim + ri];
-                    if (u.real == 0.0 && u.imag == 0.0) continue;
-                    const Complex128* s = snap.data() + ri * dim;
-                    for (size_t c = 0; c < dim; ++c) d[c] += u * s[c];
-                }
-            }
-        }
+        for (int bi = 0; bi < n_bg; ++bi)
+            columns.apply(product, data + bg[static_cast<size_t>(bi)] * dim, 0, mine);
     }
 }
 
 // Bra (right) multiply, in-place: rho = rho·U† on the column index. Row-local
 // (mixes only the sub_dim target columns within each row), parallelised over
 // rows. new[c_out] = Σ_{c_in} rho[c_in] · conj(U[c_out, c_in]).
-void dm_bra_apply_inplace(Complex128* __restrict data,
+void dm_bra_apply_inplace(Complex128* data,
                           const std::vector<Complex128>& U,
                           const std::vector<size_t>& sub_off,
                           const std::vector<size_t>& bg,
                           size_t sub_dim, size_t dim) {
+    const GroupProduct product(U, sub_off, /*conjugated=*/true);
+    const ColumnBlocks columns(sub_off, bg);
     const int ndim = static_cast<int>(dim);
-    #pragma omp parallel if(dim * bg.size() >= DM_PAR_THRESHOLD)
+    const TeamChoice choice = dm_team({dim * bg.size(), dm_qubits(dim), dm_bra_class(dm_gate_qubits(sub_dim)), dim});
+    const int team = choice.threads;
+    std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
+    const RegionPlacement placement = region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
     {
-        thread_local std::vector<Complex128> tmp;
-        if (tmp.size() < sub_dim) tmp.resize(sub_dim);
+        enter_region(placement);
+        GroupProduct::Member* const mine = dm_thread_scratch(scratch, product);
         #pragma omp for schedule(static)
         for (int row = 0; row < ndim; ++row) {
-            Complex128* __restrict rp = data + static_cast<size_t>(row) * dim;
-            for (size_t bidx = 0; bidx < bg.size(); ++bidx) {
-                const size_t base = bg[bidx];
-                for (size_t ci = 0; ci < sub_dim; ++ci)
-                    tmp[ci] = rp[base + sub_off[ci]];
-                for (size_t co = 0; co < sub_dim; ++co) {
-                    Complex128 sum(0.0, 0.0);
-                    for (size_t ci = 0; ci < sub_dim; ++ci)
-                        sum += tmp[ci] * U[co * sub_dim + ci].conj();
-                    rp[base + sub_off[co]] = sum;
-                }
-            }
+            Complex128* const rp = data + static_cast<size_t>(row) * dim;
+            for (size_t cb = 0; cb < columns.count; ++cb) columns.apply(product, rp, cb, mine);
         }
     }
 }
 
-}  // namespace
+// The trace of ρ against one Pauli string: for every row r the entry at column
+// r ⊕ flip_mask, with the sign of the parity of r & sign_mask. The rows are cut
+// into the fixed segments of reduce_shares_team, each summed in row order and
+// the partials folded in segment order, so the bits are those of one thread
+// whatever the team (an OpenMP reduction clause leaves the order to the
+// runtime). A row reads one entry from a row of its own, so the pass touches a
+// cache line per row: its grain work is 16 elements a row.
+DmPauliTrace dm_pauli_term_trace(const Complex128* data, size_t dim, size_t flip_mask,
+                                 size_t sign_mask) {
+    constexpr size_t kElementsPerRowRead = 16;
+    const TeamChoice team = dm_team({dim * kElementsPerRowRead, dm_qubits(dim), DmClass::Trace, dim});
+    const auto segment = [=](size_t begin, size_t end) {
+        DmPauliTrace part;
+        for (size_t row = begin; row < end; ++row) {
+            const Complex128& rho_rc = data[row * dim + (row ^ flip_mask)];
+            if (LINDBLAD_POPCOUNT64(row & sign_mask) & 1) {
+                part.re -= rho_rc.real;
+                part.im -= rho_rc.imag;
+            } else {
+                part.re += rho_rc.real;
+                part.im += rho_rc.imag;
+            }
+        }
+        return part;
+    };
+    const auto combine = [](const DmPauliTrace& acc, const DmPauliTrace& part) {
+        return DmPauliTrace{acc.re + part.re, acc.im + part.im};
+    };
+    return reduce_shares_team(dim, team, DmPauliTrace{}, segment, combine);
+}
+
+}  // namespace detail
+
+using detail::dm_bra_apply_inplace;
+using detail::dm_build_tables;
+using detail::dm_ket_apply_inplace;
+using detail::dm_superop_apply_inplace;
 
 // =============================================================================
 // apply_gate — localized tensor operation: rho -> U * rho * U†
-// In-place ket AXPY followed by in-place bra multiply. Background
+// In-place ket multiply followed by in-place bra multiply. Background
 // indices (all target bits = 0) are enumerated directly; each pass is
 // OpenMP-parallel and streams contiguous rows.
 // =============================================================================
@@ -504,13 +574,20 @@ void DensityMatrix::apply_permutation(const std::vector<int>& full_perm) {
     }
     // new_rho[full_perm[a], full_perm[b]] = rho[a, b].
     std::vector<Complex128> out(dim * dim, Complex128(0.0, 0.0));
-    #pragma omp parallel for schedule(static) if(dim * dim >= DM_PAR_THRESHOLD)
-    for (long long a = 0; a < static_cast<long long>(dim); ++a) {
-        const size_t fa = static_cast<size_t>(full_perm[static_cast<size_t>(a)]);
-        const Complex128* __restrict src = data.data() + static_cast<size_t>(a) * dim;
-        Complex128* __restrict drow = out.data() + fa * dim;
-        for (size_t b = 0; b < dim; ++b)
-            drow[static_cast<size_t>(full_perm[b])] = src[b];
+    const detail::TeamChoice choice = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Permute, dim});
+    const int team = choice.threads;
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
+    {
+        detail::enter_region(placement);
+        #pragma omp for schedule(static)
+        for (long long a = 0; a < static_cast<long long>(dim); ++a) {
+            const size_t fa = static_cast<size_t>(full_perm[static_cast<size_t>(a)]);
+            const Complex128* __restrict src = data.data() + static_cast<size_t>(a) * dim;
+            Complex128* __restrict drow = out.data() + fa * dim;
+            for (size_t b = 0; b < dim; ++b)
+                drow[static_cast<size_t>(full_perm[b])] = src[b];
+        }
     }
     data = std::move(out);
 }
@@ -520,18 +597,25 @@ void DensityMatrix::apply_mcp_phase(size_t mask, double lambda) {
     // new_rho[a,b] = phase(a) * conj(phase(b)) * rho[a,b]. Only entries where
     // exactly one of a,b satisfies the mask acquire a net +-lambda phase.
     const double c = std::cos(lambda), s = std::sin(lambda);
-    #pragma omp parallel for schedule(static) if(dim * dim >= DM_PAR_THRESHOLD)
-    for (long long al = 0; al < static_cast<long long>(dim); ++al) {
-        const size_t a = static_cast<size_t>(al);
-        const bool pa = (a & mask) == mask;
-        Complex128* __restrict row = data.data() + a * dim;
-        for (size_t b = 0; b < dim; ++b) {
-            const bool pb = (b & mask) == mask;
-            if (pa == pb) continue;               // net phase 1
-            const double ss = pa ? s : -s;        // pa&&!pb: +lambda; !pa&&pb: -lambda
-            const double r = row[b].real, im = row[b].imag;
-            row[b].real = r * c - im * ss;
-            row[b].imag = r * ss + im * c;
+    const detail::TeamChoice choice = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Phase, dim});
+    const int team = choice.threads;
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    #pragma omp parallel num_threads(team) if(team > 1)
+    {
+        detail::enter_region(placement);
+        #pragma omp for schedule(static)
+        for (long long al = 0; al < static_cast<long long>(dim); ++al) {
+            const size_t a = static_cast<size_t>(al);
+            const bool pa = (a & mask) == mask;
+            Complex128* __restrict row = data.data() + a * dim;
+            for (size_t b = 0; b < dim; ++b) {
+                const bool pb = (b & mask) == mask;
+                if (pa == pb) continue;               // net phase 1
+                const double ss = pa ? s : -s;        // pa&&!pb: +lambda; !pa&&pb: -lambda
+                const double r = row[b].real, im = row[b].imag;
+                row[b].real = r * c - im * ss;
+                row[b].imag = r * ss + im * c;
+            }
         }
     }
 }
@@ -588,8 +672,8 @@ double DensityMatrix::expectation_value_sparse(const SparsePauliOp& hamiltonian)
     // i^{#Y} · (-1)^{popcount(row & sign_mask)} where sign_mask covers Z and Y
     // positions. The i^{#Y} factor is a per-term constant
     // folded into the coefficient (same trick as SparsePauliOp to_matrix), the
-    // per-row sign is one popcount parity, and the row loop is an OpenMP
-    // reduction — replacing the per-row z_bits/y_bits vector walks.
+    // per-row sign is one popcount parity, and the row loop is a reduction in
+    // fixed segments (dm_pauli_term_trace).
     double result = 0.0;
     for (const auto& term : hamiltonian.terms) {
         // Project convention (docs/Architecture.md "Conventions"): Pauli
@@ -620,17 +704,8 @@ double DensityMatrix::expectation_value_sparse(const SparsePauliOp& hamiltonian)
         const double c_re = term.coeff.real * ty_r - term.coeff.imag * ty_i;
         const double c_im = term.coeff.real * ty_i + term.coeff.imag * ty_r;
 
-        double tr_re = 0.0, tr_im = 0.0;
-        #pragma omp parallel for reduction(+:tr_re,tr_im) schedule(static) if(dim >= (1u << 12))
-        for (long long r = 0; r < static_cast<long long>(dim); ++r) {
-            const size_t row = static_cast<size_t>(r);
-            const Complex128& rho_rc = data[row * dim + (row ^ flip_mask)];
-            if (LINDBLAD_POPCOUNT64(row & sign_mask) & 1) {
-                tr_re -= rho_rc.real; tr_im -= rho_rc.imag;
-            } else {
-                tr_re += rho_rc.real; tr_im += rho_rc.imag;
-            }
-        }
+        const detail::DmPauliTrace tr = detail::dm_pauli_term_trace(data.data(), dim, flip_mask, sign_mask);
+        const double tr_re = tr.re, tr_im = tr.im;
 
         result += c_re * tr_re - c_im * tr_im;
     }
@@ -867,12 +942,300 @@ static bool dm_is_finite_with_trace(const DensityMatrix& dm) noexcept {
     return trace > 0.0;
 }
 
+// One mid-circuit MEASURE on a trajectory's matrix: draws the outcome from the
+// diagonal, collapses and renormalises the matrix onto it, and returns the bit
+// the classical register records, which readout error may flip.
+//
+// The diagonal's two halves, qubit bit 0 and bit 1, are summed first. Their raw
+// sum is the trace, judged before the draw as normalize() judges it, so a state
+// with no trace is refused with the engine untouched. Each half is then clamped
+// at 0, which only raises the total, and the draw divides by that total:
+// prob0 / total is exactly 1 or 0 when the other half is empty, so an outcome
+// of weight zero is never drawn and p_out is positive.
+//
+// Readout error (issue #33) flips the RECORDED value with the qubit's confusion
+// probability. The matrix stays collapsed to the true outcome; only the
+// classical record (and any feedforward reading it) sees the noisy bit. The
+// flip draws from the same engine, after the outcome; an ideal model draws
+// nothing extra.
+static int dm_measure_qubit(DensityMatrix& dm, int qubit, const NoiseModel& noise_model,
+                            ShotRng& rng) {
+    double prob0 = 0.0;
+    double prob1 = 0.0;
+    for (size_t i = 0; i < dm.dim; ++i) {
+        const double w = dm.data[i * dm.dim + i].real;
+        if ((i >> qubit) & 1) prob1 += w;
+        else                  prob0 += w;
+    }
+    detail::require_norm_to_sample(prob0 + prob1, "DensityMatrixSimulator::run");
+    prob0 = std::max(0.0, prob0);
+    prob1 = std::max(0.0, prob1);
+    const double total = prob0 + prob1;
+
+    std::uniform_real_distribution<double> udist(0.0, 1.0);
+    const int outcome = (udist(rng) < prob0 / total) ? 0 : 1;
+    const double p_out = (outcome == 0) ? prob0 : prob1;
+
+    // Project: zero out rho_{ij} where qubit bit of i or j != outcome.
+    for (size_t i = 0; i < dm.dim; ++i) {
+        const int bi = (i >> qubit) & 1;
+        for (size_t j = 0; j < dm.dim; ++j) {
+            const int bj = (j >> qubit) & 1;
+            if (bi != outcome || bj != outcome)
+                dm.data[i * dm.dim + j] = Complex128(0.0, 0.0);
+        }
+    }
+    const double inv_p = 1.0 / p_out;
+    for (auto& v : dm.data) { v.real *= inv_p; v.imag *= inv_p; }
+
+    int recorded = outcome;
+    auto ro_it = noise_model.readout_errors.find(qubit);
+    if (ro_it != noise_model.readout_errors.end()) {
+        const double flip_p = (outcome == 0)
+            ? ro_it->second.prob_meas_1_prep_0
+            : ro_it->second.prob_meas_0_prep_1;
+        if (flip_p > 0.0 && udist(rng) < flip_p) recorded ^= 1;
+    }
+    return recorded;
+}
+
+// One trajectory shot's work for detail::shot_team, in one-qubit-gate
+// amplitudes: its restore and each instruction it runs, every one a pass over
+// the matrix's entries.
+static std::size_t dm_shot_work(std::size_t entries, std::size_t instructions) {
+    return static_cast<std::size_t>(detail::saturating_mul(
+        static_cast<std::uint64_t>(entries),
+        detail::saturating_add(static_cast<std::uint64_t>(instructions), 1)));
+}
+
+// The shapes (shot_split.hpp) worth weighing for a run sampled shot by shot, the
+// sweep's first.
+//   passes = the passes over the matrix one shot runs
+//   held   = the bytes the run holds with one working matrix
+static std::vector<detail::SplitShape> dm_split_contenders(
+    int n_qubits, int shots, std::size_t passes, const DensityMatrixSimulator::Options& options,
+    std::uint64_t cap_bytes, std::uint64_t held, detail::DmTeamModel& model, bool every) {
+    const std::size_t dim = std::size_t{1} << n_qubits;
+    const detail::DmWork work{dim * dim, n_qubits, detail::DmClass::Ket1, dim};
+    detail::SplitQuery query;
+    query.kind = detail::SplitKind::DensityMatrix;
+    query.sweep_qubits = model.sweep_qubits(n_qubits);
+    const std::size_t sweep_dim = std::size_t{1} << query.sweep_qubits;
+    query.state_bytes = detail::complex_bytes(dim * dim);
+    query.scratch_bytes = detail::complex_bytes(sweep_dim * sweep_dim);
+    query.room_bytes = cap_bytes > held ? cap_bytes - held : 0;
+    query.named = detail::shot_threads_asked(options.max_parallel_shots);
+    query.min_cached_states = options.shot_team_min_cached_states;
+    query.chunks = detail::chunk_shots(shots).count;
+    query.at_once = options.team_settling == TeamSettling::FirstCall;
+    query.every = every;
+    query.one_team_seconds = model.sweep_seconds(work);
+    const int sweep_gates = std::min(2, query.sweep_qubits);
+    query.run_sweeps = static_cast<double>(shots) * static_cast<double>(passes) /
+                       static_cast<double>(detail::DmSweep::kPassesPerGate * sweep_gates);
+    query.make_sweep = [m = query.sweep_qubits]() -> std::function<void()> {
+        return [sweep = std::make_shared<detail::DmSweep>(m)] { (*sweep)(); };
+    };
+    return detail::split_contenders(query);
+}
+
+// One trajectory from instruction `first` on: conditions honoured, MEASURE
+// outcomes drawn from rng into clreg.
+//   apply   = applies instruction ii to a matrix (everything but MEASURE and
+//             BARRIER)
+//   watcher = null unless observers are attached; view is then the matrix's
+template <class Apply>
+static void dm_run_trajectory(DensityMatrix& dm, const QuantumCircuit& circuit,
+                              const NoiseModel& noise_model, const Apply& apply,
+                              std::size_t first, int n_clbits, std::vector<int>& clreg,
+                              ShotRng& rng, detail::ShotPosition& pos,
+                              detail::ObservationRunner* watcher) {
+    using GT = Instruction::GateType;
+    const StateView view(StateForm::DensityMatrix, &dm, dm.n_qubits);
+    const std::size_t end = circuit.instructions.size();
+    if (watcher) watcher->at_start(view);
+    for (std::size_t ii = first; ii < end; ++ii) {
+        const auto& inst = circuit.instructions[ii];
+        if (watcher) watcher->before_instruction(static_cast<int>(ii), inst, view);
+        pos.at_instruction(static_cast<int>(ii), &inst);
+        detail::FiringGuard fire(watcher, static_cast<int>(ii), inst, view);
+        if (inst.type == GT::BARRIER) continue;
+        if (inst.has_condition) {
+            const int cv = (inst.condition_clbit < n_clbits)
+                               ? clreg[static_cast<std::size_t>(inst.condition_clbit)]
+                               : 0;
+            if (cv != inst.condition_value) continue;
+        }
+        if (inst.type == GT::MEASURE) {
+            const int qubit = inst.qubits[0];
+            const int clbit = inst.clbits.empty() ? qubit : inst.clbits[0];
+            const int recorded = dm_measure_qubit(dm, qubit, noise_model, rng);
+            if (clbit >= 0 && clbit < n_clbits) clreg[static_cast<std::size_t>(clbit)] = recorded;
+            continue;
+        }
+        apply(dm, ii);
+    }
+    if (watcher) watcher->at_end(view, static_cast<int>(end) - 1);
+    pos.leave_instructions();
+}
+
+// =============================================================================
+// Settling - the run's team chosen on the circuit's own passes (team_settle.hpp)
+// =============================================================================
+// There is no fusion plan to build: every candidate runs the same passes, and
+// the results do not depend on which one wins. The trial overwrites the run's
+// matrix, which is written again before the first gate, and its decisions are
+// noted in a view of the run's model.
+
+// What the run does about its team.
+struct DmSettling {
+    TeamSettlingStatus status = TeamSettlingStatus::GrainRule;
+    int candidates = 0;
+    std::optional<detail::SettleKey> key;
+    detail::SettleTicket ticket;
+    std::vector<detail::TeamChoice> shortlist;
+    std::vector<detail::SplitShape> contenders;  // a run whose shots may share the threads
+    detail::SplitShape shape;                    // the run's, {1, 1} for none
+};
+
+// Pins the team that runs the passes under `shape`.
+static void dm_pin_shape(const detail::SplitShape& shape, const detail::TeamChoice& one_team,
+                         detail::DmTeamModel& model) {
+    model.set_run_choice(shape.split()
+                             ? detail::TeamChoice{shape.threads, detail::TeamLayout::Packed}
+                             : one_team);
+}
+
+// The team among `candidates` that walks the circuit's unconditioned passes
+// fastest. A walk of no more than SETTLE_WHOLE_SECONDS is timed whole, from the
+// run's starting state, as a run spends it; a longer one is sampled.
+//   passes = the instructions apply() runs unconditionally
+//   held   = the candidate a circuit weighed again is settled on
+template <class Apply>
+static detail::TeamChoice dm_settle_team(const std::vector<detail::TeamChoice>& candidates,
+                                         std::vector<std::size_t> passes, const RunPlan& plan,
+                                         const Apply& apply, DensityMatrix& dm,
+                                         detail::DmTeamModel& model,
+                                         std::optional<std::size_t> held) {
+    using Clock = std::chrono::steady_clock;
+    const bool memory_bound =
+        detail::settle_memory_bound(static_cast<double>(detail::complex_bytes(dm.data.size())));
+    const detail::SettleSample sample = detail::settle_sample(std::move(passes), memory_bound);
+    if (sample.starts.empty()) return candidates[held.value_or(0)];
+
+    detail::DmTeamModel trial_model = model.worker_view();
+    const detail::ScopedDmTrialModel in_force(trial_model);
+    // Every element the same value, a state of trace 1: no pass of the stretch
+    // that follows meets a denormal. A channel can shrink an element at every
+    // pass, so the values are written again before each stretch.
+    const auto refill = [&] {
+        std::fill(dm.data.begin(), dm.data.end(),
+                  Complex128(1.0 / static_cast<double>(dm.dim), 0.0));
+    };
+    bool whole = false;
+    detail::SettleTrial trial;
+    trial.call = [&] {
+        if (whole) {
+            detail::apply_initial_state(plan, dm, "DensityMatrixSimulator::run");
+            for (const std::size_t ii : sample.passes) apply(dm, ii);
+            return;
+        }
+        for (const std::size_t start : sample.starts)
+            for (std::size_t j = 0; j < sample.length; ++j)
+                apply(dm, sample.passes[start + j]);
+    };
+    trial.select = [&](std::size_t i) {
+        trial_model.set_run_choice(candidates[i]);
+        if (!whole) refill();
+    };
+    trial.warm = !memory_bound;
+
+    // The way: one sampled call of the sweep's candidate, scaled to a walk.
+    detail::LeftoverWorkers leftover;
+    trial.select(0);
+    leftover.clear_for(candidates.front());
+    trial.call();
+    const auto t0 = Clock::now();
+    trial.call();
+    whole = std::chrono::duration<double>(Clock::now() - t0).count() * sample.scale <=
+            detail::SETTLE_WHOLE_SECONDS;
+    leftover.ran(candidates.front());
+    trial.scale.assign(candidates.size(), whole ? 1.0 : sample.scale);
+
+    const detail::TeamChoice winner =
+        candidates[detail::settle_rounds(candidates, trial, leftover, held)];
+    // The runs that follow start without the other candidates' workers too.
+    (void)detail::park_leftover_workers(winner);
+    return winner;
+}
+
+// The shape among `contenders` that finishes the run's chunks first, whole
+// trajectories timed on every worker at once, each worker with a matrix of its
+// own. The outcomes drawn belong to the trial and are dropped.
+//   first = where a shot starts: the end of the prefix when the run keeps a
+//           snapshot of it, else 0
+//   reuse = each shot starts from a snapshot
+//   held  = the shape a circuit weighed again is settled on
+template <class Apply>
+static detail::SplitShape dm_settle_split(const std::vector<detail::SplitShape>& contenders,
+                                          const detail::TeamChoice& one_team, int shots,
+                                          const QuantumCircuit& circuit,
+                                          const NoiseModel& noise_model, const RunPlan& plan,
+                                          const Apply& apply, std::size_t first, bool reuse,
+                                          int n_clbits, DensityMatrix& dm,
+                                          detail::DmTeamModel& model,
+                                          std::optional<std::size_t> held) {
+    detail::DmTeamModel trial_model = model.worker_view();
+    const detail::ScopedDmTrialModel in_force(trial_model);
+    detail::LeftoverWorkers leftover;
+    const int chunks = detail::chunk_shots(shots).count;
+    // A state of trace 1 in which every measurement has two outcomes: what a
+    // shot copies.
+    std::fill(dm.data.begin(), dm.data.end(),
+              Complex128(1.0 / static_cast<double>(dm.dim), 0.0));
+    const auto make_shot = [&]() -> std::function<void()> {
+        return [&, matrix = std::make_shared<DensityMatrix>(circuit.n_qubits),
+                clreg = std::vector<int>(static_cast<std::size_t>(n_clbits)),
+                rng = detail::prefix_stream(0, 0), pos = detail::ShotPosition{}]() mutable {
+            if (reuse)
+                *matrix = dm;
+            else
+                detail::apply_initial_state(plan, *matrix, "DensityMatrixSimulator::run");
+            std::fill(clreg.begin(), clreg.end(), 0);
+            dm_run_trajectory(*matrix, circuit, noise_model, apply, first, n_clbits, clreg, rng,
+                              pos, nullptr);
+        };
+    };
+    std::vector<detail::SettleRounds> rounds(contenders.size());
+    for (const std::size_t i : detail::shapes_fewest_first(contenders, one_team)) {
+        dm_pin_shape(contenders[i], one_team, trial_model);
+        const detail::TeamChoice whole{detail::shape_threads(contenders[i], one_team),
+                                       detail::TeamLayout::Spread};
+        leftover.clear_for(whole);
+        rounds[i] = detail::settle_shape_seconds(contenders[i], chunks, make_shot);
+        leftover.ran(whole);
+    }
+    return contenders[detail::settle_pick(rounds, held)];
+}
+
 // Every field of Options, for a failed run's record.
 static void record_options(detail::FailureCollector& failure,
                            const DensityMatrixSimulator::Options& o) {
     using detail::option_value;
+    failure.add_option("max_parallel_threads", option_value(o.max_parallel_threads));
+    failure.add_option("min_amplitudes_per_thread", option_value(o.min_amplitudes_per_thread));
+    failure.add_option("threading_costs", option_value(o.threading_costs));
+    failure.add_option("thread_placement", option_value(o.thread_placement));
+    failure.add_option("team_settling", option_value(o.team_settling));
     failure.add_option("max_memory_mb", option_value(o.max_memory_mb));
     failure.add_option("prefix_reuse", option_value(o.prefix_reuse));
+    failure.add_option("max_parallel_shots", option_value(o.max_parallel_shots));
+    failure.add_option("shot_memory", option_value(o.shot_memory));
+    failure.add_option("shot_team_min_cached_states",
+                       option_value(o.shot_team_min_cached_states));
+    failure.add_option("shot_counting", option_value(o.shot_counting));
+    failure.add_option("shot_counting_distinct_fraction",
+                       option_value(o.shot_counting_distinct_fraction));
 }
 
 DensityMatrixSimulator::Result DensityMatrixSimulator::run(
@@ -893,17 +1256,42 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
     failure.set_noise_model(noise_model);
     std::optional<detail::ObservationRunner> runner;
     std::optional<DensityMatrix> dm_slot;
+    // Declared before the try block so they outlive the run's scopes and the
+    // report can read them; they end with the call, the team scope first.
+    std::optional<detail::ScopedPlacement> placement;
+    std::optional<detail::ScopedDmTeam> dm_team_scope;
     std::optional<QuantumCircuit> repaired_storage;
+    // The failing shot's matrix when a shot loop failed; it held that matrix on
+    // whichever thread ran the shot.
+    std::optional<FailedRun::State> adopted_state;
 
     try {
         detail::check_circuit_has_qubits(circuit_in.n_qubits,
                                          "DensityMatrixSimulator::run");
+        detail::check_require(options.max_parallel_shots >= 0, "DensityMatrixSimulator::run",
+                              "Options::max_parallel_shots must be >= 0 (0 = automatic, "
+                              "1 = serial), got " + std::to_string(options.max_parallel_shots));
+        detail::check_shot_counting("DensityMatrixSimulator::run",
+                                    options.shot_counting_distinct_fraction);
         // A run holds one density matrix; a prefix snapshot, when taken, is
         // judged on its own below.
         const std::uint64_t one_matrix =
             detail::complex_bytes(detail::pow2_saturating(2 * circuit_in.n_qubits));
         const std::uint64_t cap_bytes = detail::require_memory_budget(
             one_matrix, options.max_memory_mb, "DensityMatrixSimulator::run");
+        // Every parallel region of the run takes Options::max_parallel_threads,
+        // and every pass over the matrix the team rule of Options::
+        // min_amplitudes_per_thread; the caller's own settings are back on
+        // return. A set threading_costs is judged before the first gate.
+        const detail::ScopedThreadCap threads(options.max_parallel_threads,
+                                              "DensityMatrixSimulator::run");
+        detail::check_threading_costs("DensityMatrixSimulator::run", options.threading_costs);
+        // The scratch matrix a team measurement times a pass on answers to what
+        // the cap leaves beside the run's own matrix. The placement comes
+        // first: the team's table is the placed one when placement is in force.
+        placement.emplace(options.thread_placement);
+        dm_team_scope.emplace(options.min_amplitudes_per_thread, options.threading_costs,
+                              cap_bytes > one_matrix ? cap_bytes - one_matrix : 0);
         auto t_start = std::chrono::high_resolution_clock::now();
 
         // Everything the instructions decide on their own, operand indices
@@ -1119,22 +1507,166 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
         detail::RunBudget budget(cap_bytes, one_matrix, "DensityMatrixSimulator::run");
         runner->set_budget(&budget);
 
-        if (needs_per_shot) {
-            // Per-shot trajectory path (feedforward and/or mid-circuit
-            // measurement). Each shot: fresh DM, iterate instructions with
-            // condition checks, collapse DM on MEASURE, record to clreg.
-            // shots == 0 runs exactly one seeded trajectory for final_state.
-            std::mt19937_64 rng(base_seed);
-            std::uniform_real_distribution<double> udist(0.0, 1.0);
-            std::vector<int> clreg(n_clbits, 0);
+        // The run's team (team_settle.hpp). Under the automatic rule every pass
+        // runs on one team: the register width's from the sweep, or the one
+        // this circuit's structure was settled on.
+        detail::DmTeamModel* const model = dm_team_scope->model();
+        DmSettling settling;
+        std::optional<detail::SamplingTeam> sampling_team;
+        // The instructions that pass over the matrix in every walk.
+        std::vector<std::size_t> steady_passes;
+        for (std::size_t ii = 0; ii < n_inst; ++ii) {
+            const Instruction& inst = circuit.instructions[ii];
+            if (inst.type != Instruction::GateType::MEASURE &&
+                inst.type != Instruction::GateType::BARRIER && !inst.has_condition)
+                steady_passes.push_back(ii);
+        }
+        // A run whose shots may share the threads between them weighs its
+        // shapes in place of its team.
+        const bool shapes_vary = needs_per_shot && shots > 1 &&
+                                 detail::shot_threads_asked(options.max_parallel_shots) != 1 &&
+                                 (watcher == nullptr || watcher->forkable());
+        // Decides what this run does about its team.
+        //   passes = the passes over the matrix one shot runs after its prefix
+        //   held   = the bytes the run holds with one working matrix
+        const auto ask_settling = [&](std::size_t passes, std::uint64_t held, bool reuse) {
+            if (model == nullptr) return;
+            if (!model->measured()) {
+                settling.status = TeamSettlingStatus::PinnedCosts;
+                return;
+            }
+            if (detail::inside_parallel_region()) {
+                settling.status = TeamSettlingStatus::InsideParallelRegion;
+                return;
+            }
+            const detail::DmWork width{dim * dim, circuit.n_qubits, detail::DmClass::Ket1, dim};
+            const bool adaptive = options.team_settling == TeamSettling::Adaptive;
+            settling.shortlist = model->shortlist(width);
+            // One candidate leaves an Adaptive circuit nothing to weigh, now or
+            // later, on the word of a sweep a busy machine may have misled.
+            if (adaptive && settling.shortlist.size() == 1)
+                settling.shortlist = model->shortlist(width, true);
+            settling.candidates = static_cast<int>(settling.shortlist.size());
+            if (settling.shortlist.empty()) {
+                settling.status = TeamSettlingStatus::OneCandidate;
+                return;
+            }
+            const detail::TeamChoice one_team = settling.shortlist.front();
+            if (shapes_vary) {
+                settling.contenders = dm_split_contenders(circuit.n_qubits, shots, passes, options,
+                                                          cap_bytes, held, *model, false);
+                if (adaptive && settling.contenders.size() == 1)
+                    settling.contenders = dm_split_contenders(circuit.n_qubits, shots, passes,
+                                                              options, cap_bytes, held, *model,
+                                                              true);
+                if (!settling.contenders.empty()) settling.shape = settling.contenders.front();
+            }
+            model->set_run_choice(one_team);
+            // The trial's workers hold a matrix each beside the run's own.
+            const auto trial_fits = [&](const std::vector<detail::SplitShape>& weighed) {
+                int widest = 1;
+                for (const detail::SplitShape& s : weighed) widest = std::max(widest, s.workers);
+                return detail::saturating_mul(static_cast<std::uint64_t>(widest), one_matrix) <=
+                       (cap_bytes > held ? cap_bytes - held : 0);
+            };
+            if (options.team_settling == TeamSettling::Off) {
+                settling.status = TeamSettlingStatus::Off;
+                return;
+            }
+            if (shapes_vary && (settling.contenders.size() < 2 || !trial_fits(settling.contenders))) {
+                settling.status = TeamSettlingStatus::ParallelShots;
+                return;
+            }
+            if (!shapes_vary && (settling.shortlist.size() < 2 || steady_passes.empty())) {
+                settling.status = TeamSettlingStatus::OneCandidate;
+                return;
+            }
+            if (shapes_vary) settling.candidates = static_cast<int>(settling.contenders.size());
+            detail::SettleKeyBuilder kb;
+            kb.add_structure(circuit);
+            // The channels each instruction carries, by width and place.
+            for (const auto& errors : inst_errors) {
+                kb.add(errors.size());
+                for (const auto& re : errors) kb.add(2 * re.sub_dim + (re.after_gate ? 1 : 0));
+            }
+            kb.add(static_cast<std::uint64_t>(shots));
+            kb.add(needs_per_shot ? 1 : 0);
+            kb.add(shapes_vary ? 1 : 0);
+            kb.add(static_cast<std::uint64_t>(options.max_parallel_shots));
+            kb.add(static_cast<std::uint64_t>(options.shot_team_min_cached_states));
+            kb.add(reuse ? 1 : 0);
+            kb.add(adaptive ? 1 : 0);
+            kb.add(hw::available_threads());
+            kb.add(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(model->table())));
+            settling.key = kb.key();
+            settling.ticket = detail::SettleRegistry::instance().ticket(
+                *settling.key, options.team_settling,
+                shapes_vary ? detail::settle_split_cost(settling.contenders, n_inst)
+                            : detail::settle_team_cost(
+                                  settling.shortlist, steady_passes.size(),
+                                  detail::settle_memory_bound(static_cast<double>(one_matrix))));
+            switch (settling.ticket.step) {
+                case detail::SettleStep::UseSettled: {
+                    const detail::SettledTeam& settled = settling.ticket.settled;
+                    if (shapes_vary)
+                        settling.shape = {settled.workers, settled.team.threads};
+                    else
+                        model->set_run_choice(settled.team);
+                    settling.status = TeamSettlingStatus::Settled;
+                    break;
+                }
+                case detail::SettleStep::Settle:
+                    settling.status = TeamSettlingStatus::SettledNow;
+                    if (!settling.ticket.settled.known()) break;
+                    // Weighed again: against every candidate of the sweep.
+                    if (shapes_vary) {
+                        std::vector<detail::SplitShape> every =
+                            dm_split_contenders(circuit.n_qubits, shots, passes, options,
+                                                cap_bytes, held, *model, true);
+                        if (trial_fits(every)) settling.contenders = std::move(every);
+                        settling.candidates = static_cast<int>(settling.contenders.size());
+                    } else {
+                        settling.shortlist = model->shortlist(width, true);
+                        settling.candidates = static_cast<int>(settling.shortlist.size());
+                    }
+                    break;
+                case detail::SettleStep::Pending:
+                    settling.status = TeamSettlingStatus::Pending;
+                    break;
+                case detail::SettleStep::Busy:
+                    settling.status = TeamSettlingStatus::Busy;
+                    break;
+            }
+        };
+        // Settles the run's team on `dm`, which it overwrites, when this run is
+        // the one to do it.
+        const auto settle_team = [&](DensityMatrix& dm) {
+            if (settling.ticket.step != detail::SettleStep::Settle || shapes_vary) return;
+            detail::SettleGuard guard(*settling.key);
+            const detail::TeamChoice winner =
+                dm_settle_team(settling.shortlist, steady_passes, plan, apply_inst, dm, *model,
+                               detail::settled_index(settling.shortlist, settling.ticket.settled));
+            settling.status = guard.done({winner, 1});
+            model->set_run_choice(winner);
+        };
 
+        if (needs_per_shot) {
+            // Per-shot trajectories (feedforward and/or mid-circuit
+            // measurement): every shot restarts from the same matrix, walks
+            // the instructions with their conditions, and collapses the matrix
+            // at each MEASURE. shots == 0 walks one trajectory, shot 0, for
+            // final_state and records no counts.
+            //
+            // The shots are cut into chunks (detail::chunk_shots) that depend
+            // on the shot count only; chunk c draws from its own stream, seeded
+            // from the run's seed and c, and a thread always runs a whole chunk
+            // (detail::run_shot_chunks). The counts, the final state and a
+            // failure's record are therefore the same whether one thread runs
+            // every chunk or a team shares them.
+            using GT = Instruction::GateType;
+            const char* const ctx = "DensityMatrixSimulator::run";
             const int n_shots = std::max(1, shots);
-            // Reuse ONE density-matrix buffer across shots:
-            // re-initialise to |0><0| per shot instead of allocating a fresh
-            // 4^N matrix each time. After the loop `dm` holds the last shot's
-            // (collapsed) state, which becomes final_state.
             DensityMatrix& dm = dm_slot.emplace(circuit.n_qubits);
-            const StateView view(StateForm::DensityMatrix, &dm, circuit.n_qubits);
             runner->begin_run(circuit.n_qubits, n_shots);
 
             // The stretch before the first MEASURE or conditioned instruction
@@ -1150,140 +1682,204 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                                              detail::saturating_mul(2, matrix_bytes),
                                              options.max_memory_mb);
             std::size_t prefix_end = 0;
-            std::unique_ptr<DensityMatrix> snapshot;
             if (reuse) {
-                detail::apply_initial_state(plan, dm, "DensityMatrixSimulator::run");
-                using GT = Instruction::GateType;
                 while (prefix_end < n_inst) {
                     const auto& inst = circuit.instructions[prefix_end];
                     if (inst.type == GT::MEASURE || inst.has_condition) break;
-                    failure.at_instruction(static_cast<int>(prefix_end), &inst);
-                    if (inst.type != GT::BARRIER) apply_inst(dm, prefix_end);
                     ++prefix_end;
+                }
+            }
+
+            // The team, sized before any instruction runs, so a refusal comes
+            // before the first gate. Every extra shot thread holds one more
+            // matrix.
+            const detail::ShotChunks chunks = detail::chunk_shots(shots);
+            detail::ShotTeamRequest request;
+            request.entry_point = ctx;
+            request.modelled = options.min_amplitudes_per_thread == 0;
+            request.costs = &options.threading_costs;
+            request.key_bits = n_clbits;
+            request.max_parallel_shots = options.max_parallel_shots;
+            request.memory = options.shot_memory;
+            request.min_cached_states = options.shot_team_min_cached_states;
+            request.cap_bytes = cap_bytes;
+            request.held_bytes = detail::saturating_add(one_matrix, reuse ? matrix_bytes : 0);
+            request.per_thread_bytes = matrix_bytes;
+            request.work_per_shot = dm_shot_work(dm.data.size(), n_inst - prefix_end);
+            request.serial_only = watcher != nullptr && !watcher->forkable();
+            // A gate is a ket and a bra multiply, and a channel one pass more.
+            std::size_t passes = 0;
+            for (std::size_t ii = prefix_end; ii < n_inst; ++ii)
+                passes += 2 + inst_errors[ii].size();
+            ask_settling(passes, request.held_bytes, reuse);
+            settle_team(dm);
+            if (shapes_vary && settling.ticket.step == detail::SettleStep::Settle) {
+                detail::SettleGuard guard(*settling.key);
+                settling.shape = dm_settle_split(settling.contenders, settling.shortlist.front(),
+                                                 shots, circuit, noise_model, plan, apply_inst,
+                                                 prefix_end, reuse, n_clbits, dm, *model,
+                                                 detail::settled_index(settling.contenders,
+                                                                       settling.ticket.settled));
+                settling.status = guard.done({{settling.shape.threads, detail::TeamLayout::Packed},
+                                              settling.shape.workers});
+            }
+            request.split = settling.shape;
+            const detail::ShotTeam team = detail::shot_team(request, chunks);
+            // The prefix runs on the calling thread's share of the split.
+            if (team.kernel_threads > 1)
+                model->set_run_choice({team.kernel_threads, detail::TeamLayout::Packed});
+
+            std::unique_ptr<DensityMatrix> snapshot;
+            if (reuse) {
+                detail::apply_initial_state(plan, dm, ctx);
+                for (std::size_t ii = 0; ii < prefix_end; ++ii) {
+                    const auto& inst = circuit.instructions[ii];
+                    failure.at_instruction(static_cast<int>(ii), &inst);
+                    if (inst.type != GT::BARRIER) apply_inst(dm, ii);
                 }
                 failure.leave_instructions();
                 snapshot = std::make_unique<DensityMatrix>(dm);
                 budget.set_held(detail::saturating_mul(2, matrix_bytes));
             }
 
-            for (int shot = 0; shot < n_shots; ++shot) {
-                failure.set_shot(shot);
-                if (snapshot) {
-                    dm = *snapshot;
-                } else {
-                    detail::apply_initial_state(plan, dm, "DensityMatrixSimulator::run");
-                }
-                clreg.assign(n_clbits, 0);
-                runner->begin_shot(shot, clreg);
-                if (watcher) watcher->at_start(view);
+            // One shot thread's work. Thread 0 is the calling thread and runs
+            // on the run's own matrix; every other thread allocates its own,
+            // on that thread, so its pages are first touched where they are
+            // used. While a team runs, each thread's kernels run on that
+            // thread alone, or on the kernel threads of its split. apply_inst reads only the plan
+            // resolved above, and the kernels keep their scratch per thread,
+            // so every thread may call it at once.
+            struct ShotWorker {
+                DensityMatrix* dm;
+                const DensityMatrix* snapshot;
+                const RunPlan* plan;
+                const QuantumCircuit* circuit;
+                const NoiseModel* noise_model;
+                const decltype(apply_inst)* apply;
+                std::size_t first;
+                int n_clbits;
+                bool record;                           // shots > 0
+                int gate_threads;                      // 0 leaves the run's cap
+                detail::ChunkObservers* observers;     // null when nothing is watched
+                std::optional<detail::RunBudget> budget;  // a team thread's observers charge it
+                std::vector<int> clreg;
+                detail::ShotPosition pos;
 
-                for (size_t ii = prefix_end; ii < n_inst; ++ii) {
-                    const auto& inst = circuit.instructions[ii];
-                    using GT = Instruction::GateType;
-                    if (watcher) {
-                        watcher->before_instruction(static_cast<int>(ii), inst, view);
-                    }
-                    failure.at_instruction(static_cast<int>(ii), &inst);
-                    detail::FiringGuard fire(watcher, static_cast<int>(ii), inst, view);
-                    if (inst.type == GT::BARRIER) continue;
+                void run_chunk(int c, int first_shot, int n, ShotRng& rng,
+                               detail::ShotCounts& counts, detail::ShotFailure& out) {
+                    const char* const where = "DensityMatrixSimulator::run";
+                    int shot = first_shot;
+                    try {
+                        const detail::ScopedThreadCap gates(gate_threads, where);
+                        detail::ObservationRunner* const watcher =
+                            observers ? observers->begin_chunk(c, budget ? &*budget : nullptr)
+                                      : nullptr;
+                        for (; shot < first_shot + n; ++shot) {
+                            pos.set_shot(shot);
+                            if (snapshot)
+                                *dm = *snapshot;
+                            else
+                                detail::apply_initial_state(*plan, *dm, where);
+                            clreg.assign(clreg.size(), 0);
+                            if (watcher) watcher->begin_shot(shot, clreg);
+                            dm_run_trajectory(*dm, *circuit, *noise_model, *apply, first,
+                                              n_clbits, clreg, rng, pos, watcher);
 
-                    // Classical condition check
-                    if (inst.has_condition) {
-                        int cv = (inst.condition_clbit < n_clbits)
-                                 ? clreg[inst.condition_clbit] : 0;
-                        if (cv != inst.condition_value) continue;
-                    }
-
-                    if (inst.type == GT::MEASURE) {
-                        const int qubit = inst.qubits[0];
-                        const int clbit = inst.clbits.empty() ? qubit : inst.clbits[0];
-
-                        // The diagonal's two halves, qubit bit 0 and bit 1.
-                        // Their raw sum is the trace, judged before the draw
-                        // as normalize() judges it, so a state with no trace
-                        // is refused with the engine untouched. Each half is
-                        // then clamped at 0, which only raises the total, and
-                        // the draw divides by that total: prob0 / total is
-                        // exactly 1 or 0 when the other half is empty, so an
-                        // outcome of weight zero is never drawn and p_out is
-                        // positive.
-                        double prob0 = 0.0;
-                        double prob1 = 0.0;
-                        for (size_t i = 0; i < dm.dim; ++i) {
-                            const double w = dm.data[i * dm.dim + i].real;
-                            if ((i >> qubit) & 1) prob1 += w;
-                            else                  prob0 += w;
+                            if (record) counts.add(clreg);
                         }
-                        detail::require_norm_to_sample(prob0 + prob1,
-                                                       "DensityMatrixSimulator::run");
-                        prob0 = std::max(0.0, prob0);
-                        prob1 = std::max(0.0, prob1);
-                        const double total = prob0 + prob1;
-
-                        const int outcome = (udist(rng) < prob0 / total) ? 0 : 1;
-                        const double p_out = (outcome == 0) ? prob0 : prob1;
-
-                        // Project: zero out rho_{ij} where qubit bit of i or j != outcome
-                        for (size_t i = 0; i < dm.dim; ++i) {
-                            const int bi = (i >> qubit) & 1;
-                            for (size_t j = 0; j < dm.dim; ++j) {
-                                const int bj = (j >> qubit) & 1;
-                                if (bi != outcome || bj != outcome)
-                                    dm.data[i * dm.dim + j] = Complex128(0.0, 0.0);
-                            }
-                        }
-                        // Renormalize
-                        const double inv_p = 1.0 / p_out;
-                        for (auto& v : dm.data) { v.real *= inv_p; v.imag *= inv_p; }
-
-                        // Readout error (issue #33): flip the RECORDED value
-                        // with the qubit's confusion probability. The state
-                        // stays collapsed to the true outcome; only the
-                        // classical record (and any feedforward reading it)
-                        // sees the noisy bit. Uses the run RNG so seeds stay
-                        // reproducible; ideal models draw nothing extra.
-                        int recorded = outcome;
-                        auto ro_it = noise_model.readout_errors.find(qubit);
-                        if (ro_it != noise_model.readout_errors.end()) {
-                            const double flip_p = (outcome == 0)
-                                ? ro_it->second.prob_meas_1_prep_0
-                                : ro_it->second.prob_meas_0_prep_1;
-                            if (flip_p > 0.0 && udist(rng) < flip_p) recorded ^= 1;
-                        }
-                        if (clbit >= 0 && clbit < n_clbits) clreg[clbit] = recorded;
-                        continue;
+                    } catch (...) {
+                        out.shot = shot;
+                        out.instruction = pos.instruction;
+                        out.inst = pos.inst;
+                        out.started = pos.started;
+                        out.error = std::current_exception();
+                        out.partial = std::move(counts);
+                        out.state = std::move(*dm);
                     }
-
-                    apply_inst(dm, ii);
                 }
+            };
 
-                if (watcher) {
-                    watcher->at_end(view, static_cast<int>(n_inst) - 1);
+            DensityMatrix* const run_matrix = &dm;
+            const DensityMatrix* const snap = snapshot.get();
+            const bool serial = team.threads <= 1;
+            detail::ChunkObservers chunk_observers(watcher, chunks.count, !serial);
+            std::vector<std::unique_ptr<DensityMatrix>> own(
+                static_cast<std::size_t>(team.threads));
+            detail::WorkerModels<detail::DmTeamModel> worker_models(
+                model, {team.threads, team.kernel_threads});
+            const auto make_worker = [&](int t) {
+                worker_models.install(t, detail::t_dm_team_model);
+                DensityMatrix* m = run_matrix;
+                if (t != 0) {
+                    own[static_cast<std::size_t>(t)] =
+                        std::make_unique<DensityMatrix>(circuit.n_qubits);
+                    m = own[static_cast<std::size_t>(t)].get();
                 }
-                failure.leave_instructions();
+                return ShotWorker{m,
+                                  snap,
+                                  &plan,
+                                  &circuit,
+                                  &noise_model,
+                                  &apply_inst,
+                                  prefix_end,
+                                  n_clbits,
+                                  shots > 0,
+                                  serial ? 0 : team.kernel_threads,
+                                  watcher ? &chunk_observers : nullptr,
+                                  detail::team_budget(!serial && watcher != nullptr, team,
+                                                      cap_bytes, request.held_bytes,
+                                                      matrix_bytes,
+                                                      "DensityMatrixSimulator::run"),
+                                  std::vector<int>(static_cast<std::size_t>(n_clbits), 0),
+                                  {}};
+            };
 
-                // Record shot result
-                if (shots > 0) {
-                    std::string bits(n_clbits, '0');
-                    for (int c = 0; c < n_clbits; ++c) {
-                        if (clreg[c]) bits[n_clbits - 1 - c] = '1';
-                    }
-                    result.counts[bits]++;
-                    failure.shot_done();
-                }
+            detail::OrderedCounts chunk_counts("DensityMatrixSimulator::run", chunks.count,
+                                               n_clbits,
+                                               options.shot_counting,
+                                               options.shot_counting_distinct_fraction);
+            detail::ChunkFailures chunk_failures(chunks.count);
+            const int owner = detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts,
+                                                      chunk_failures, make_worker);
+            worker_models.fold();
+            detail::report_shot_team(
+                result.execution, team, options.threading_costs,
+                1 + static_cast<int>(std::count_if(own.begin(), own.end(),
+                                                   [](const auto& m) { return m != nullptr; })),
+                serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads);
+            if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
+                // The serial record: the shots before the failing one, and that
+                // shot's matrix, whichever thread ran it.
+                result.counts = chunk_counts.take(std::move(failed->partial));
+                failure.adopt_shot_failure(failed->shot, failed->instruction, failed->inst,
+                                           failed->shot, failed->started);
+                if (!std::holds_alternative<std::monostate>(failed->state))
+                    adopted_state = std::move(failed->state);
+                // The observers hold the firings of every shot before the
+                // failing one and of the failing shot up to its instruction.
+                chunk_observers.merge_through(failed->shot / chunks.chunk);
+                std::rethrow_exception(failed->error);
             }
+            result.counts = chunk_counts.take();
+            chunk_observers.merge_through(chunks.count - 1);
+            // The final state is the last shot's, held by the thread that ran
+            // the last chunk; its matrix becomes the run's.
+            if (owner != 0) std::swap(dm, *own[static_cast<std::size_t>(owner)]);
+            failure.begin_work();
+            failure.set_shot(n_shots - 1);
+            failure.set_shots_completed(shots);
 
-            // `dm` is the last shot's final (collapsed) state.
             if (!dm_is_finite_with_trace(dm)) {
                 detail::raise<RuntimeFailure>("DensityMatrixSimulator::run",
                     "the final state is zero or not finite, so there is no state to "
                     "return; a matrix or channel let through by ValidationOptions Warn "
                     "or Ignore can do this");
             }
-
         } else {
             // Standard single-pass mode: gates applied once, MEASURE deferred.
             DensityMatrix& dm = dm_slot.emplace(circuit.n_qubits);
+            ask_settling(0, one_matrix, false);
+            settle_team(dm);
             detail::apply_initial_state(plan, dm, "DensityMatrixSimulator::run");
 
             // Nothing before the deferred measurements is stochastic, so this
@@ -1332,40 +1928,106 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 std::vector<double> cum(probs.size());
                 std::partial_sum(probs.begin(), probs.end(), cum.begin());
 
-                std::mt19937_64 rng(base_seed);
-                std::uniform_real_distribution<double> udist(0.0, 1.0);
+                // Each shot is one draw from cum and, under readout error, one
+                // flip draw per measured qubit. The shots run in chunks across
+                // a team (detail::run_shot_chunks), chunk c drawing from its
+                // own stream, so the counts do not depend on the team. A
+                // thread holds no matrix of its own, only its chunk's counts.
+                struct SampleWorker {
+                    const std::vector<double>* cum;
+                    const std::vector<std::pair<int, int>>* meas;
+                    const NoiseModel* noise_model;
+                    int n_clbits;
+                    std::vector<int> reg;  // n_clbits; the shot's register
 
-                for (int s = 0; s < shots; ++s) {
-                    const size_t outcome = detail::born_draw_cumulative(cum, udist(rng));
-
-                    if (meas.empty()) {
-                        std::string bits(circuit.n_qubits, '0');
-                        for (int b = circuit.n_qubits - 1; b >= 0; --b) {
-                            if ((outcome >> b) & 1)
-                                bits[circuit.n_qubits - 1 - b] = '1';
+                    void run_chunk(int, int first_shot, int n, ShotRng& rng,
+                                   detail::ShotCounts& counts, detail::ShotFailure& out) {
+                        int shot = first_shot;
+                        try {
+                            std::uniform_real_distribution<double> udist(0.0, 1.0);
+                            for (; shot < first_shot + n; ++shot)
+                                add_key(counts, detail::born_draw_cumulative(*cum, udist(rng)),
+                                        rng, udist);
+                        } catch (...) {
+                            out.shot = shot;
+                            out.started = true;
+                            out.error = std::current_exception();
+                            out.partial = std::move(counts);
                         }
-                        result.counts[bits]++;
-                    } else {
-                        std::string bits(n_clbits, '0');
-                        for (const auto& [q, c] : meas) {
+                    }
+
+                    // Counts the shot's key. With no MEASURE the whole
+                    // register is read, qubit-indexed; otherwise each measured
+                    // qubit's bit lands at its clbit, flipped through the
+                    // qubit's confusion matrix under readout error (issue
+                    // #33). Two measures onto one clbit OR their bits. An
+                    // ideal model draws nothing extra.
+                    void add_key(detail::ShotCounts& counts, std::size_t outcome, ShotRng& rng,
+                                 std::uniform_real_distribution<double>& udist) {
+                        if (meas->empty()) {
+                            counts.add_value(outcome);
+                            return;
+                        }
+                        std::fill(reg.begin(), reg.end(), 0);
+                        for (const auto& [q, c] : *meas) {
                             if (c < 0 || c >= n_clbits) continue;
                             int bit = static_cast<int>((outcome >> q) & 1);
-                            // Readout error (issue #33): per-shot, per-qubit
-                            // flip of the recorded bit through the confusion
-                            // matrix. Ideal models draw nothing extra, so
-                            // seeded ideal runs are bit-for-bit unchanged.
-                            auto ro_it = noise_model.readout_errors.find(q);
-                            if (ro_it != noise_model.readout_errors.end()) {
+                            auto ro_it = noise_model->readout_errors.find(q);
+                            if (ro_it != noise_model->readout_errors.end()) {
                                 const double flip_p = (bit == 0)
                                     ? ro_it->second.prob_meas_1_prep_0
                                     : ro_it->second.prob_meas_0_prep_1;
                                 if (flip_p > 0.0 && udist(rng) < flip_p) bit ^= 1;
                             }
-                            if (bit) bits[n_clbits - 1 - c] = '1';
+                            if (bit) reg[static_cast<std::size_t>(c)] = 1;
                         }
-                        result.counts[bits]++;
+                        counts.add(reg);
                     }
-                }
+                };
+
+                const detail::ShotChunks chunks = detail::chunk_shots(shots);
+                detail::ShotTeamRequest request;
+                request.entry_point = "DensityMatrixSimulator::run";
+                request.modelled = options.min_amplitudes_per_thread == 0;
+                request.costs = &options.threading_costs;
+                request.key_bits = meas.empty() ? circuit.n_qubits : n_clbits;
+                request.sampling = true;
+                request.max_parallel_shots = options.max_parallel_shots;
+                request.memory = options.shot_memory;
+                request.min_cached_states = options.shot_team_min_cached_states;
+                request.cap_bytes = cap_bytes;
+                // The matrix, its probabilities and their running sum.
+                request.held_bytes = detail::saturating_add(
+                    one_matrix, detail::saturating_mul(2 * sizeof(double), probs.size()));
+                request.per_thread_bytes = 0;
+                request.work_per_shot = static_cast<std::size_t>(circuit.n_qubits) + meas.size();
+                sampling_team.emplace(
+                    request, chunks, options.team_settling, circuit,
+                    std::initializer_list<std::uint64_t>{
+                        static_cast<std::uint64_t>(StateForm::DensityMatrix), watcher ? 1u : 0u,
+                        static_cast<std::uint64_t>(options.shot_counting),
+                        noise_model.readout_errors.size(),
+                        settling.key ? settling.key->lo : 0});
+                const detail::ShotTeam& team = sampling_team->team();
+                detail::report_shot_costs(result.execution, team, options.threading_costs);
+
+                // Each thread takes its own copy of the sampler (its register).
+                const SampleWorker sampler{&cum, &meas, &noise_model, n_clbits,
+                                           std::vector<int>(static_cast<std::size_t>(n_clbits), 0)};
+                detail::OrderedCounts chunk_counts("DensityMatrixSimulator::run", chunks.count,
+                                                   meas.empty() ? circuit.n_qubits : n_clbits,
+                                               options.shot_counting,
+                                               options.shot_counting_distinct_fraction);
+                detail::ChunkFailures chunk_failures(chunks.count);
+                detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts,
+                                        chunk_failures, [&](int) { return sampler; });
+                std::optional<detail::ShotFailure> failed = chunk_failures.take();
+                // The shots drawn before a failing one stay in the record.
+                // Sampling belongs to no shot's trajectory, so the record names
+                // none.
+                result.counts = chunk_counts.take(failed ? std::move(failed->partial)
+                                                         : detail::ShotCounts());
+                if (failed) std::rethrow_exception(failed->error);
             }
 
             if (!dm_is_finite_with_trace(dm)) {
@@ -1388,6 +2050,31 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
         auto t_end = std::chrono::high_resolution_clock::now();
         result.simulation_time_seconds =
             std::chrono::duration<double>(t_end - t_start).count();
+        if (settling.key && (settling.status == TeamSettlingStatus::Pending ||
+                             settling.status == TeamSettlingStatus::Busy ||
+                             (settling.status == TeamSettlingStatus::Settled &&
+                              options.team_settling == TeamSettling::Adaptive)))
+            detail::SettleRegistry::instance().charge(
+                *settling.key, result.simulation_time_seconds,
+                static_cast<double>(needs_per_shot ? std::max(1, shots) : 1) *
+                    static_cast<double>(n_inst));
+        // A run timed before the gates' own team is settled, or while it is
+        // being settled, says nothing about the sampling's.
+        if (sampling_team)
+            sampling_team->done(result.execution, result.simulation_time_seconds,
+                                settling.status != TeamSettlingStatus::Pending &&
+                                    settling.status != TeamSettlingStatus::Busy &&
+                                    settling.status != TeamSettlingStatus::SettledNow &&
+                                    settling.status != TeamSettlingStatus::Kept &&
+                                    settling.status != TeamSettlingStatus::Switched);
+        result.execution.team_settling = settling.status;
+        result.execution.settling_candidates = settling.candidates;
+        result.execution.threads_available = hw::available_threads();
+        result.execution.parallel_grain = options.min_amplitudes_per_thread;
+        if (dm_team_scope) dm_team_scope->fill_report(result.execution, options.min_amplitudes_per_thread);
+        if (placement)
+            placement->fill_report(result.execution, options.min_amplitudes_per_thread > 0,
+                                   !options.threading_costs.unset());
 
     } catch (...) {
         // The failure path, as in the statevector backend: what the run had
@@ -1405,7 +2092,12 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 // failed the run; the run's own failure is what the caller
                 // must see.
             }
-            if (dm_slot) {
+            if (adopted_state) {
+                // A shot loop's failing shot: its matrix is the record's,
+                // whichever thread held it.
+                state = std::move(*adopted_state);
+                dm_slot.reset();
+            } else if (dm_slot) {
                 state = std::move(*dm_slot);
                 dm_slot.reset();
             }

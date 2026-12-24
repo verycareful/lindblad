@@ -30,6 +30,9 @@ struct BackendResult {
     double simulation_time_seconds = 0.0;
     std::string backend_name;
     int shots = 0;
+    // The report of the simulator the run reached (ExecutionReport in
+    // types.hpp).
+    ExecutionReport execution;
 };
 
 // =============================================================================
@@ -51,9 +54,60 @@ public:
         // The most OpenMP threads the run may use on whichever backend it
         // reaches; 0 leaves OpenMP's own choice. Restored on return.
         int max_parallel_threads = 0;
+        // How a pass over the state chooses its threads, on the statevector and
+        // density-matrix backends (the others have no threaded passes of this
+        // kind); see StatevectorSimulator::Options::min_amplitudes_per_thread
+        // and DensityMatrixSimulator::Options::min_amplitudes_per_thread. 0 is
+        // automatic.
+        std::size_t min_amplitudes_per_thread = 0;
+        // Whether the statevector and density-matrix backends place their
+        // teams' threads on L3 domains; see StatevectorSimulator::Options::
+        // thread_placement.
+        ThreadPlacement thread_placement = ThreadPlacement::Auto;
+        // Whether the backend the run reaches settles its automatic teams per
+        // circuit: the gates' on the statevector and density-matrix backends,
+        // the one that samples a finished state on the density-matrix, Clifford
+        // and MPS backends. See TeamSettling in types.hpp.
+        TeamSettling team_settling = TeamSettling::Auto;
+        // The costs the automatic teams are decided from, on whichever backend
+        // the run reaches: the passes' and the shots' on the statevector and
+        // density-matrix backends, the shots' on Clifford and MPS. Default
+        // constructed, each measures what it needs; see StatevectorSimulator::
+        // Options::threading_costs.
+        ThreadingCosts threading_costs;
         // The memory cap, passed to whichever backend the run reaches; see
         // StatevectorSimulator::Options::max_memory_mb. 0 is automatic.
         uint64_t max_memory_mb = 0;
+        // How many threads a run sampled shot by shot runs its shots on, and
+        // how they share max_memory_mb, on whichever backend the run reaches;
+        // see StatevectorSimulator::Options::max_parallel_shots and
+        // ShotMemory in types.hpp. 0 is automatic; negative is refused.
+        int max_parallel_shots = 0;
+        ShotMemory shot_memory = ShotMemory::Shrink;
+        // On the statevector, density-matrix and Clifford backends; see
+        // StatevectorSimulator::Options::shot_team_min_cached_states. 0 is
+        // automatic. The MPS backend does not consult it: its shots are
+        // compute-bound and it has no threaded kernels to trade a team against.
+        std::size_t shot_team_min_cached_states = 0;
+        // How the run's counts are kept, on whichever backend the run reaches;
+        // see ShotCounting in types.hpp and StatevectorSimulator::Options::
+        // shot_counting_distinct_fraction.
+        ShotCounting shot_counting = ShotCounting::Auto;
+        double shot_counting_distinct_fraction = 0.0;
+        // Whether a per-shot run keeps a snapshot of the stretch its shots
+        // share, on whichever backend the run reaches; see PrefixReuse in
+        // types.hpp.
+        PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+        // The statevector backend's gate fusion; see the options of the same
+        // names in StatevectorSimulator::Options. Setting fusion_costs fixes
+        // the fusion plan, so that a seeded run repeats the same bits in every
+        // process.
+        bool fusion_enable = true;
+        int fusion_threshold = 0;
+        int fusion_max_qubit = 5;
+        StatevectorSimulator::FusionCosts fusion_costs;
+        StatevectorSimulator::FusionCalibration fusion_calibration =
+            StatevectorSimulator::FusionCalibration::Hybrid;
         int mps_bond_dim = 64;
         // Passed to the backend the run reaches: the statevector limit (30
         // qubits under Enforce, 59 under Lift) and the MPS dense-fallback limit

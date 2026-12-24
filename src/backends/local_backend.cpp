@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/backends/local_backend.hpp"
+#include "lindblad/detail/shot_loop.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/simulators/clifford_sim.hpp"
@@ -15,6 +16,38 @@
 
 namespace lindblad {
 namespace backends {
+
+namespace {
+
+// The options every simulator has.
+template <class Options>
+void set_shared_options(Options& options, const LocalBackend::Config& config) {
+    options.max_parallel_threads = config.max_parallel_threads;
+    options.threading_costs = config.threading_costs;
+    options.team_settling = config.team_settling;
+    options.max_memory_mb = config.max_memory_mb;
+    options.prefix_reuse = config.prefix_reuse;
+    options.max_parallel_shots = config.max_parallel_shots;
+    options.shot_memory = config.shot_memory;
+    options.shot_counting = config.shot_counting;
+    options.shot_counting_distinct_fraction = config.shot_counting_distinct_fraction;
+}
+
+// The options of a simulator whose gates run across threads.
+template <class Options>
+void set_team_options(Options& options, const LocalBackend::Config& config) {
+    options.min_amplitudes_per_thread = config.min_amplitudes_per_thread;
+    options.thread_placement = config.thread_placement;
+}
+
+template <class SimulatorResult>
+void take_result(BackendResult& out, SimulatorResult&& from) {
+    out.counts = std::move(from.counts);
+    out.simulation_time_seconds = from.simulation_time_seconds;
+    out.execution = std::move(from.execution);
+}
+
+}  // namespace
 
 BackendResult LocalBackend::run(
     const QuantumCircuit& circuit,
@@ -33,6 +66,10 @@ BackendResult LocalBackend::run(
     // max_parallel_threads; the caller's own setting is back on return.
     const detail::ScopedThreadCap threads(config.max_parallel_threads,
                                           "LocalBackend::run");
+    detail::check_require(config.max_parallel_shots >= 0, "LocalBackend::run",
+                          "Config::max_parallel_shots must be >= 0 (0 = automatic, 1 = "
+                          "serial), got " + std::to_string(config.max_parallel_shots));
+    detail::check_shot_counting("LocalBackend::run", config.shot_counting_distinct_fraction);
     // Auto-select simulator
     SimType sim_type = config.simulator;
     if (sim_type == SimType::AUTO) {
@@ -50,35 +87,38 @@ BackendResult LocalBackend::run(
     switch (sim_type) {
         case SimType::STATEVECTOR: {
             StatevectorSimulator sim;
-            sim.options.max_memory_mb = config.max_memory_mb;
+            set_shared_options(sim.options, config);
+            set_team_options(sim.options, config);
+            sim.options.shot_team_min_cached_states = config.shot_team_min_cached_states;
             sim.options.qubit_limit = config.qubit_limit;
-            auto sv_result = sim.run(circuit, shots, seed);
-            result.counts = std::move(sv_result.counts);
-            result.simulation_time_seconds = sv_result.simulation_time_seconds;
+            sim.options.fusion_enable = config.fusion_enable;
+            sim.options.fusion_threshold = config.fusion_threshold;
+            sim.options.fusion_max_qubit = config.fusion_max_qubit;
+            sim.options.fusion_costs = config.fusion_costs;
+            sim.options.fusion_calibration = config.fusion_calibration;
+            take_result(result, sim.run(circuit, shots, seed));
             break;
         }
         case SimType::DENSITY_MATRIX: {
             DensityMatrixSimulator sim;
-            sim.options.max_memory_mb = config.max_memory_mb;
-            auto dm_result = sim.run(circuit, noise_model, shots, seed);
-            result.counts = std::move(dm_result.counts);
-            result.simulation_time_seconds = dm_result.simulation_time_seconds;
+            set_shared_options(sim.options, config);
+            set_team_options(sim.options, config);
+            sim.options.shot_team_min_cached_states = config.shot_team_min_cached_states;
+            take_result(result, sim.run(circuit, noise_model, shots, seed));
             break;
         }
         case SimType::CLIFFORD: {
             CliffordSimulator sim;
-            sim.options.max_memory_mb = config.max_memory_mb;
-            auto cliff_result = sim.run(circuit, shots, seed);
-            result.counts = std::move(cliff_result.counts);
+            set_shared_options(sim.options, config);
+            sim.options.shot_team_min_cached_states = config.shot_team_min_cached_states;
+            take_result(result, sim.run(circuit, shots, seed));
             break;
         }
         case SimType::MPS: {
             MPSSimulator sim;
-            sim.qubit_limit = config.qubit_limit;
-            sim.max_memory_mb = config.max_memory_mb;
-            auto mps_result = sim.run(circuit, config.mps_bond_dim, shots, seed);
-            result.counts = std::move(mps_result.counts);
-            result.simulation_time_seconds = mps_result.simulation_time_seconds;
+            set_shared_options(sim.options, config);
+            sim.options.qubit_limit = config.qubit_limit;
+            take_result(result, sim.run(circuit, config.mps_bond_dim, shots, seed));
             break;
         }
         default:

@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lindblad/observation.hpp"
+#include "lindblad/shot_rng.hpp"
 #include "lindblad/types.hpp"
 #include "lindblad/validation.hpp"
 #include "lindblad/detail/fidelity_ledger.hpp"
@@ -405,6 +406,10 @@ public:
     // non-finite, is refused with std::runtime_error before the draw, so `rng`
     // is left as it was.
     int measure_qubit(int qubit, std::mt19937_64& rng);
+    // The same measurement drawing from a shot stream (ShotRng); this is the
+    // overload a run's shots use, so a shot's outcome depends on its stream
+    // alone.
+    int measure_qubit(int qubit, ShotRng& rng);
 
     // Sequential measurement: sample a full bitstring respecting correlations,
     // and collapse the chain onto it. The centre moves to qubit 0, then each
@@ -414,6 +419,8 @@ public:
     // fidelity figures become empty. A chain with no norm is refused, as by
     // measure_qubit, before the first draw.
     std::string measure_sequential(std::mt19937_64& rng);
+    // The same sampling drawing from a shot stream.
+    std::string measure_sequential(ShotRng& rng);
 
     // Convert to exact statevector (expensive, for small N only)
     Statevector to_statevector() const;
@@ -447,6 +454,13 @@ private:
     friend struct detail::MPSDispatch;
     // The failed-run state file writes and rebuilds the chain's storage.
     friend struct detail::StateFileAccess;
+
+    // measure_qubit and measure_sequential for either engine. Defined, and
+    // instantiated for both, in the source file only.
+    template <class Engine>
+    int measure_qubit_with(int qubit, Engine& rng);
+    template <class Engine>
+    std::string measure_sequential_with(Engine& rng);
 
     std::vector<MPSTensor> tensors_;
     // The open span; see the class comment. {0, -1} when there are no sites.
@@ -544,29 +558,99 @@ private:
 
 class MPSSimulator {
 public:
-    // Factorisation every bond split of a run uses, whether a rejected one may
-    // be rescued, and which splits first move the orthogonality centre onto
-    // their block, all copied onto every chain this simulator builds. Without
-    // them the choices are reachable only by driving MPSState directly, since
-    // run() constructs its own chain and a chain built inside a call cannot be
-    // configured from outside it. Meaning of each: MPSState::svd_method,
-    // MPSState::svd_rejection, MPSState::svd_accept_gram, MPSState::svd_report,
-    // MPSState::canonical_form, MPSState::unchecked_gates and
-    // MPSState::qubit_limit.
-    SVDMethod svd_method = SVDMethod::BDC;
-    SvdRejection svd_rejection = SvdRejection::Fix;
-    bool svd_accept_gram = false;
-    SvdReport svd_report = SvdReport::Warn;
-    CanonicalForm canonical_form = CanonicalForm::Always;
-    UncheckedGates unchecked_gates = UncheckedGates::Track;
-    QubitLimit qubit_limit = QubitLimit::Enforce;
-    // The most memory a run may use, in MiB (2^20 bytes). 0, the default, is
-    // automatic: the memory this machine reports available, or
-    // FALLBACK_MEMORY_CAP_MB when it gives no coherent reading. NO_MEMORY_CAP
-    // means no cap. An MPS run has no fixed footprint to refuse up front; the
-    // cap is the budget every two-site update, dense fallback and observer
-    // copy is checked against before it allocates.
-    uint64_t max_memory_mb = 0;
+    struct Options {
+        // Factorisation every bond split of a run uses, whether a rejected one may
+        // be rescued, and which splits first move the orthogonality centre onto
+        // their block, all copied onto every chain this simulator builds. Without
+        // them the choices are reachable only by driving MPSState directly, since
+        // run() constructs its own chain and a chain built inside a call cannot be
+        // configured from outside it. Meaning of each: MPSState::svd_method,
+        // MPSState::svd_rejection, MPSState::svd_accept_gram, MPSState::svd_report,
+        // MPSState::canonical_form, MPSState::unchecked_gates and
+        // MPSState::qubit_limit.
+        SVDMethod svd_method = SVDMethod::BDC;
+        SvdRejection svd_rejection = SvdRejection::Fix;
+        bool svd_accept_gram = false;
+        SvdReport svd_report = SvdReport::Warn;
+        CanonicalForm canonical_form = CanonicalForm::Always;
+        UncheckedGates unchecked_gates = UncheckedGates::Track;
+        QubitLimit qubit_limit = QubitLimit::Enforce;
+        // The most OpenMP threads the run may use; 0 leaves OpenMP's own choice
+        // (OMP_NUM_THREADS, else every core). A chain's gates run on one
+        // thread, so what it caps is the shot loops, a named
+        // max_parallel_shots included. The caller's setting is restored when
+        // the call returns. Negative values are refused.
+        int max_parallel_threads = 0;
+        // The threading costs an automatic shot team is sized from, in place
+        // of measuring this machine's: set it from StatevectorSimulator::
+        // measured_threading_costs (or by hand) to fix the decision. A set
+        // value that is not coherent is refused before the first gate (see
+        // ThreadingCosts in types.hpp).
+        ThreadingCosts threading_costs;
+        // The most memory a run may use, in MiB (2^20 bytes). 0, the default, is
+        // automatic: the memory this machine reports available, or
+        // FALLBACK_MEMORY_CAP_MB when it gives no coherent reading. NO_MEMORY_CAP
+        // means no cap. An MPS run has no fixed footprint to refuse up front; the
+        // cap is the budget every two-site update, dense fallback and observer
+        // copy is checked against before it allocates.
+        uint64_t max_memory_mb = 0;
+        // Whether a per-shot run evolves the stretch before its first MEASURE,
+        // RESET or conditioned instruction once, into a chain every shot
+        // copies; see PrefixReuse in types.hpp. A chain is small beside the
+        // gates it saves, so Hardware and Manual both take it.
+        PrefixReuse prefix_reuse = PrefixReuse::Hardware;
+
+        // How many threads a run's shots run on: 0, the default, is automatic;
+        // 1 is serial; k >= 2 is at most k, never more than the run has chunks of
+        // shots nor than max_parallel_threads allows. It covers the two loops a run walks shot by shot:
+        //   - Trajectories (mid-circuit measurement, feedforward, reset): every
+        //     shot evolves a chain of its own. How large a chain grows is not known
+        //     before the shots run, but it is bounded: no bond is wider than
+        //     max_bond_dim nor than the two halves of the register can carry. A
+        //     shot thread is sized for the widest chain that allows plus its
+        //     largest transient (one two-site update, or the dense fallback when
+        //     the shot's gates take it), and shot_memory decides how those bounds
+        //     meet max_memory_mb. A run that fits on one thread is never refused
+        //     because of the team.
+        //   - Sequential sampling of a terminal circuit: the final chain is built
+        //     once and read by every thread, which holds only three vectors of the
+        //     bond dimension.
+        // Automatic sizes the team from the work (shots times the arithmetic of a
+        // shot), as a gate kernel's threads are sized, and applies no cache test:
+        // an MPS shot is compute-bound and there are no threaded kernels to trade
+        // a shot team against. That is why there is no
+        // shot_team_min_cached_states here. A run called from inside a parallel
+        // region, or with an observer attached that cannot be cloned (see
+        // Observer::clone), runs its trajectories on one thread; sampling a
+        // terminal circuit fires no observer and is not held to one. Seeded
+        // counts, the returned chain's tensors and profile tallies (but not
+        // svd_time_ns, a clock reading) and a failed run's record are the same
+        // whatever the team. Negative values are refused.
+        int max_parallel_shots = 0;
+        // Whether the automatic team that samples a terminal circuit's final
+        // state is settled per circuit on the circuit's own runs (TeamSettling in
+        // types.hpp). Auto, the default, and FirstCall time each candidate team
+        // on the runs as they come and keep the fastest; Off keeps the modelled
+        // team; Adaptive is Auto, with a settled circuit's team searched again
+        // from time to time, for a process that shares its machine. Counts are the
+        // same either way. Applies where max_parallel_shots is 0 and
+        // threading_costs unset; a run whose shots each evolve a state of
+        // their own takes the modelled team.
+        TeamSettling team_settling = TeamSettling::Auto;
+        // How the shot threads share the memory cap; see ShotMemory in types.hpp.
+        ShotMemory shot_memory = ShotMemory::Shrink;
+        // How a run sampled shot by shot keeps its counts, and the Auto mode's
+        // cutoff (0 = SHOT_COUNTING_DISTINCT_FRACTION, else in (0, 1]; other
+        // values are refused); see ShotCounting in types.hpp. Counts are the same
+        // in every mode.
+        ShotCounting shot_counting = ShotCounting::Auto;
+        double shot_counting_distinct_fraction = 0.0;
+    };
+
+    Options options;
+
+    MPSSimulator() = default;
+    explicit MPSSimulator(const Options& opts) : options(opts) {}
 
     struct Result {
         MPSState final_state;
@@ -576,6 +660,12 @@ public:
         // Whatever the run's labelled observers collected. Empty unless the
         // RunPlan attached observers carrying labels.
         ObservationBundle observations;
+
+        // What the run was given and what it decided (ExecutionReport in
+        // types.hpp): the thread limit and, for a run sampled shot by shot, its
+        // shot team. A chain's gates run on one thread, so team_rule is None
+        // and kernel_teams empty. Filled on every run.
+        ExecutionReport execution;
 
         Result(int n) : final_state(n) {}
         Result(Result&&) = default;

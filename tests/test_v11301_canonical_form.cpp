@@ -206,7 +206,7 @@ private:
 
 TEST(V11301CanonicalForm, EveryTypeDefaultsToAlways) {
     EXPECT_EQ(MPSState(3).canonical_form, CanonicalForm::Always);
-    EXPECT_EQ(MPSSimulator{}.canonical_form, CanonicalForm::Always);
+    EXPECT_EQ(MPSSimulator{}.options.canonical_form, CanonicalForm::Always);
     EXPECT_EQ(QuditMPS(3, 3).canonical_form, CanonicalForm::Always);
     EXPECT_EQ(QuditMPS(QuditStatevector(3, 3)).canonical_form, CanonicalForm::Always);
 
@@ -224,11 +224,11 @@ TEST(V11301CanonicalForm, TheSimulatorCopiesItsSettingsOntoEveryChainItBuilds) {
     // carry. A chain supplied as an MPS is the one exception: it brings its
     // own settings, bond cap included.
     MPSSimulator sim;
-    sim.canonical_form = CanonicalForm::Auto;
-    sim.svd_method = SVDMethod::EigenBDC;
-    sim.svd_rejection = SvdRejection::Throw;
-    sim.svd_accept_gram = true;
-    sim.svd_report = SvdReport::Silent;
+    sim.options.canonical_form = CanonicalForm::Auto;
+    sim.options.svd_method = SVDMethod::EigenBDC;
+    sim.options.svd_rejection = SvdRejection::Throw;
+    sim.options.svd_accept_gram = true;
+    sim.options.svd_report = SvdReport::Silent;
     constexpr int kCap = 6;
 
     const auto expect_sim_settings = [&](const MPSState& s, const char* route) {
@@ -634,7 +634,7 @@ TEST(V11301CanonicalForm, ARunWithMidCircuitCollapseReturnsACanonicalChain) {
     for (CanonicalForm form : {CanonicalForm::Always, CanonicalForm::Auto}) {
         SCOPED_TRACE(to_string(form));
         MPSSimulator sim;
-        sim.canonical_form = form;
+        sim.options.canonical_form = form;
         const auto one = sim.run(qc, 8, 0, 131);
         EXPECT_TRUE(is_canonical(one.final_state)) << "single trajectory";
         const auto shots = sim.run(qc, 8, 16, 131);
@@ -881,7 +881,7 @@ TEST(V11301CanonicalForm, AutoAndAlwaysAgreeInTheExactRegime) {
     for (int i = 0; i < 2; ++i) {
         SCOPED_TRACE(to_string(forms[i]));
         MPSSimulator sim;
-        sim.canonical_form = forms[i];
+        sim.options.canonical_form = forms[i];
         const MPSState s = sim.run(qc, 1 << (n / 2), 0, 17).final_state;
         got[i] = v11301::dense(s);
         splits[i] = s.svd_call_count();
@@ -913,7 +913,7 @@ TEST(V11301CanonicalForm, AutoKeepsWiderBondsOnTheMeasuredBrickwork) {
     for (int i = 0; i < 2; ++i) {
         SCOPED_TRACE(to_string(forms[i]));
         MPSSimulator sim;
-        sim.canonical_form = forms[i];
+        sim.options.canonical_form = forms[i];
         const MPSState s = sim.run(qc, 1 << (n / 2), 0, 17).final_state;
         widest[i] = s.current_max_bond_dim();
         EXPECT_GE(v11301::fidelity(v11301::dense(s), want),
