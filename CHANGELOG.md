@@ -4,6 +4,296 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.32.0] - 2026-12-24
+
+A run with no settings now picks its own threads, thread placement, gate fusion
+and shot parallelism by timing the machine it runs on, on all four qubit
+simulators. Until now a statevector gate used more than one thread only from 20
+qubits, no simulator ran shots in parallel (#111), an observer could be called
+from one thread only (#114), and a statevector run needed memory for two full
+states. The gate kernels are rewritten, seeded counts no longer depend on the
+thread count, and two-qubit gates on 31 or more qubits act again (#133). The
+release is breaking: seeded counts change once, and the settings of
+`MPSSimulator` move into its `options`. Eight tests ship red, listed under Known
+red. Closes #106, #111, #114 and #133.
+
+Default settings on both sides, against 1.1.31.3, over the 53 rows of the
+comparison benchmark (Ryzen 9 7900X, CachyOS Linux, Clang with `-march=native`,
+OpenMP wait policy unset, medians of 5 repetitions):
+
+| Area | Run time |
+|---|---|
+| Statevector | 1.3x to 32x faster; QFT at 10 qubits level |
+| Density matrix | 1.3x to 16x faster |
+| Estimator | 1.3x to 12x faster |
+| MPS | 1.04x to 1.6x faster |
+| Transpiler | level |
+| Clifford, 160 qubits | 1.4x faster |
+| Clifford, 20 to 80 qubits | about 10 to 25 percent slower, about 0.01 ms a run |
+
+The two versions were measured 11 weeks apart, so a difference of a few percent
+means nothing. Every other timing in this entry is from the same machine, on 24
+threads unless it says otherwise. The machine has two L3 caches of 32 MiB, each
+shared by six cores.
+
+### Added
+
+- **Shots run across threads on all four simulators** (#111), for circuits
+  whose shots are walked one by one (mid-circuit measurement, feedforward,
+  reset) and for the terminal sampling of the Clifford, density-matrix and MPS
+  simulators. The options are the same on each simulator's `Options` and on
+  `LocalBackend::Config`:
+  - `max_parallel_shots`: 0 chooses the team, 1 keeps shots serial, k allows at
+    most k threads;
+  - `shot_memory` (`ShotMemory`): how the threads' states meet the memory cap.
+    `Shrink`, the default, uses as many threads as fit and never refuses a run
+    that fits on one. `FixedShare`, `SerialIfShort` and `Exact` are the others;
+  - `shot_team_min_cached_states`: how many states must fit one L3 cache before
+    an automatic run gives each thread a shot of its own (0 means 8). MPS does
+    not have it: its gates have no threaded kernels for a shot team to compete
+    with.
+
+  Against shots run one after another, circuits with a mid-circuit measurement
+  run 9.6x to 14x faster on the statevector (8 to 12 qubits), 12x to 13x on the
+  density matrix (3 to 7 qubits), 11x to 12x on Clifford (20 to 500 qubits) and
+  3.2x to 7.8x on MPS at 32 shots. MPS terminal sampling gains up to 3.3x.
+
+- **Split shot loops.** A state too large for one shot per thread can still fit
+  one L3 cache. The statevector and density-matrix simulators then walk a few
+  shots side by side, each on a kernel team inside one L3 domain, when that is
+  timed faster. A circuit with one mid-circuit measurement takes 69.6 ms at 19
+  qubits, against 172.6 one shot at a time, and 79.4 against 130.7 at 20.
+
+- **Observers follow the shot loop** (#114), through two new virtual functions,
+  `Observer::clone()` and `Observer::merge()`. Each chunk of shots fires into its
+  own clone and the clones are merged in shot order, so the results are those of
+  a run on one thread. A failed run keeps the same record on every team.
+  - Every built-in observer clones except `StateObserver`, whose kept states are
+    charged to the memory cap in shot order.
+  - `StateObserver`, `CallbackObserver`, and an observer of your own without
+    `clone()` keep the run on one thread. So does a class derived from a built-in
+    observer that inherits its `clone()`: a clone of another class counts as
+    declining, because the overrides would not run. Return your own class from
+    `clone()` to use a team.
+
+  Watched runs against one thread: statevector at 14 qubits 51x, density matrix
+  at 8 qubits 12x, Clifford at 100 qubits 12x, MPS at 14 qubits 13x.
+
+- **Automatic teams**, the default on the statevector and density-matrix
+  simulators. The first run at a new state size times a mix of passes at several
+  team sizes and keeps the fastest for the process. `min_amplitudes_per_thread`
+  above 0 replaces the timing with a fixed amount of work per thread, and
+  `max_parallel_threads`, now on every simulator, caps the threads. A
+  `DensityMatrix` used without a simulator keeps the previous rule.
+
+- **`team_settling`** (`TeamSettling`). The timed mix is not the circuit, so a
+  circuit that runs often is settled on its own passes:
+  - `Auto`, the default, settles a circuit once its runs have taken as long as
+    settling is expected to cost;
+  - `FirstCall` settles at the first run, so every run in the process repeats the
+    same bits;
+  - `Off` keeps the first timing's team;
+  - `Adaptive` weighs a settled circuit again from time to time, for a
+    long-lived process on a shared machine.
+
+  Circuits are recognised by structure without their angles, so a variational
+  loop settles once. On Clifford and MPS the option governs the team that samples
+  a finished state. Over 27 terminal-sampling circuits the settled team is within
+  15 percent of the best team named by hand on all, and within 5 on most.
+
+- **`thread_placement`** (`ThreadPlacement::Auto`, `None`). On Linux, a team of
+  the statevector or density-matrix simulator is bound to processors while it
+  runs, packed into the fewest L3 domains or spread over them, whichever is timed
+  faster, one thread to a core before any core gets a second. A team whose
+  processor another program is using moves to another L3 domain or is unbound: a
+  14-qubit QFT beside one busy core takes 0.18 ms, against 3.33 when it stays.
+  `OMP_PLACES` and `OMP_PROC_BIND` are left in charge when set, and nothing is
+  placed on a machine with one L3 domain.
+
+- **`Result::execution`** (`ExecutionReport`) on every simulator and on
+  `BackendResult`: the threads available, the teams each kind of pass got, the
+  placement and the settling, each with the reason when it did not apply, and how
+  the shots were divided.
+
+- **`ThreadingCosts`**: what starting a team and running a pass cost at a handful
+  of team sizes. `StatevectorSimulator::measured_threading_costs()` returns them,
+  and `Options::threading_costs`, on every simulator, makes a run decide from a
+  fixed set instead of timing anything. A first set takes about 40 ms to measure
+  and is kept for the process. With threads bound, starting a team costs 0.08 us
+  for one thread and 1.1 us for 24. Unbound, 24 threads cost 1.4 to 56 us,
+  depending on where the operating system puts them.
+
+- **`fusion_costs` and `fusion_calibration`** on the statevector simulator.
+  `fusion_costs` fixes the figures fusion decides from, and with them the plan.
+  `StatevectorSimulator::measured_fusion_costs()` returns the ones a run would
+  measure.
+
+- **`shot_counting`** (`ShotCounting::Auto`, `Packed`, `PackedPerChunk`,
+  `Strings`) and `shot_counting_distinct_fraction`. Registers of up to 64
+  classical bits can be counted under integers, with the bitstrings built once
+  per distinct outcome. The counts are the same in every mode.
+  - `Auto` is within 5 percent of the fastest mode on 54 of 56 measured pairs of
+    circuit and team, and speeds up Clifford terminal sampling by 1.2x to 1.8x.
+  - On a team, `Auto` misjudges a run that repeats a few thousand outcomes: 10^5
+    shots with 2413 distinct outcomes take 11.8 ms, against 9.2 under `Packed`.
+    Set `Packed` for such a run.
+  - It does little for circuits whose shots are walked one by one. There, drawing
+    and counting outcomes is at most 2 percent of a statevector run, so I added
+    no separate integer-keyed path for them.
+
+- **`ShotRng`** (`shot_rng.hpp`), the xoshiro256** generator the shot loops use.
+  `StabilizerState::measure`, `MPSState::measure_qubit` and
+  `MPSState::measure_sequential` accept it.
+
+- **Processor topology in `hw`**: `available_threads()`, `llc_instances()`,
+  `llc_domains()`, `llc_domain_bytes()`, `core_processors()`,
+  `physical_cores()`, `smt_width()`, `threads_per_llc()`, `processor_ratings()`
+  and `page_bytes()`. `threads_per_llc()` honours the affinity mask, and the
+  OpenMP place list when threads are bound. A reading that is not available is 0
+  or empty. The Windows and macOS code for these is written but untested.
+
+- **`record_phase_times`** on the statevector simulator fills
+  `Result::phase_times` with the setup, fusion, evolution, sampling and final
+  copy times. `CliffordSimulator::Result` gains
+  `simulation_time_seconds`.
+
+- **`LocalBackend::Config` forwards the new options**, and also `prefix_reuse`
+  and the fusion options, which it did not pass on before. `prefix_reuse` is now
+  an option of the Clifford and MPS simulators too.
+
+- **`bench_sv_kernels`, `bench_sv_phases` and `tools/bench_ab.py`**: timings per
+  gate and qubit position, timings per phase, and an interleaved comparison of
+  two builds against a noise floor.
+
+### Changed
+
+- **Breaking: seeded counts differ from 1.1.31.3** on every path that draws shot
+  by shot, and so does the final state of a Clifford run of zero shots. They no
+  longer depend on the number of threads. A seed reproduces a run within one
+  release, not across releases. The QAOA, VQE and MA-QAOA pages no longer ask for
+  `OMP_NUM_THREADS` to be pinned.
+
+- **Breaking: the settings of `MPSSimulator` are members of its `options`**, as
+  on the other simulators: `sim.svd_method` is now `sim.options.svd_method`.
+
+- **Breaking: a statevector run is budgeted for one state.** A run returns its
+  working state instead of a copy, so `max_memory_mb` counts one state and the
+  sampler's arrays. One more qubit fits under the same cap, a run between one and
+  two states over the old limit is admitted, and a refusal names the smaller
+  figure.
+
+- **Statevector gates** divide their work evenly whichever qubit they act on, use
+  threads from about 12 qubits instead of 20, and work on eight groups of
+  amplitudes at a time. On one thread at 18 qubits, H on a low qubit is 3.2x
+  faster and U3 4x. Unitaries on up to six qubits are vectorised, measurements and
+  resets run on every thread at every qubit (6.4x to 6.8x faster at 18 to 22
+  qubits), and arrays of a page or more are aligned to pages. Freed amplitude
+  arrays are kept for the next state, never more than the L3 caches hold together.
+
+- **Gate fusion is decided by measured cost at every size**, not from a state size
+  upwards. A block forms only where the passes it saves cost more than composing
+  it.
+
+- **Sampling a statevector no longer builds a cumulative array** (#106).
+  `Statevector::sample_counts` allocated 8 * 2^n bytes on every call. A two-level
+  sampler now sums blocks of amplitudes and searches those, and gives the same
+  counts for a seed on any number of threads. At 26 qubits sampling takes 18 ms
+  instead of 127, and handing over the final state 16 ms
+  instead of 117.
+
+- **Expectation values take one sweep per X mask**, so XX and YY on the same
+  qubits share a sweep. Heisenberg chains evaluate 3.5x to 3.9x faster and all-ZZ
+  operators 7.4x to 7.8x.
+
+- **Density-matrix gates and channels** work on four groups of entries at a time
+  in registers. This change alone took a noiseless 8-qubit circuit from 1.22 to
+  0.47 ms, and on one thread a noise channel takes a quarter to a tenth of the
+  time.
+
+- **The last bits of some results differ from 1.1.31.3**: norms, inner products,
+  expectation values and gate results that round differently in the new kernels.
+  Sums now give the same bits on any number of threads.
+
+- **The comparison benchmark runs both engines with `OMP_WAIT_POLICY=passive`**
+  and records it. By default LLVM's OpenMP runtime keeps idle threads spinning for
+  200 ms after a parallel region, which slows a single-threaded stretch that
+  follows.
+
+### Fixed
+
+- **Two-qubit gates and expectation values from 31 qubits under
+  `QubitLimit::Lift`** (#133). The loops narrowed the number of amplitudes to
+  `int`, so the two-qubit gates left the state untouched and
+  `SparsePauliOp::expectation_value` returned 0, with no error. The same defect
+  hit CCX, CCZ, CSWAP and RCCX from 34 qubits, unitaries whose register has 31 or
+  more qubits besides their targets, and the measurement of qubit 0 from 32,
+  which threw. Every loop now counts in 64 bits.
+
+- **A seeded statevector run of 20 or more qubits could differ from one run to the
+  next.** The sums behind a measurement left the order of addition to the OpenMP
+  runtime, and an outcome is drawn against such a sum. The order is now fixed.
+
+- **Running out of memory inside a density-matrix gate ended the program.** The
+  buffers were allocated inside the parallel region, where an exception cannot
+  leave. They are now on the stack, or allocated before the region starts.
+
+### Known red
+
+Eight tests fail on purpose. Each pins behaviour this release changes, and the
+test release that follows corrects them:
+
+- Five pin the two-state memory budget:
+  `V11302MemoryBudget.AStatevectorRunCountsTwoStates`,
+  `V11302MemoryBudget.TheLocalBackendPassesTheCapThrough`,
+  `V11311MemoryCap.ZeroIsTheMachinesReadingAndARunOverItIsRefused`,
+  `V11311QubitLimit.LiftingAdmitsTheWidthAndTheMemoryCheckStillRefuses` and
+  `V11311QubitLimit.TheLocalBackendFollowsAndPassesItsLimitAndCap`.
+- Two expect fusion to merge a circuit where merging now costs more:
+  `V11261Knobs.KeepBindsAnchorsToTheFusedCircuit` and
+  `V11261Knobs.ALabelFusionAbsorbedFailsTheRunUnderKeep`.
+- One lists the options of the simulators:
+  `V11311FailedRun.TheRecordNamesEveryOptionOfTheRunAndOfThePlan`.
+
+### Known behaviour
+
+- **The first run at a new state size is slower**, because it times the teams: a
+  few tenths of a second at most sizes and about one second at 22 qubits.
+  Settling a circuit takes about 0.7 s at 13 to 18 qubits and about 10 s at 26.
+  The figures are kept for the process, not between processes.
+- **The last bits of a final state can differ between processes and thread
+  counts**, because the fusion plan follows measured costs. Set `fusion_costs`, or
+  turn fusion off, to fix them.
+- **OpenMP's worker threads stay where the last placed run bound them**, so a
+  parallel region of your own finds them there. `ThreadPlacement::None` or
+  `OMP_PROC_BIND` avoids it.
+- **Small Clifford circuits are slower than in 1.1.31.3** (20 to 80 qubits, in the
+  table above). On one thread they are within 5 percent, so the loss is in the
+  automatic threading.
+- **No gate has been run on a 31-qubit state**, which takes 32 GiB. The loops
+  behind #133 were checked with bodies that only count their iterations, up to 45
+  qubits.
+- This release adds no tests. Those for the new code come in the test release
+  that follows.
+
+### Results
+
+Six configurations, every leg failing exactly the eight tests listed under Known
+red and nothing else (CachyOS Linux, native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 3660 | 3642 | 10 | 8 | 21.5 s |
+| Clang 23.1.7 | native | harvest | 3660 | 3649 | 3 | 8 | 21.5 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 3660 | 3649 | 3 | 8 | 20.6 s |
+| GCC 14.3.1 | native | harvest | 3660 | 3649 | 3 | 8 | 24.0 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 3660 | 3649 | 3 | 8 | 25.4 s |
+| Clang 20.1.8 | native | harvest | 3660 | 3649 | 3 | 8 | 22.6 s |
+
+3660 tests across 353 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run. The Python tool suites
+pass: 66 tests (5 skipped) and the 5 histogram tests.
+
 ## [1.1.31.3] - 2026-10-04
 
 The patch for the two failures of 1.1.31.2's CI run, the first run to cover
