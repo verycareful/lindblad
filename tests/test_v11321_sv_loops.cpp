@@ -26,12 +26,12 @@
 #include "v11321_lane_checks.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <random>
 #include <utility>
@@ -60,6 +60,12 @@ class Ranges {
 public:
     void add(std::size_t begin, std::size_t len) {
         const std::lock_guard<std::mutex> lock(mutex_);
+        // A bound that wrapped can leave a loop with no end, and nothing can
+        // leave a parallel region early: the process stops here instead.
+        if (ranges_.size() == kMostCalls) {
+            std::fputs("a loop called its body without end\n", stderr);
+            std::abort();
+        }
         ranges_.push_back({begin, len});
     }
 
@@ -86,6 +92,9 @@ public:
     }
 
 private:
+    // Far above the calls any loop here makes.
+    static constexpr std::size_t kMostCalls = std::size_t{1} << 20;
+
     std::mutex mutex_;
     std::vector<std::pair<std::size_t, std::size_t>> ranges_;
 };

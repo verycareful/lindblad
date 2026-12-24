@@ -450,6 +450,9 @@ TEST(V11321Fusion, AModelRunAndAGrainRunKeepTheirOwnCosts) {
 
     Options modelled;
     modelled.fusion_threshold = 2;  // measures without weighing whether it pays
+    // Every width measured_fusion_costs() gives, so that nothing is left to add
+    // to an entry the two should not share.
+    modelled.fusion_max_qubit = static_cast<int>(std::size(FusionCosts{}.dense));
     (void)run(modelled, mergeable(kQubits));
 
     const auto seconds = [] {

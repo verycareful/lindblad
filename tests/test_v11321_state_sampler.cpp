@@ -59,14 +59,13 @@ struct Weights {
     double total() const { return running.back(); }
     double weight(std::size_t i) const { return re[i] * re[i] + im[i] * im[i]; }
 
-    // The first outcome whose running sum is above u times the total; where
-    // rounding takes that product up to the total, the last one that can occur.
+    // The first outcome whose running sum is above u times the total. There is
+    // one for every u below 1: the largest is 2^-53 short of it, which takes at
+    // least half a unit in the last place off the total.
     std::size_t outcome(double u) const {
         const double target = u * total();
         const auto at = std::upper_bound(running.begin(), running.end(), target);
-        std::size_t i = at == running.end() ? dim() - 1 : static_cast<std::size_t>(at - running.begin());
-        while (weight(i) == 0.0) --i;
-        return i;
+        return static_cast<std::size_t>(at - running.begin());
     }
 };
 
@@ -213,6 +212,37 @@ TEST(V11321StateSampler, ATableHasTheSameBitsOnEveryTeam) {
     }
 }
 
+// A block's sum and the walk through it add the same weights in different
+// orders, so a target near the block's edge can lie above everything the walk
+// adds up. The draw is then the last outcome of the block that can occur, not
+// one of the empty ones that close it.
+TEST(V11321StateSampler, ATargetAtABlocksEdgeStaysOnAnOutcomeThatCanOccur) {
+    std::mt19937_64 rng(0xA8);
+    std::normal_distribution<double> part;
+    constexpr std::size_t kBlock = StateSampler::kMaxBlock;
+    constexpr std::size_t kBlocks = 16;
+    constexpr std::size_t kEmpty = 24;
+    Weights w;
+    std::vector<long double> edges;
+    long double sum = 0.0L;
+    for (std::size_t i = 0; i < kBlocks * kBlock; ++i) {
+        const bool empty = i % kBlock >= kBlock - kEmpty;
+        w.re.push_back(empty ? 0.0 : part(rng));
+        w.im.push_back(empty ? 0.0 : part(rng));
+        sum += static_cast<long double>(w.re[i]) * w.re[i] + static_cast<long double>(w.im[i]) * w.im[i];
+        if (i % kBlock == kBlock - 1) edges.push_back(sum);
+    }
+    const StateSampler sampler(w.re.data(), w.im.data(), w.dim(), 1);
+    ASSERT_EQ(StateSampler::block_for(w.dim(), 1), kBlock);
+    for (const long double edge : edges) {
+        double u = std::min(static_cast<double>(edge / sum), std::nextafter(1.0, 0.0));
+        constexpr int kSteps = 200;
+        for (int k = 0; k < kSteps; ++k) u = std::nextafter(u, 0.0);
+        for (int k = 0; k < 2 * kSteps && u < 1.0; ++k, u = std::nextafter(u, 2.0))
+            ASSERT_GT(w.weight(sampler.draw(u)), 0.0) << "u = " << u;
+    }
+}
+
 TEST(V11321StateSampler, OnlyTheOneOutcomeOfABasisStateIsDrawn) {
     for (const std::size_t k : {std::size_t{0}, std::size_t{2049}, std::size_t{4095}}) {
         Statevector s(12);
@@ -239,7 +269,8 @@ TEST(V11321StateSampler, BothTalliesCountEveryDraw) {
     // several with a short last one.
     const std::size_t many = 2 * detail::kSampleChunk + 5;
     const int wide = std::bit_width(detail::kDenseTallyPerShot * many);
-    for (const Case& c : {Case{6, 300, true}, Case{14, 300, false}, Case{6, many, true}, Case{wide, many, false}}) {
+    // 2^10 amplitudes are more than 300 draws and fewer than four times that.
+    for (const Case& c : {Case{6, 300, true}, Case{10, 300, true}, Case{14, 300, false}, Case{6, many, true}, Case{wide, many, false}}) {
         SCOPED_TRACE(testing::Message() << c.n << " qubits, " << c.shots << " draws");
         const Weights w = integer_weights(c.n, rng);
         ASSERT_EQ(StateSampler::dense_tally(w.dim(), c.shots), c.dense);
