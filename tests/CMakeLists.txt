@@ -234,6 +234,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_fusion.cpp
     test_v11321_dm_kernels.cpp
     test_v11321_memory_budget.cpp
+    test_v11321_hw_topology.cpp
     v11321_helpers.cpp
 )
 
@@ -317,6 +318,7 @@ gtest_discover_tests(lindblad_tests PROPERTIES LABELS "lindblad")
 # their environment is not set.
 add_executable(lindblad_process_tests
     test_v11321_process.cpp
+    test_v11321_hw_parser.cpp
     v11311_failed_run_env.cpp
     v11321_helpers.cpp
     $<TARGET_OBJECTS:lindblad_banner_obj>

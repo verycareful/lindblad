@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "lindblad/circuit.hpp"
+#include "lindblad/detail/hw_reach.hpp"
 #include "lindblad/detail/threading_model.hpp"
 #include "lindblad/failed_run.hpp"
 #include "lindblad/hw_info.hpp"
@@ -433,6 +434,44 @@ TEST(V11321Bound, TheRuntimeHasPlacesAndBindsToThem) {
 #if defined(_OPENMP) && _OPENMP >= 201511
     if (omp_get_num_places() == 0) GTEST_SKIP() << "this OpenMP runtime gives no places here";
     EXPECT_EQ(omp_get_proc_bind(), omp_proc_bind_close);
+#else
+    GTEST_SKIP() << "no OpenMP with places in this build";
+#endif
+}
+
+TEST(V11321Bound, ADomainOffersItsPlacesNotTheCallersOwn) {
+    if (!environment_is("OMP_PLACES", "cores") || !environment_is("OMP_PROC_BIND", "close"))
+        GTEST_SKIP() << "OMP_PLACES=cores and OMP_PROC_BIND=close are not set";
+#if defined(__linux__) && defined(_OPENMP) && _OPENMP >= 201511
+    if (omp_get_num_places() == 0) GTEST_SKIP() << "this OpenMP runtime gives no places here";
+    if (hw::llc_domains().empty()) GTEST_SKIP() << "the L3 domains are not known here";
+    std::vector<int> placed;
+    for (int p = 0; p < omp_get_num_places(); ++p) {
+        std::vector<int> ids(static_cast<std::size_t>(omp_get_place_num_procs(p)));
+        omp_get_place_proc_ids(p, ids.data());
+        placed.insert(placed.end(), ids.begin(), ids.end());
+    }
+    std::size_t most = 0;
+    for (const auto& domain : hw::llc_domains())
+        most = std::max(most, static_cast<std::size_t>(std::count_if(
+                                  placed.begin(), placed.end(), [&](int id) {
+                                      return std::binary_search(domain.begin(), domain.end(),
+                                                                static_cast<std::size_t>(id));
+                                  })));
+    // The runtime binds the calling thread to one place when a region starts.
+    int joined = 0;
+#pragma omp parallel reduction(+ : joined)
+    joined += 1;
+    ASSERT_GE(joined, 1);
+    EXPECT_EQ(hw::threads_per_llc(), most);
+    std::vector<bool> allowed;
+    ASSERT_TRUE(detail::team_processors(allowed));
+    EXPECT_EQ(static_cast<std::size_t>(std::count(allowed.begin(), allowed.end(), true)),
+              placed.size());
+    for (const int id : placed) {
+        ASSERT_LT(static_cast<std::size_t>(id), allowed.size());
+        EXPECT_TRUE(allowed[static_cast<std::size_t>(id)]) << "processor " << id;
+    }
 #else
     GTEST_SKIP() << "no OpenMP with places in this build";
 #endif
