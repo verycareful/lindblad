@@ -1530,6 +1530,9 @@ CliffordSimulator::Result CliffordSimulator::run(
     using GT = Instruction::GateType;
     ScopedWarningFlush flush_on_exit;
     detail::check_circuit_has_qubits(circuit_in.n_qubits, "CliffordSimulator::run");
+    detail::check_require(options.max_parallel_shots >= 0, "CliffordSimulator::run",
+                          "Options::max_parallel_shots must be >= 0 (0 = automatic, "
+                          "1 = serial), got " + std::to_string(options.max_parallel_shots));
     detail::check_shot_counting("CliffordSimulator::run",
                                 options.shot_counting_distinct_fraction);
     // Every parallel region of the run is a shot loop's; the caller's own
