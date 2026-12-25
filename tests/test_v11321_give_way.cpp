@@ -207,6 +207,15 @@ TEST(V11321GiveWay, BlockedInBothDomainsItWaitsWhatItWaitedForTheFirst) {
     GiveWay settled;
     ASSERT_EQ(settled.blocked(kStart, true, true), Step::Move);
     EXPECT_EQ(settled.blocked(kStart + 10 * REBIND_SECONDS, true, true), Step::Release);
+    // The wait is that of the domain it left: only being blocked there doubles it.
+    GiveWay twice;
+    double now = kStart;
+    ASSERT_EQ(twice.blocked(now, true, true), Step::Move);
+    ASSERT_TRUE(twice.back(now += REBIND_SECONDS));
+    ASSERT_EQ(twice.blocked(now += kMoment, true, true), Step::Move);
+    ASSERT_EQ(twice.blocked(now += kMoment, true, true), Step::Release);
+    EXPECT_FALSE(twice.back(now + 2 * REBIND_SECONDS - kMoment));
+    EXPECT_TRUE(twice.back(now + 2 * REBIND_SECONDS));
 }
 
 TEST(V11321GiveWay, EachWaitIsTwiceTheLastUntilAStayLasts) {

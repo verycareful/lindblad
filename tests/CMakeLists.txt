@@ -333,6 +333,7 @@ add_executable(lindblad_process_tests
     test_v11321_sampling_runs.cpp
     test_v11321_shot_split.cpp
     test_v11321_busy_machine.cpp
+    test_v11321_placement_ratings.cpp
     v11311_failed_run_env.cpp
     v11321_helpers.cpp
     $<TARGET_OBJECTS:lindblad_banner_obj>

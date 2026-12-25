@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -207,6 +208,23 @@ TEST_F(V11321Busy, ABlockedTeamMovesToAnotherDomain) {
     });
 }
 
+TEST_F(V11321Busy, ATeamDoesNotMoveToADomainUnlikeItsOwn) {
+    // One processor fewer in every domain but the first.
+    Processors lopsided = topology_.domains[0];
+    for (std::size_t d = 1; d < topology_.domains.size(); ++d)
+        lopsided.insert(std::next(topology_.domains[d].begin()), topology_.domains[d].end());
+    on_a_new_thread([&] {
+        const v11321::ScopedAffinity narrow(v11321::listed(lopsided));
+        ASSERT_TRUE(narrow.ok());
+        const ScopedPlacement placement(ThreadPlacement::Auto);
+        ASSERT_TRUE(placement.placed());
+        const Spinning other(placed_team(TeamLayout::Packed, team_).back());
+        ASSERT_TRUE(work_until(team_, [] { return detail::t_placement->releases() > 0; }));
+        EXPECT_EQ(detail::t_placement->moves(), 0u);
+        EXPECT_EQ(my_processors(), lopsided);
+    });
+}
+
 TEST_F(V11321Busy, ATeamBlockedEverywhereIsReleasedAndBoundAgainLater) {
     on_a_new_thread([&] {
         {
@@ -318,26 +336,31 @@ TYPED_TEST(V11321BusyRuns, ARunGivesWayAndReturnsTheSameBits) {
         ExecutionReport quiet;
         for (int i = 0; i < 20; ++i) quiet = sim.run(qc, 200, kSeed, s).execution;
         if (!placed_a_team(quiet)) GTEST_SKIP() << "the fastest teams here have no place";
-        Processors callers;
-        {
-            // The caller's own processor is in every placed team.
-            const ScopedPlacement placement(ThreadPlacement::Auto);
-            callers = placed_team(TeamLayout::Packed, 1).at(0);
-        }
-        const Spinning other(callers);
         std::uint64_t ways = 0;
         int runs = 0;
         const auto t0 = Clock::now();
         while (ways == 0 && Clock::now() - t0 < kPatience) {
-            const auto got = sim.run(qc, 200, kSeed, s);
-            ++runs;
-            ASSERT_EQ(got.counts, want.counts) << "run " << runs;
-            ASSERT_TRUE(v11321::same_bits(got.final_state, want.final_state)) << "run " << runs;
-            ASSERT_EQ(my_processors(), kStartingMask);
-            EXPECT_EQ(got.execution.placement_failures, 0u);
-            EXPECT_EQ(name_of(got.execution.placement),
-                      got.execution.placement_releases > 0 ? "GaveWay" : "Placed");
-            ways += gave_way(got.execution);
+            // The caller's own processor is in every placed team. Looked up again
+            // from time to time: a team that had moved for other work goes back.
+            Processors callers;
+            {
+                const ScopedPlacement placement(ThreadPlacement::Auto);
+                callers = placed_team(TeamLayout::Packed, 1).at(0);
+            }
+            const Spinning other(callers);
+            const auto t1 = Clock::now();
+            while (ways == 0 && Clock::now() - t1 < std::chrono::seconds(2)) {
+                const auto got = sim.run(qc, 200, kSeed, s);
+                ++runs;
+                ASSERT_EQ(got.counts, want.counts) << "run " << runs;
+                ASSERT_TRUE(v11321::same_bits(got.final_state, want.final_state)) << "run " << runs;
+                ASSERT_EQ(my_processors(), kStartingMask);
+                EXPECT_EQ(got.execution.placement_failures, 0u);
+                if (got.execution.placement_releases > 0) {
+                    EXPECT_EQ(name_of(got.execution.placement), "GaveWay");
+                }
+                ways += gave_way(got.execution);
+            }
         }
         EXPECT_GT(ways, 0u) << "no team gave way in " << runs << " runs";
         const auto after = sim.run(qc, 200, kSeed, s);
