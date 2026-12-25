@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/algorithms.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
@@ -252,6 +253,7 @@ QuditPhaseEstimation::Result QuditPhaseEstimation::estimate(
     }
 
     // ── STATEVECTOR path (default) ───────────────────────────────────────────
+    const detail::ScopedCallersMask callers;
     QuditStatevector sv(m + 1, d);
     sv.amplitudes.assign(sv.dim, Complex128(0.0, 0.0));
     for (int v = 0; v < d; ++v) {

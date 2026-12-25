@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -97,8 +98,13 @@ bool set_mask(long tid, const std::vector<unsigned long>& mask) noexcept {
 // and read by its own thread without it.
 //   where   the processor (>= 0), domain d of the layout whole
 //           (kWholeDomain - d), or kFree
-//   layout  the layout it was bound under; its start mask is what a release
-//           gives back
+//   layout  the layout it was bound under
+//   given   what a release gives back while the worker is bound, and once it
+//           is free the mask the library gave it; empty where the library has
+//           given it none, or something else has moved it off that one. Written
+//           by the worker's own thread only: under bindings_mutex() while it
+//           is bound, since vacate reads it then, and freely while `where` is
+//           kFree, when no other thread knows the worker.
 constexpr int kFree = -1;
 constexpr int kWholeDomain = -2;
 struct Worker {
@@ -108,6 +114,7 @@ struct Worker {
     bool seen = false;
     std::atomic<int> where{kFree};
     std::shared_ptr<const DomainLayout> layout;
+    std::vector<unsigned long> given;
 };
 
 // Which worker is bound to each processor. Never freed: workers can end after
@@ -128,7 +135,8 @@ void forget(Worker& w) noexcept {
         const auto it = workers_by_cpu().find(cpu);
         if (it != workers_by_cpu().end() && it->second == &w) workers_by_cpu().erase(it);
     }
-    w.where.store(kFree, std::memory_order_relaxed);
+    // Released last: the worker may write its `given` once it reads this.
+    w.where.store(kFree, std::memory_order_release);
 }
 
 Worker::Worker() : tid(this_thread_id()) {}
@@ -154,10 +162,37 @@ bool vacate(int cpu, const Worker* self) noexcept {
     const auto it = workers_by_cpu().find(cpu);
     if (it == workers_by_cpu().end() || it->second == self) return true;
     Worker& other = *it->second;
-    if (!set_mask(other.tid, other.layout->start_mask)) return false;
+    if (!set_mask(other.tid, other.given)) return false;
     forget(other);
     return true;
 }
+
+// Takes the calling thread, a worker that holds no binding, from the mask the
+// library gave it to `mask`. One the library gave none, or that something else
+// has put on another mask since, stays where it is. System calls only where the
+// two masks differ. False when the operating system refused.
+bool follow(Worker& w, const std::vector<unsigned long>& mask) noexcept {
+    if (w.given.empty() || w.given == mask) return true;
+    thread_local std::vector<unsigned long> own;
+    try {
+        if (!read_mask(own)) return false;
+        if (own != mask) {
+            if (own != w.given) {
+                w.given.clear();
+                return true;
+            }
+            if (!set_mask(0, mask)) return false;
+        }
+        w.given = mask;
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+// The mask the calling thread had before the placed call it is in bound it, or
+// null while no call has it bound.
+thread_local const std::vector<unsigned long>* t_unbound_mask = nullptr;
 
 // How long the calling thread has run and has waited for a processor, from its
 // own schedstat file, kept open since a read then costs half a microsecond. A
@@ -225,8 +260,10 @@ thread_local Seat t_seat;
 // allocates nothing after the first time.
 thread_local std::vector<int> t_counts;
 
-// Scratch for the mask of a bind, per thread.
+// Scratch for the mask of a bind, per thread, and for the mask that a release
+// of the worker is to give back after it.
 thread_local std::vector<unsigned long> t_mask;
+thread_local std::vector<unsigned long> t_given;
 
 }  // namespace
 
@@ -589,7 +626,10 @@ void PlacementContext::release() noexcept {
     released_ = gave_way_ = true;
     epoch_ = g_next_epoch.fetch_add(1, std::memory_order_relaxed);
 #if defined(__linux__)
-    if (caller_bound_ && !set_mask(0, start_mask_)) failures_.fetch_add(1, std::memory_order_relaxed);
+    if (caller_bound_) {
+        if (!set_mask(0, start_mask_)) failures_.fetch_add(1, std::memory_order_relaxed);
+        t_unbound_mask = nullptr;
+    }
     caller_bound_ = false;
 #endif
 }
@@ -672,7 +712,10 @@ std::vector<ProcessorGroup> PlacementContext::groups(int per_domain) const {
 
 PlacementContext::~PlacementContext() {
 #if defined(__linux__)
-    if (caller_bound_) (void)set_mask(0, start_mask_);
+    if (caller_bound_) {
+        (void)set_mask(0, start_mask_);
+        t_unbound_mask = nullptr;
+    }
 #endif
 }
 
@@ -794,6 +837,7 @@ void PlacementContext::bind_caller(int target) noexcept {
     }
     if (ok && set_mask(0, t_mask)) {
         caller_bound_ = target >= 0;
+        t_unbound_mask = caller_bound_ ? &start_mask_ : nullptr;
         return;
     }
     failures_.fetch_add(1, std::memory_order_relaxed);
@@ -808,7 +852,10 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
     const bool seen = w.seen;
     w.seen = true;
     const int where = w.where.load(std::memory_order_acquire);
-    if (target < 0 && where == kFree && seen) return;
+    if (target < 0 && where == kFree && seen) {
+        if (!follow(w, start_mask_)) failures_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     int cpu = -1;
     if (!mask_of(target, t_mask, &cpu)) {
         failures_.fetch_add(1, std::memory_order_relaxed);
@@ -820,18 +867,22 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
     if (target >= 0 && where == wanted && w.layout == layout_ && (!first_in_call || runs_within(t_mask)))
         return;
     t_may_hold_binding = true;
+    if (!g_workers_placed.load(std::memory_order_relaxed)) g_workers_placed.store(true, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(bindings_mutex());
     bool ok = cpu < 0 || vacate(cpu, &w);
-    if (ok && cpu >= 0) {
+    if (ok) {
         // Recorded before the bind: a binding with no record could not be
         // released when another thread needs the processor.
         try {
-            workers_by_cpu()[cpu] = &w;
+            t_given = start_mask_;
+            if (cpu >= 0) workers_by_cpu()[cpu] = &w;
         } catch (...) {
             ok = false;
         }
     }
     if (ok && set_mask(0, t_mask)) {
+        // Only now: refused, the worker is where it was, and so is its record.
+        w.given.swap(t_given);
         if (w.where.load(std::memory_order_relaxed) != cpu) forget(w);
         if (target >= 0) {
             w.layout = layout_;
@@ -850,14 +901,66 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
 #endif
 }
 
-void release_kept_binding() noexcept {
+void release_worker(const std::vector<unsigned long>* callers) noexcept {
 #if defined(__linux__)
     Worker& w = this_worker();
-    if (w.where.load(std::memory_order_acquire) == kFree) return;
-    std::lock_guard<std::mutex> lock(bindings_mutex());
-    if (w.where.load(std::memory_order_relaxed) == kFree) return;
-    // Refused, it stays recorded and is asked again in the next region.
-    if (set_mask(0, w.layout->start_mask)) forget(w);
+    if (w.where.load(std::memory_order_acquire) != kFree) {
+        std::lock_guard<std::mutex> lock(bindings_mutex());
+        if (w.where.load(std::memory_order_relaxed) != kFree) {
+            // Refused, it stays recorded and is asked again in the next region.
+            if (!set_mask(0, callers != nullptr ? *callers : w.given)) return;
+            forget(w);
+            if (callers == nullptr) return;
+            try {
+                w.given = *callers;
+            } catch (...) {
+                w.given.clear();
+            }
+            return;
+        }
+    }
+    // Free, or freed by another thread's bind while this one waited: refused,
+    // it keeps its record and is asked again in the next region.
+    if (callers != nullptr) (void)follow(w, *callers);
+#else
+    (void)callers;
+#endif
+}
+
+// =============================================================================
+// callers_mask
+// =============================================================================
+const std::vector<unsigned long>* callers_mask() noexcept {
+#if defined(__linux__) && defined(_OPENMP)
+    // A region too deep for a team of more than one.
+    if (omp_get_active_level() >= omp_get_max_active_levels()) return nullptr;
+    // A calling thread can be a worker itself, in a region of the caller's own:
+    // its mask is then its binding until it gives that up, as it would on
+    // entering the region.
+    if (t_may_hold_binding) release_worker(nullptr);
+    try {
+        if (CallersMask* const call = t_callers_mask; call != nullptr) {
+            if (call->mask == nullptr) {
+                if (t_unbound_mask != nullptr) call->mask = t_unbound_mask;
+                else if (read_mask(call->storage)) call->mask = &call->storage;
+            }
+            return call->mask;
+        }
+        // One for each nesting level: the workers of an outer region may still
+        // be reading that region's mask while this thread opens an inner one.
+        // Written only when it changes, so it stays in the workers' caches.
+        thread_local std::deque<std::vector<unsigned long>> by_level;
+        thread_local std::vector<unsigned long> now;
+        const std::size_t level = static_cast<std::size_t>(omp_get_level());
+        if (by_level.size() <= level) by_level.resize(level + 1);
+        if (!read_mask(now)) return nullptr;
+        if (by_level[level] != now) by_level[level] = now;
+        return &by_level[level];
+    } catch (...) {
+        return nullptr;
+    }
+#else
+    return nullptr;
 #endif
 }
 
@@ -937,6 +1040,12 @@ bool park_leftover_workers(const TeamChoice& next) noexcept {
 ScopedPlacement::ScopedPlacement(ThreadPlacement option)
     : context_(std::make_unique<PlacementContext>(option == ThreadPlacement::Auto)),
       previous_(t_placement) {
+#if defined(__linux__)
+    // Read already, unless an outer call has this thread bound: what was read
+    // is then the binding.
+    if (!context_->start_mask().empty() && t_unbound_mask == nullptr)
+        callers_.known(context_->start_mask());
+#endif
     t_placement = context_.get();
 }
 

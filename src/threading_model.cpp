@@ -126,7 +126,7 @@ std::vector<int> sample_sizes() {
 // that the compiler cannot remove: one write to its own cache line.
 void run_region(int team, int* sink) {
 #ifdef _OPENMP
-    const RegionPlacement placement = region_placement(TeamLayout::Unplaced);
+    const RegionPlacement placement = region_placement(TeamLayout::Unplaced, team > 1);
 #pragma omp parallel num_threads(team)
     {
         enter_region(placement);
@@ -479,6 +479,8 @@ ThreadingCosts measure_threading_costs(ThreadingParts parts, std::uint64_t scrat
     // aside: a model asked for the costs it is being given would wait on
     // itself, and the scratch states are filled before any part's own scope.
     ScopedParallelGrain grain_rule(1);
+    // One read for them all: at every region it would be part of what is timed.
+    const ScopedCallersMask callers;
     Entry& entry = cache()[current_key()];
     const std::vector<int> sizes = sample_sizes();
     if (entry.costs.team_sizes != sizes) {

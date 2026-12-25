@@ -9,6 +9,8 @@
 
 #include "lindblad/qudit/qudit_simulator.hpp"
 
+#include "lindblad/detail/placement.hpp"
+
 #include <chrono>
 #include <stdexcept>
 
@@ -20,6 +22,7 @@ QuditSimulator::Result QuditSimulator::run(
     uint64_t seed)
 {
     const auto t_start = std::chrono::high_resolution_clock::now();
+    const detail::ScopedCallersMask callers;
 
     for (const auto& op : ops) {
         if (op.type == QuditGateOp::Type::SINGLE) {

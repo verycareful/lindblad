@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/algorithms.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
@@ -305,6 +306,7 @@ QuditSimon::Result QuditSimon::solve(
     }
     // ── STATEVECTOR path (default) ───────────────────────────────────────────
     else {
+        const detail::ScopedCallersMask callers;
         for (int attempt = 0;
              attempt < max_attempts && static_cast<int>(equations.size()) < target_samples;
              ++attempt)

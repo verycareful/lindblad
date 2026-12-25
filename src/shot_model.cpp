@@ -51,7 +51,7 @@ bool whole(const std::vector<double>& v, std::size_t n) { return v.size() == n; 
 // work and not the team's start or the allocation.
 double slowest_sweeps(int k) {
     double slowest = 0.0;
-    const RegionPlacement placement = region_placement(TeamLayout::Unplaced);
+    const RegionPlacement placement = region_placement(TeamLayout::Unplaced, k > 1);
 #pragma omp parallel num_threads(k) reduction(max : slowest)
     {
         enter_region(placement);

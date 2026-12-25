@@ -13,6 +13,7 @@
 #include "lindblad/detail/born_draw.hpp"
 #include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/validate_physical.hpp"
+#include "lindblad/hw_info.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -120,8 +121,10 @@ void QuditStatevector::apply_1qudit(int q, const std::vector<Complex128>& U_in,
     const long long n_outer = static_cast<long long>(dim / block);
 
     // Parallelise over outer blocks; scratch is per-thread.
-    const detail::RegionPlacement placement = detail::region_placement(detail::TeamLayout::Unplaced);
-    #pragma omp parallel if(dim >= (1u << 12))
+    const bool team = dim >= (1u << 12);
+    const detail::RegionPlacement placement = detail::region_placement(
+        detail::TeamLayout::Unplaced, team && hw::available_threads() > 1);
+    #pragma omp parallel if(team)
     {
         detail::enter_region(placement);
         std::vector<Complex128> old_amp(static_cast<size_t>(d));
@@ -188,8 +191,10 @@ void QuditStatevector::apply_2qudit(int q0, int q1,
             other_strides.push_back(ipow(static_cast<size_t>(d), q));
     const long long n_bases = static_cast<long long>(dim / (static_cast<size_t>(dd)));
 
-    const detail::RegionPlacement placement = detail::region_placement(detail::TeamLayout::Unplaced);
-    #pragma omp parallel if(dim >= (1u << 12))
+    const bool team = dim >= (1u << 12);
+    const detail::RegionPlacement placement = detail::region_placement(
+        detail::TeamLayout::Unplaced, team && hw::available_threads() > 1);
+    #pragma omp parallel if(team)
     {
         detail::enter_region(placement);
         std::vector<Complex128> old_amp(static_cast<size_t>(dd));
@@ -318,8 +323,10 @@ void QuditStatevector::apply_kqudit(const std::vector<int>& qudits,
     }
     const long long n_bases = static_cast<long long>(dim / dk);
 
-    const detail::RegionPlacement placement = detail::region_placement(detail::TeamLayout::Unplaced);
-    #pragma omp parallel if(dim >= (1u << 12))
+    const bool team = dim >= (1u << 12);
+    const detail::RegionPlacement placement = detail::region_placement(
+        detail::TeamLayout::Unplaced, team && hw::available_threads() > 1);
+    #pragma omp parallel if(team)
     {
         detail::enter_region(placement);
         std::vector<Complex128> old_amp(dk);
