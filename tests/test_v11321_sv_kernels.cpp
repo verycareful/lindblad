@@ -30,6 +30,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <numeric>
@@ -376,6 +377,26 @@ TEST(V11321SvKernels, EveryGateHasTheSameBitsOnEveryTeam) {
     }
 }
 
+// A register of fewer than eight groups takes a path of its own, a loop over
+// the groups that the compiler is free to vectorise in part.
+TEST(V11321SvKernels, ARegisterOfAFewGroupsHasTheSameBitsOnEveryTeam) {
+    constexpr int kFewGroupsUpTo = 4;
+    std::mt19937_64 rng(0x142);
+    for (int n = 1; n <= kFewGroupsUpTo; ++n)
+        for (int repeat = 0; repeat < 8; ++repeat) {
+            const Statevector before = random_state(n, rng);
+            for (const Gate& gate : named_gates()) {
+                if (gate.qubits > n) continue;
+                for_each_operand(n, gate.qubits, [&](const std::vector<int>& q) {
+                    if (HasFatalFailure()) return;
+                    SCOPED_TRACE(gate.name + " on" + list(q) + " of " + std::to_string(n));
+                    expect_same_on_every_team(before, [&](Statevector& s) { gate.apply(s, q); });
+                });
+                if (HasFatalFailure()) return;
+            }
+        }
+}
+
 // =============================================================================
 // Structured gates of any width
 // =============================================================================
@@ -415,6 +436,42 @@ TEST(V11321SvKernels, ManyControlsAndPermutationsAreTheirMatrix) {
             }
         }
     }
+}
+
+// The amplitudes a multi-controlled phase does not select hold values that a
+// product by one or a sum with zero would not hand back as they were.
+TEST(V11321SvKernels, AManyControlledPhaseLeavesTheOtherAmplitudesTheirBits) {
+    using Limits = std::numeric_limits<double>;
+    const std::vector<double> odd{-0.0, Limits::denorm_min(), Limits::quiet_NaN(),
+                                  -Limits::infinity(), -Limits::denorm_min()};
+    constexpr double kAngle = 1.3;
+    std::mt19937_64 rng(0x0DD);
+    const ScopedParallelGrain grain(1);
+    for (int n = 1; n <= kWidest; ++n)
+        for (int k = 1; k <= std::min(n, 6); ++k)
+            for (int repeat = 0; repeat < 8; ++repeat) {
+                const std::vector<int> q = scattered(n, k, rng);
+                SCOPED_TRACE("operands" + list(q) + " of " + std::to_string(n));
+                std::size_t mask = 0;
+                for (const int x : q) mask |= std::size_t{1} << x;
+                Statevector before = random_state(n, rng);
+                for (std::size_t i = 0; i < before.dim; ++i) {
+                    if ((i & mask) == mask) continue;
+                    before.real_parts[i] = odd[i % odd.size()];
+                    before.imag_parts[i] = odd[(i / odd.size() + i) % odd.size()];
+                }
+                for (const int team : teams()) {
+                    const ScopedThreadCap cap(team, kContext);
+                    Statevector got = before.clone();
+                    gates::apply_mcp(got, q, kAngle);
+                    for (std::size_t i = 0; i < got.dim; ++i) {
+                        const bool kept =
+                            std::memcmp(&got.real_parts[i], &before.real_parts[i], sizeof(double)) == 0 &&
+                            std::memcmp(&got.imag_parts[i], &before.imag_parts[i], sizeof(double)) == 0;
+                        ASSERT_EQ(kept, (i & mask) != mask) << "amplitude " << i << ", " << team << " threads";
+                    }
+                }
+            }
 }
 
 // =============================================================================

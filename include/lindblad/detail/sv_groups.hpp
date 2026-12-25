@@ -51,8 +51,8 @@
 //           away.
 //
 // Both paths need kLanes * 2^M amplitudes at least (one tile); a smaller state
-// runs g with T = double, one group per iteration of a loop over
-// for_each_run's runs. Both paths split their block-groups or tiles across a
+// runs g with T = double, one group per iteration of a loop over its runs, on
+// the calling thread. Both paths split their block-groups or tiles across a
 // team as for_each_share splits any flat pass, sized for dim amplitudes of work
 // (sv_team); a share is whole cache lines, so no two threads write one line.
 // Each thread copies g and the sweep's other invariants into its own locals
@@ -123,8 +123,11 @@ inline constexpr std::size_t member(std::size_t y) {
 
 // ---- doubles: states smaller than one tile -----------------------------------
 
-// A state this small (under kLanes * 2^M amplitudes) is a few dozen
-// amplitudes, so the loop is plain: there is nothing for vectorising to win.
+// A state this small is 16 amplitudes at most, so the loop is plain and one
+// thread sweeps it. The compiler may still vectorise the loop and round the
+// groups left over from the last whole vector another way. A run is therefore
+// never cut: which groups are left over follows from the qubits and the state
+// size alone, and not from a team's shares.
 template <int M, unsigned Touched, class G>
 inline void by_runs(double* re, double* im, std::size_t dim, const int* q, const G& g) {
     constexpr std::size_t N = std::size_t{1} << M;
@@ -133,7 +136,7 @@ inline void by_runs(double* re, double* im, std::size_t dim, const int* q, const
     std::copy(q, q + M, sorted);
     std::sort(sorted, sorted + M);
 
-    for_each_run(gate_work(dim), sorted, M, [=](std::size_t base, auto len) {
+    const auto sweep = [=](std::size_t base, auto len) {
         double* __restrict__ rp = re;
         double* __restrict__ ip = im;
         const Offsets<M> o = off;
@@ -156,6 +159,15 @@ inline void by_runs(double* re, double* im, std::size_t dim, const int* q, const
                 }
             });
         }
+    };
+    const std::size_t run = std::size_t{1} << sorted[0];
+    std::size_t mask = 0;
+    for (int j = 0; j < M; ++j) mask |= std::size_t{1} << q[j];
+    // One share, so one thread whatever team sv_team names. for_each_share
+    // compiles its body into a team's region and into the serial path; never
+    // inlined, both are this one copy.
+    for_each_share(1, gate_work(dim), [&] [[gnu::noinline]] (std::size_t, std::size_t) {
+        sv_runs_impl::sweep_share(0, dim >> M, sorted, M, run, mask, std::size_t{0}, sweep);
     });
 }
 
