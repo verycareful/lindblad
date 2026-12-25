@@ -91,10 +91,11 @@ Every refusal is `std::invalid_argument` and names the call that refused.
   have terms of different widths. An operand with no terms adds nothing.
 - `operator*`: scales coefficients
 - `to_matrix()`: builds the dense $2^n \times 2^n$ matrix; uses the action
-  $P|j\rangle = i^{\#Y} \cdot (-1)^{\text{popcount}(j \wedge z\_\text{mask})}
+  $P|j\rangle = i^{n_Y} \cdot (-1)^{\text{popcount}(j \wedge z\_\text{mask})}
   \cdot |j \oplus x\_\text{mask}\rangle$ to fill each column in $O(2^n)$ per
-  term (not $O(4^n)$ tensor-product chains); the $i^{\#Y}$ factor is a
-  per-term constant folded into the coefficient ($Y = iXZ$), so Hermitian
+  term (not $O(4^n)$ tensor-product chains). Here $n_Y$ is the number of $Y$
+  in the term; the $i^{n_Y}$ factor is a per-term constant folded into the
+  coefficient ($Y = iXZ$), so Hermitian
   operators yield Hermitian matrices and `to_matrix` agrees with
   `expectation_value` and composes homomorphically. Throws for an operator
   with no terms or with terms of different widths.

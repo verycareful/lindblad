@@ -88,6 +88,12 @@ the page is wrong, not this list.
   attribution belongs in `CHANGELOG.md`, which is the one place a reader can
   follow it. Older pages carry grandfathered references; do not add more, and do
   not sweep the existing ones except when rewriting that sentence anyway.
+- **Formulas.** A matrix goes in its own `$$` block with a blank line on both
+  sides and `\cr` between rows: GitHub does not render an inline formula that
+  contains `&`. Put no backslash before punctuation, because GitHub removes it.
+  Write `\lbrace` and `\rbrace` for set braces and `\lVert` and `\rVert` for a
+  norm, and put a code name such as `num_eval_qubits` in backticks outside the
+  formula.
 - **Lists.** Bullets for unordered facts, numbers for ordered steps. Do not
   number a list whose order does not matter.
 - **Nothing aspirational.** A page describes what the code does today. Do not
