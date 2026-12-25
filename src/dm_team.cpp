@@ -165,12 +165,13 @@ void DmSweep::operator()() {
 
 DmTeamTable::DmTeamTable(ThreadingCosts costs, int limit, bool placed)
     : costs_(std::move(costs)),
+      pinned_(!costs_.unset()),
       limit_(limit),
       placed_(placed),
       cells_(new std::atomic<std::int16_t>[static_cast<std::size_t>(kDmClasses) * kDmQubitSlots]) {
     llc_bytes_ = static_cast<double>(hw::llc_bytes());
     llc_instances_ = hw::llc_instances();
-    if (!costs_.unset()) analytic_ = TeamTable::from_costs(costs_);
+    if (pinned_) analytic_ = TeamTable::from_costs(costs_);
     const std::size_t cells = static_cast<std::size_t>(kDmClasses) * kDmQubitSlots;
     for (std::size_t i = 0; i < cells; ++i) cells_[i].store(kDmCellUnknown, std::memory_order_relaxed);
     uniform_.fill(kDmCellUnknown);
@@ -203,7 +204,7 @@ int DmTeamTable::sweep_qubits(int n_qubits) const noexcept {
 }
 
 double DmTeamTable::sweep_seconds(const DmWork& work, std::uint64_t room_bytes) {
-    if (!costs_.unset()) return 0.0;
+    if (pinned_) return 0.0;
     const TeamChoice kept = team(work, room_bytes);
     if (kept.threads <= 0) return 0.0;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -214,7 +215,7 @@ double DmTeamTable::sweep_seconds(const DmWork& work, std::uint64_t room_bytes) 
 
 std::vector<TeamChoice> DmTeamTable::shortlist(const DmWork& work, std::uint64_t room_bytes,
                                                bool every) {
-    if (!costs_.unset()) return {};
+    if (pinned_) return {};
     const TeamChoice kept = team(work, room_bytes);
     if (kept.threads <= 0) return {};
     std::lock_guard<std::mutex> lock(mutex_);
@@ -223,7 +224,7 @@ std::vector<TeamChoice> DmTeamTable::shortlist(const DmWork& work, std::uint64_t
 
 int DmTeamTable::compute(const DmWork& work, std::uint64_t room_bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return costs_.unset() ? compute_measured(work, room_bytes) : compute_from_costs(work);
+    return pinned_ ? compute_from_costs(work) : compute_measured(work, room_bytes);
 }
 
 // The cell from costs alone, through the statevector's analytic model (see

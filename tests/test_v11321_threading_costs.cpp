@@ -260,7 +260,36 @@ TEST(V11321ThreadingCosts, ASetThatDoesNotHoldTogetherIsRefusedEverywhere) {
 TEST(V11321ThreadingCosts, FiguresWithoutTeamSizesAreRefused) {
     // Something was set, so it is not the default-constructed value that has
     // each run measure what it needs.
-    expect_refused_everywhere({"team_sizes", [](ThreadingCosts& c) { c.team_sizes.clear(); }});
+    expect_refused_everywhere(
+        {"coherent: team_sizes is empty", [](ThreadingCosts& c) { c.team_sizes.clear(); }});
+}
+
+TEST(V11321ThreadingCosts, AValueWithAnyOneFieldSetIsNotUnset) {
+    EXPECT_TRUE(ThreadingCosts{}.unset());
+
+    const auto expect_set = [](const std::string& field,
+                               const std::function<void(ThreadingCosts&)>& put) {
+        ThreadingCosts costs;
+        put(costs);
+        EXPECT_FALSE(costs.unset()) << field;
+    };
+    expect_set("team_sizes", [](ThreadingCosts& c) { c.team_sizes = {1}; });
+    expect_set("region_seconds", [](ThreadingCosts& c) { c.region_seconds = {1e-6}; });
+    expect_set("block_time_ms", [](ThreadingCosts& c) { c.block_time_ms = 0; });
+    expect_set("cold_region_seconds", [](ThreadingCosts& c) { c.cold_region_seconds = {1e-6}; });
+    expect_set("memory_bound_note", [](ThreadingCosts& c) { c.memory_bound_note = "note"; });
+    for (const auto& [name, member] : {std::pair{"in_cache", &ThreadingCosts::in_cache},
+                                       std::pair{"shared", &ThreadingCosts::shared},
+                                       std::pair{"memory_bound", &ThreadingCosts::memory_bound}}) {
+        const std::string pass = name;
+        expect_set(pass + ".streaming",
+                   [m = member](ThreadingCosts& c) { (c.*m).streaming = {1e-9}; });
+        expect_set(pass + ".diagonal",
+                   [m = member](ThreadingCosts& c) { (c.*m).diagonal = {1e-9}; });
+        for (std::size_t k = 0; k < 6; ++k)
+            expect_set(pass + ".dense[" + std::to_string(k) + "]",
+                       [m = member, k](ThreadingCosts& c) { (c.*m).dense[k] = {1e-9}; });
+    }
 }
 
 TEST(V11321ThreadingCosts, EveryFaultOfASetIsNamedAtOnce) {
