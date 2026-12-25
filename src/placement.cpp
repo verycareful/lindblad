@@ -728,7 +728,7 @@ bool PlacementContext::layouts_differ(int threads) const noexcept {
     return packed != spread;
 }
 
-int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
+int PlacementContext::parking_of(const TeamChoice& team, int i, int over) const noexcept {
     if (team.layout == TeamLayout::Unplaced || !layout_ || released_) return -1;
     const std::vector<int>& capacity = layout_->capacity;
     std::vector<int>& counts = t_counts;
@@ -738,12 +738,16 @@ int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
     for (std::size_t d = 0; d < capacity.size(); ++d)
         if (counts[d] == 0) free += capacity[d];
     if (free == 0) return -1;
-    int slot = i % free;
+    // With more workers than processors, an even share of them to every
+    // processor's place: a domain then gets workers by its size.
+    const bool crowded = over > free;
+    int slot = crowded ? static_cast<int>(std::int64_t{i} * free / over) : i;
     for (std::size_t d = 0; d < capacity.size(); ++d) {
         if (counts[d] != 0) continue;
         if (slot < capacity[d])
-            return layout_->per_core ? static_cast<int>(capacity.size()) + layout_->first_cpu[d] + slot
-                                     : static_cast<int>(d);
+            return layout_->per_core && !crowded
+                       ? static_cast<int>(capacity.size()) + layout_->first_cpu[d] + slot
+                       : static_cast<int>(d);
         slot -= capacity[d];
     }
     return -1;
@@ -889,7 +893,7 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
 bool leftover_workers_can_park(const TeamChoice& next) noexcept {
 #ifdef _OPENMP
     if (next.threads >= omp_get_max_threads()) return true;
-    return placement_in_force() && t_placement->parking_of(next, 0) >= 0;
+    return placement_in_force() && t_placement->parking_of(next, 0, 1) >= 0;
 #else
     (void)next;
     return true;
@@ -905,7 +909,8 @@ bool park_leftover_workers(const TeamChoice& next) noexcept {
 #pragma omp parallel num_threads(limit)
     {
         const int t = omp_get_thread_num();
-        if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads));
+        const int over = omp_get_num_threads() - next.threads;
+        if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads, over));
     }
     c.rest_watch();
     return true;

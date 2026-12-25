@@ -37,6 +37,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -879,6 +880,7 @@ int check_parking(const Topology& topology, int limit,
             }
             in_the_way += std::any_of(now[t].begin(), now[t].end(),
                                       [&](std::size_t p) { return used.contains(p); });
+            if (over > spare) EXPECT_TRUE(topology.is_domain(now[t])) << "thread " << t;
             if (topology.cores_known() && over <= spare) {
                 EXPECT_EQ(now[t].size(), 1u);
                 EXPECT_TRUE(held.insert(*now[t].begin()).second) << "two on one processor";
@@ -908,6 +910,55 @@ TEST_F(V11321Placement, MoreLeftoverWorkersThanSpareProcessorsStayOutOfTheTeamsW
         if (check_parking(topology_, limit, [](auto over, auto spare) { return over > spare; }) == 0)
             GTEST_SKIP() << "no team leaves over more threads than processors";
     });
+}
+
+// On a layout made up for it, whose domains differ in size: where the workers go
+// is worked out from the layout alone, and no thread is bound.
+TEST(V11321Parking, LeftoverWorkersAreSharedOutByTheSizeOfTheDomains) {
+    for (const bool per_core : {true, false}) {
+        SCOPED_TRACE(per_core ? "a processor each" : "whole domains");
+        auto layout = std::make_shared<detail::DomainLayout>();
+        layout->capacity = {4, 1, 6, 3};
+        const int domains = static_cast<int>(layout->capacity.size());
+        layout->masks.resize(layout->capacity.size());
+        for (const int processors : layout->capacity) {
+            layout->first_cpu.push_back(static_cast<int>(layout->cpus.size()));
+            for (int i = 0; i < processors; ++i) layout->cpus.push_back(layout->cpus.size());
+        }
+        layout->per_core = per_core;
+        const int all = static_cast<int>(layout->cpus.size());
+        const PlacementContext none(false);
+        const PlacementContext context(none, ProcessorGroup{layout, all, 0});
+        for (int threads = 1; threads <= all; ++threads) {
+            const TeamChoice team{threads, TeamLayout::Packed};
+            // The first domain the team leaves free: it fills them in order.
+            int first = 0, spare = all;
+            for (int t = threads; t > 0; t -= layout->capacity[static_cast<std::size_t>(first++)])
+                spare -= layout->capacity[static_cast<std::size_t>(first)];
+            for (int over = 1; over <= 3 * all; ++over) {
+                SCOPED_TRACE(std::to_string(threads) + " threads, " + std::to_string(over) + " over");
+                std::vector<int> got(static_cast<std::size_t>(domains), 0);
+                for (int i = 0; i < over; ++i) {
+                    const int target = context.parking_of(team, i, over);
+                    if (spare == 0) {
+                        ASSERT_EQ(target, -1);
+                    } else if (per_core && over <= spare) {
+                        ASSERT_EQ(target, domains + layout->first_cpu[static_cast<std::size_t>(first)] + i);
+                    } else {
+                        ASSERT_GE(target, first);
+                        ASSERT_LT(target, domains);
+                        ++got[static_cast<std::size_t>(target)];
+                    }
+                }
+                if (over <= spare || spare == 0) continue;
+                for (int d = first; d < domains; ++d)
+                    EXPECT_LT(std::abs(got[static_cast<std::size_t>(d)] * spare -
+                                       over * layout->capacity[static_cast<std::size_t>(d)]),
+                              spare)
+                        << "domain " << d << " is a worker or more off its share";
+            }
+        }
+    }
 }
 
 TEST_F(V11321Placement, ATeamInEveryDomainLeavesNowhereToPark) {
