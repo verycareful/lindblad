@@ -167,7 +167,7 @@ Dependencies fetched automatically at configure time:
 | Dependency | Version | License | Use |
 |---|---|---|---|
 | Eigen3 | 5.0.0 | MPL 2.0 | Dense linear algebra; selectable SVD kernels (`EigenBDC`, `EigenJacobi`) |
-| autonne | 0.3.0 | Apache 2.0 | Default MPS SVD kernels (`BDC`, `Jacobi`) and the bond-split rescue |
+| autonne | 0.3.1 | Apache 2.0 | Default MPS SVD kernels (`BDC`, `Jacobi`) and the bond-split rescue |
 | FLOP | 0.1.0.4 | MPL 2.0 | Default classical optimizer for VQE, QAOA and MA-QAOA (`COBYLA`) |
 | NLopt | 2.7.1 | LGPL 2.1 | Alternative optimizers (`NLOPT_COBYLA`, `NELDER_MEAD`, `BOBYQA`) |
 | GoogleTest | 1.14.0 | BSD 3-Clause | Test suite only |
@@ -185,6 +185,13 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release -j
 ```
 
+GCC and Clang both work, and both are tested. Clang is the compiler I tune and
+time the library with (see
+[Building with Clang](#building-with-clang-recommended-for-performance)).
+
+By default the build uses the instruction set of the machine it runs on. For a
+binary that also runs on other machines, see `LINDBLAD_MARCH_NATIVE` below.
+
 ### Run tests
 
 ```bash
@@ -198,7 +205,7 @@ ctest --test-dir build --output-on-failure
 | `LINDBLAD_BUILD_TESTS` | `ON` (top-level), `OFF` (dependency) | Build GoogleTest test suite |
 | `LINDBLAD_BUILD_BENCHMARKS` | `ON` (top-level), `OFF` (dependency) | Build Google Benchmark targets |
 | `LINDBLAD_BUILD_PYTHON` | `OFF` | Build pybind11 Python extension |
-| `LINDBLAD_MARCH_NATIVE` | `OFF` | Compile with `-march=native` (non-distributable, max performance) |
+| `LINDBLAD_MARCH_NATIVE` | `ON` | Compile with `-march=native`: the binary runs only on machines with the same instructions. `OFF` builds for `x86-64-v3` (AVX2 and FMA) |
 
 When Lindblad is consumed via CMake `FetchContent`, `LINDBLAD_BUILD_TESTS` and `LINDBLAD_BUILD_BENCHMARKS` default to `OFF` so the test and benchmark targets do not propagate into the parent build.
 
@@ -223,10 +230,11 @@ cmake -S . -B build-clang -G Ninja \
 cmake --build build-clang -j$(nproc)
 ```
 
-Verified with Clang 18.1.3+ and LLVM libomp. Use `-DLINDBLAD_MARCH_NATIVE=ON`
-rather than putting `-march=native` in `CMAKE_CXX_FLAGS`: user flags are
-emitted before the project's compile options, so the default
-`-march=x86-64-v3` would silently override a flag-level `-march=native`.
+Verified with Clang 18.1.3+ and LLVM libomp. `LINDBLAD_MARCH_NATIVE` is `ON` by
+default; the line above only spells it out. Choose the instruction set with this
+option, not with a `-march` in `CMAKE_CXX_FLAGS`: the build adds its own `-march`
+after your flags (`native` when the option is `ON`, `x86-64-v3` when it is
+`OFF`), and the last one wins.
 
 ---
 
