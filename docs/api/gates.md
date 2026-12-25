@@ -393,7 +393,7 @@ One- and two-qubit gates are swept by `detail::for_each_group`, which takes the 
 
 Each thread copies the group function and takes `restrict` pointers to the amplitude arrays once for its share, so the gate's coefficients stay in registers across the whole share.
 
-The 8-lane values use GCC and Clang vector extensions, which the compiler lowers to the target's own registers and permutes (AVX-512, AVX2, SSE2 or NEON); other compilers get a plain eight-double array with the same values. A state smaller than one tile (under 16 amplitudes for a one-qubit gate, 32 for a two-qubit gate) runs the group function on doubles, one group at a time, on the calling thread.
+The 8-lane values use GCC and Clang vector extensions, which the compiler lowers to the target's own registers and permutes (AVX-512, AVX2, SSE2 or NEON); other compilers get a plain eight-double array with the same values. A state smaller than one tile (under 16 amplitudes for a one-qubit gate, 32 for a two-qubit gate) runs the group function on doubles, one group at a time, on one thread.
 
 Three-qubit gates (CCX, CCZ, CSWAP, RCCX) sweep runs only: straight-line code for runs of one or two groups, an `omp simd` loop over longer ones.
 
