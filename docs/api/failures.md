@@ -66,7 +66,7 @@ class InternalError   : public std::logic_error,       public Error;
 
 | Type | Also a | Means |
 |---|---|---|
-| `InvalidArgument` | `std::invalid_argument` | a caller mistake or an exceeded limit, known before the first gate, or a refusal the `response` knob turned into a throw |
+| `InvalidArgument` | `std::invalid_argument` | a caller mistake or an exceeded limit, known before the first gate, or a refusal the `response` knob turned into a throw; an MPS shot team can also be refused [during the run](#failures-during-the-run-that-make-the-answer-wrong) |
 | `OutOfRange` | `std::out_of_range` | an index outside a register or a range |
 | `RuntimeFailure` | `std::runtime_error` | a failure met while running that makes the answer wrong |
 | `InternalError` | `std::logic_error` | a defect in Lindblad; the message asks for a report |
@@ -402,6 +402,12 @@ record.
   a rotation that is not a multiple of $\pi/2$.
 - A noise channel whose width does not match the gate it is attached to.
 - A fixed memory footprint over the cap.
+- Where a run's shots go across threads, a shot team that cannot be had: a
+  negative `max_parallel_shots`; `ShotMemory::Exact` with no team named, with
+  more threads than the call may start, or for a team of two or more from inside
+  a parallel region; and a named team whose states do not fit the cap under
+  `Exact` or `FixedShare`. On MPS, a team that only the size of an evolved chain
+  rules out is refused during the run instead (below).
 - A starting state that cannot be produced, and an MPS starting chain with no
   norm.
 - A run plan that does not match the circuit: an anchor that resolves to
@@ -433,6 +439,12 @@ withdrawn once it is used.
   permitted rung repairs (the Gram route is a rung only with
   `svd_accept_gram`): `RuntimeFailure`.
 - The run budget exceeded by growth during the run: `RuntimeFailure`.
+- On MPS, an `Exact` or `FixedShare` shot team that does not fit the cap beside
+  the chain its shots share, whose size is known only once its gates have run:
+  `InvalidArgument`. That chain is the one evolved up to the first MEASURE,
+  RESET or conditioned instruction, or the final chain when terminal
+  measurements are sampled (see `shot_memory` under
+  [MPSSimulator](simulators.md#mpssimulator)).
 - `std::bad_alloc` from the allocator: propagates as itself.
 - An exception from your own observer: propagates as itself.
 - A final state that is zero or not finite, which only input let through by

@@ -69,6 +69,12 @@ record is left.
   backend cannot apply (on MPS a dense fallback over the chain's limit, on
   Clifford a gate with no tableau form).
 - The physical checks below, under their own policy.
+- Where a run's shots go across threads, a shot team that cannot be had:
+  `ShotMemory::Exact` with no team named, with more threads than the call may
+  start, or for a team of two or more from inside a parallel region, and a named
+  team whose states do not fit `max_memory_mb` under `Exact` or `FixedShare`.
+  The MPS simulator can make only part of the memory check this early (see
+  `shot_memory` under [MPSSimulator](#mpssimulator)).
 - The run plan: anchors, labels, observers and the starting state, an MPS chain
   supplied with no norm included (see
   [Observation and the run harness](observation.md)).
@@ -1029,7 +1035,9 @@ struct Options {
   each thread holding one density matrix ($16 \cdot 4^n$ bytes) beside the
   run's own and the prefix snapshot. The modes are those of the statevector
   simulator: `Shrink` (the default), `SerialIfShort`, `Exact` and `FixedShare`.
-  Terminal sampling needs no memory per thread, so no mode limits its team
+  Terminal sampling needs no memory per thread, so no mode limits its team. A
+  team that cannot be had is refused with `InvalidArgument` before the first
+  gate, for trajectories and for terminal sampling
 - **shot_counting**, **shot_counting_distinct_fraction**: how the counts of
   trajectories and of terminal sampling are kept, with the modes and the
   cutoff of the statevector simulator. The counts are the same in every mode
@@ -2212,10 +2220,16 @@ simulators' `run(circuit, shots, seed)`.
   The bound is generous for a chain that stays narrow: under a tight cap the team
   can be smaller than the run could have held. A sampling thread holds three
   vectors of the bond dimension and its register. A team that cannot be had is
-  refused with `InvalidArgument`; a `FixedShare` or `Exact` refusal that depends
-  on the start chain's size comes after the stretch before the first MEASURE,
-  RESET or conditioned instruction has run, since an MPS chain has no size
-  before it
+  refused with `InvalidArgument`. Before the first gate: `Exact` with no team
+  named, over the threads the call may start, or for a team of two or more
+  inside a parallel region, and an `Exact` or `FixedShare` trajectory team that
+  does not fit even when the chain its shots start from is counted as empty.
+  Later, leaving a failed-run record: an `Exact` or `FixedShare` team that only
+  the size of an evolved chain rules out, since that size is not known until its
+  gates have run. For trajectories it is the chain that `prefix_reuse` evolves up to the first MEASURE, RESET or
+  conditioned instruction, and with `Off`, one shot or an observed run there is
+  none, so the whole check comes before the first gate. For terminal
+  measurements it is the final chain, which the sampling threads share
 - **shot_counting**, **shot_counting_distinct_fraction**: how a run sampled
   shot by shot keeps its counts, with the modes and the cutoff of the
   statevector simulator (see [Options](#options)). The counts are the same in

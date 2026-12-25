@@ -2242,7 +2242,8 @@ MPSSimulator::Result MPSSimulator::run(
         // Every refusal shot_team can make without a size to compare (a
         // negative team, Exact with no team named, Exact inside a parallel
         // region) comes before the first gate. The team itself is sized once
-        // the chains are known.
+        // the chains are known; a trajectory team is also checked before the
+        // shared prefix runs, against everything but the chain it leaves.
         (void)detail::shot_team(request, chunks);
         // What a run's trajectories hold apart from the shared start chain:
         // the chain they evolve, and its profile accumulators.
@@ -2272,44 +2273,26 @@ MPSSimulator::Result MPSSimulator::run(
             const bool reuse = !watcher && shots > 1 &&
                                options.prefix_reuse != PrefixReuse::Off;
             std::size_t prefix_end = 0;
-            MPSState& start = start_slot.emplace(prototype);
             if (reuse) {
-                detail::apply_initial_state(plan, start, "MPSSimulator::run");
-                prefix_running = true;
-                start.budget_link.attach(&budget);
-                budget.set_state(chain_bytes(start.tensors()));
                 using GT = Instruction::GateType;
                 while (prefix_end < circuit.instructions.size()) {
                     const Instruction& inst = circuit.instructions[prefix_end];
                     if (inst.type == GT::MEASURE || inst.type == GT::RESET ||
                         inst.has_condition)
                         break;
-                    start.budget_link.instruction = static_cast<int>(prefix_end);
-                    start.budget_link.inst = &inst;
-                    failure.at_instruction(static_cast<int>(prefix_end), &inst);
-                    if (inst.type != GT::BARRIER) mps_apply_instruction(start, inst, rng);
                     ++prefix_end;
                 }
-                start.budget_link.detach();
-                prefix_running = false;
-                failure.leave_instructions();
-                prefix_profile.emplace(circuit.n_qubits, 1);
-                prefix_profile->absorb_profile(start);
-                detail::MPSDispatch::clear_profile(start);
             }
 
-            // The team, now that the start chain is known. Every extra thread
-            // holds a trajectory chain of its own, and how large it grows is
-            // not known before the shots run, but it is bounded: no bond is
-            // wider than max_bond_dim, nor than the chain's two halves can
-            // carry. A thread is therefore sized for the widest chain the cap
-            // on bonds allows plus its largest transient (one two-site update,
-            // or a dense fallback when the shot's gates take one), which keeps
-            // every memory mode within max_memory_mb: a team that is not
-            // asked for by name only forms where those bounds fit, and a team
-            // of one is always allowed.
-            const std::uint64_t start_bytes =
-                reuse ? chain_bytes(start.tensors()) : 0;
+            // What the team is sized from. Every extra thread holds a trajectory
+            // chain of its own, and how large it grows is not known before the
+            // shots run, but it is bounded: no bond is wider than max_bond_dim,
+            // nor than the chain's two halves can carry. A thread is therefore
+            // sized for the widest chain the cap on bonds allows plus its
+            // largest transient (one two-site update, or a dense fallback when
+            // the shot's gates take one), which keeps every memory mode within
+            // max_memory_mb: a team that is not asked for by name only forms
+            // where those bounds fit, and a team of one is always allowed.
             const std::uint64_t placeholder_bytes =
                 chain_bytes(result.final_state.tensors());
             std::size_t one_site = 0, two_site = 0, shot_measures = 0;
@@ -2329,12 +2312,44 @@ MPSSimulator::Result MPSSimulator::run(
                 mps_thread_bound_bytes(circuit.n_qubits, max_bond_dim, dense);
             detail::ShotTeamRequest trajectories = request;
             trajectories.key_bits = has_measure ? n_clbits : circuit.n_qubits;
-            trajectories.held_bytes = detail::saturating_add(
-                detail::saturating_add(start_bytes, placeholder_bytes), thread_bytes);
+            trajectories.held_bytes = detail::saturating_add(placeholder_bytes, thread_bytes);
             trajectories.per_thread_bytes = thread_bytes;
+            trajectories.serial_only = watcher != nullptr && !watcher->forkable();
+
+            MPSState& start = start_slot.emplace(prototype);
+            if (reuse) {
+                // The start chain only adds to what the run holds, so a team
+                // refused beside an empty one would be refused beside any. Every
+                // refusal depends on the options and the memory, never on the
+                // work, so it is asked with no work counted.
+                (void)detail::shot_team(trajectories, chunks);
+
+                detail::apply_initial_state(plan, start, "MPSSimulator::run");
+                prefix_running = true;
+                start.budget_link.attach(&budget);
+                budget.set_state(chain_bytes(start.tensors()));
+                for (std::size_t i = 0; i < prefix_end; ++i) {
+                    const Instruction& inst = circuit.instructions[i];
+                    start.budget_link.instruction = static_cast<int>(i);
+                    start.budget_link.inst = &inst;
+                    failure.at_instruction(static_cast<int>(i), &inst);
+                    if (inst.type != Instruction::GateType::BARRIER)
+                        mps_apply_instruction(start, inst, rng);
+                }
+                start.budget_link.detach();
+                prefix_running = false;
+                failure.leave_instructions();
+                prefix_profile.emplace(circuit.n_qubits, 1);
+                prefix_profile->absorb_profile(start);
+                detail::MPSDispatch::clear_profile(start);
+            }
+
+            // The team, now that the start chain is known.
+            const std::uint64_t start_bytes = reuse ? chain_bytes(start.tensors()) : 0;
+            trajectories.held_bytes =
+                detail::saturating_add(trajectories.held_bytes, start_bytes);
             trajectories.work_per_shot = mps_trajectory_work(
                 circuit.n_qubits, max_bond_dim, one_site, two_site, shot_measures);
-            trajectories.serial_only = watcher != nullptr && !watcher->forkable();
             const detail::ShotTeam team = detail::shot_team(trajectories, chunks);
             const bool serial = team.threads <= 1;
             detail::ChunkObservers chunk_observers(watcher, chunks.count, !serial);
@@ -2688,6 +2703,7 @@ MPSSimulator::Result MPSSimulator::run(
                         // Sampling belongs to no trajectory: the record keeps
                         // the shots drawn before the failure and names no shot.
                         result.counts = chunk_counts.take(std::move(failed->partial));
+                        failure.set_shots_completed(failed->shot);
                         std::rethrow_exception(failed->error);
                     }
                     result.counts = chunk_counts.take();
