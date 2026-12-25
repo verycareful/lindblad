@@ -117,6 +117,11 @@ TEST(V11321CliffordShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
     }
 }
 
+TEST(V11321CliffordShots, AFailureOfARunOfNoShotsRecordsNone) {
+    v11321::expect_a_failure_without_shots_records_none(Clifford{}, v11321::trajectory(4, 4));
+    v11321::expect_a_failure_without_shots_records_none(Clifford{}, v11321::terminal(4));
+}
+
 TEST(V11321CliffordShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     v11321::expect_a_negative_team_refused(Clifford{}, v11321::trajectory(3, 3));
     v11321::expect_exact_without_a_team_refused(Clifford{}, v11321::trajectory(3, 3), {0, 1300});

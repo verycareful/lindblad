@@ -586,6 +586,22 @@ void expect_a_failure_after_sampling_keeps_the_shots(const Sim& sim,
     }
 }
 
+// The same failure in a run of no shots, whose one walk gives the final state
+// and counts nothing.
+template <class Sim>
+void expect_a_failure_without_shots_records_none(const Sim& sim, const lindblad::QuantumCircuit& qc) {
+    SCOPED_TRACE(Sim::name);
+    lindblad::RunPlan plan = unsaved();
+    plan.observations.observe(lindblad::Anchor::at_end(), std::make_shared<EndThrower>());
+    const auto record =
+        record_of<std::runtime_error>([&] { (void)sim.run(qc, 0, 7, Shots{}, plan); });
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(record->shots_requested, 0);
+    EXPECT_EQ(record->shots_completed, 0);
+    EXPECT_TRUE(record->counts.empty());
+    EXPECT_TRUE(std::holds_alternative<typename Sim::State>(record->state));
+}
+
 // =============================================================================
 // Refusals
 // =============================================================================

@@ -181,6 +181,11 @@ TEST(V11321MpsShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
     v11321::expect_a_failure_after_sampling_keeps_the_shots(Mps{}, wide);
 }
 
+TEST(V11321MpsShots, AFailureOfARunOfNoShotsRecordsNone) {
+    v11321::expect_a_failure_without_shots_records_none(Mps{}, v11321::trajectory(4, 4));
+    v11321::expect_a_failure_without_shots_records_none(Mps{}, v11321::terminal(4));
+}
+
 TEST(V11321MpsShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     for (const QuantumCircuit& qc : {v11321::trajectory(3, 3), v11321::terminal(3)}) {
         v11321::expect_a_negative_team_refused(Mps{}, qc);

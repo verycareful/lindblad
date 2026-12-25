@@ -2548,7 +2548,6 @@ MPSSimulator::Result MPSSimulator::run(
                 if (walked_per_shot) failure.set_shot(0);
                 run_trajectory(result.final_state, clreg, 0, trajectory_rng,
                                failure.position(), watcher);
-                if (walked_per_shot) failure.shot_done();
             } else {
                 // Terminal-only measurements (or none): one forward pass with
                 // MEASURE skipped; outcomes are sampled from the final state. That

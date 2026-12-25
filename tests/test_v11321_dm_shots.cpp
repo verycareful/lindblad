@@ -90,6 +90,11 @@ TEST(V11321DmShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
     v11321::expect_a_failure_after_sampling_keeps_the_shots(noisy(4), sampled(4, false));
 }
 
+TEST(V11321DmShots, AFailureOfARunOfNoShotsRecordsNone) {
+    v11321::expect_a_failure_without_shots_records_none(noisy(4), v11321::trajectory(4, 4));
+    v11321::expect_a_failure_without_shots_records_none(noisy(4), v11321::terminal(4));
+}
+
 TEST(V11321DmShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     v11321::expect_a_negative_team_refused(Dm{}, v11321::trajectory(3, 3));
     v11321::expect_a_negative_team_refused(Dm{}, sampled(3, true));

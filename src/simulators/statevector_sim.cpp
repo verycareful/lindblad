@@ -2629,7 +2629,6 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             sv_run_trajectory(*this, *sv_work, *exec, clreg, n_clbits,
                               rng, 0, "StatevectorSimulator::run",
                               runner->active() ? &*runner : nullptr, &failure.position());
-            if (walked_per_shot) failure.shot_done();
             clock.charge(&PhaseTimes::evolution);
             if (shots > 0) {
                 // sample_counts sums the whole state and refuses it through

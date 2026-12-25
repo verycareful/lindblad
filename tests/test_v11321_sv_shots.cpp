@@ -287,6 +287,11 @@ TEST(V11321SvShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
     v11321::expect_a_failure_after_sampling_keeps_the_shots(Sv{}, unmeasured);
 }
 
+TEST(V11321SvShots, AFailureOfARunOfNoShotsRecordsNone) {
+    v11321::expect_a_failure_without_shots_records_none(Sv{}, v11321::trajectory(4, 4));
+    v11321::expect_a_failure_without_shots_records_none(Sv{}, v11321::terminal(4));
+}
+
 TEST(V11321SvShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     v11321::expect_a_negative_team_refused(Sv{}, v11321::trajectory(3, 3));
     v11321::expect_a_negative_team_refused(Sv{}, v11321::terminal(3));

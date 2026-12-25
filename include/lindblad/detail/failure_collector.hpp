@@ -64,9 +64,9 @@ struct ShotPosition {
 // =============================================================================
 // Constructed before a run's try block, holding pointers to what the caller
 // passed and nothing else, so an ordinary run pays a few stores for it. The
-// run reports where it is as it goes (at_instruction, set_shot, shot_done);
-// on failure, fail() turns what exists into a FailedRun, saves it, puts it in
-// this thread's slot and rethrows.
+// run reports where it is as it goes (at_instruction, set_shot) and what it has
+// counted (set_shots_completed); on failure, fail() turns what exists into a
+// FailedRun, saves it, puts it in this thread's slot and rethrows.
 //
 // A failure before the first instruction has executed leaves no record, since
 // nothing has been computed, and is rethrown untouched.
@@ -95,7 +95,6 @@ public:
     void leave_instructions() noexcept { position_.leave_instructions(); }
     bool work_started() const noexcept { return work_started_ || position_.started; }
     void set_shot(int shot) noexcept { position_.set_shot(shot); }
-    void shot_done() noexcept { ++shots_completed_; }
 
     // The calling thread's position, for code that tracks it through a
     // ShotPosition pointer. Reaching an instruction through it marks work as
