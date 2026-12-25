@@ -26,10 +26,12 @@
 #include "lindblad/detail/hw_reach.hpp"
 #include "lindblad/detail/threading_model.hpp"
 #include "lindblad/failed_run.hpp"
+#include "lindblad/gates.hpp"
 #include "lindblad/hw_info.hpp"
 #include "lindblad/noise.hpp"
 #include "lindblad/observation.hpp"
 #include "lindblad/observers.hpp"
+#include "lindblad/qudit/qudit_simulator.hpp"
 #include "lindblad/simulators/clifford_sim.hpp"
 #include "lindblad/simulators/density_matrix_sim.hpp"
 #include "lindblad/simulators/mps_sim.hpp"
@@ -40,6 +42,7 @@
 #include "v11321_placement.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -67,6 +70,7 @@
 #include <sched.h>
 #include <spawn.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -417,6 +421,135 @@ TEST(V11321Process, SetFusionCostsGiveTwoProcessesTheSameBits) {
     }
 #else
     GTEST_SKIP() << "the child is started through /proc, Linux only";
+#endif
+}
+
+// =============================================================================
+// What a call without placement asks the operating system
+// =============================================================================
+// Such a call needs its thread's mask only for workers that a placed call has
+// bound, so a process that never places a team is to read none. The library's
+// reads and changes of masks are counted by standing in for the two functions
+// of the C library it makes them with; OpenMP's runtime does not go through
+// them. A child does the work, since a process stays one that has placed a team.
+
+namespace {
+constexpr const char* kMaskCallsRequest = "V11321_COUNT_MASK_CALLS";
+std::atomic<int> g_mask_reads{0};
+std::atomic<int> g_mask_changes{0};
+}  // namespace
+
+#if defined(__linux__)
+extern "C" int sched_getaffinity(pid_t thread, std::size_t bytes, cpu_set_t* mask) noexcept {
+    g_mask_reads.fetch_add(1);
+    const long got = ::syscall(SYS_sched_getaffinity, thread, bytes, mask);
+    if (got < 0) return -1;
+    std::memset(reinterpret_cast<char*>(mask) + got, 0, bytes - static_cast<std::size_t>(got));
+    return 0;
+}
+extern "C" int sched_setaffinity(pid_t thread, std::size_t bytes, const cpu_set_t* mask) noexcept {
+    g_mask_changes.fetch_add(1);
+    return ::syscall(SYS_sched_setaffinity, thread, bytes, mask) < 0 ? -1 : 0;
+}
+#endif
+
+// Run by OnlyAProcessThatHasPlacedATeamReadsItsMask, in a child.
+TEST(V11321Child, CountsItsMaskCalls) {
+    if (std::getenv(kMaskCallsRequest) == nullptr)
+        GTEST_SKIP() << "only for the process another test starts";
+    using detail::ScopedPlacement;
+    using detail::TeamLayout;
+    using v11321::placed_team;
+    constexpr int kRegions = 5;
+    const auto regions = [] {
+        for (int i = 0; i < kRegions; ++i) (void)detail::region_placement(TeamLayout::Unplaced);
+    };
+    const auto without_placement = [&] {
+        const ScopedPlacement placement(ThreadPlacement::None);
+        regions();
+    };
+    const auto one_thread_gates = [] {
+        Statevector small(2);
+        for (int i = 0; i < kRegions; ++i) gates::apply_h(small, 0);
+    };
+    // 3^8 amplitudes, above the serial cut of 2^12.
+    const auto qudit_run = [] {
+        QuditStatevector q(8, 3);
+        const std::vector<Complex128> identity = {{1, 0}, {0, 0}, {0, 0}, {0, 0}, {1, 0},
+                                                  {0, 0}, {0, 0}, {0, 0}, {1, 0}};
+        std::vector<QuditGateOp> gates;
+        for (int i = 0; i < kRegions; ++i)
+            gates.push_back({QuditGateOp::Type::SINGLE, i, -1, identity});
+        (void)QuditSimulator::run(q, gates, 1);
+    };
+    const auto statevector_run = [] {
+        StatevectorSimulator sim;
+        sim.options.thread_placement = ThreadPlacement::None;
+        sim.options.min_amplitudes_per_thread = 1;
+        QuantumCircuit qc(10);
+        for (int q = 0; q < qc.n_qubits; ++q) qc.ry(0.3 + q, q);
+        (void)sim.run(qc, 0, 1);
+    };
+    const auto shot_run = [] {
+        CliffordSimulator sim;
+        sim.options.max_parallel_shots = 2;
+        QuantumCircuit qc(3, 3);
+        qc.h(0).measure(0, 0).cx(0, 1).measure(1, 1);
+        (void)sim.run(qc, 4096, 1);
+    };
+    const auto reads = [](const std::function<void()>& work) {
+        const int before = g_mask_reads.load();
+        work();
+        return g_mask_reads.load() - before;
+    };
+
+    const std::vector<std::pair<const char*, std::function<void()>>> all = {
+        {"regions", regions},           {"without placement", without_placement},
+        {"one-thread gates", one_thread_gates}, {"a qudit run", qudit_run},
+        {"a statevector run", statevector_run}, {"a shot run", shot_run}};
+    // What the library reads once in a process, the topology say, is read here.
+    for (const auto& [name, work] : all) work();
+    const int changes = g_mask_changes.load();
+    for (const auto& [name, work] : all) EXPECT_EQ(reads(work), 0) << name;
+    EXPECT_EQ(g_mask_changes.load(), changes);
+
+    {
+        const ScopedPlacement placement(ThreadPlacement::Auto);
+        ASSERT_TRUE(placement.placed());
+        detail::t_placement->hold();
+        (void)placed_team(TeamLayout::Packed, 2);
+    }
+    EXPECT_EQ(reads(regions), kRegions) << "each is a call of its own";
+    EXPECT_EQ(reads(without_placement), 1);
+    EXPECT_EQ(reads(one_thread_gates), 0);
+    EXPECT_EQ(reads(qudit_run), 1);
+    EXPECT_EQ(reads(statevector_run), 1);
+    EXPECT_EQ(reads(shot_run), 1);
+    // The worker is released by now, and the mask has not changed.
+    (void)placed_team(TeamLayout::Unplaced, 2);
+    const int released = g_mask_changes.load();
+    for (int i = 0; i < kRegions; ++i) (void)placed_team(TeamLayout::Unplaced, 2);
+    EXPECT_EQ(g_mask_changes.load(), released);
+}
+
+TEST(V11321Process, OnlyAProcessThatHasPlacedATeamReadsItsMask) {
+#if defined(__linux__)
+    if (const std::string why = v11321::no_placement_here(); !why.empty()) GTEST_SKIP() << why;
+    if (hw::available_threads() < 2) GTEST_SKIP() << "one thread has no team";
+    const std::string request = std::string(kMaskCallsRequest) + "=1";
+    std::vector<char*> environment{const_cast<char*>(request.c_str())};
+    for (char** setting = environ; *setting != nullptr; ++setting) environment.push_back(*setting);
+    environment.push_back(nullptr);
+    std::string program = "/proc/self/exe";
+    std::string filter = "--gtest_filter=V11321Child.CountsItsMaskCalls";
+    char* argv[] = {program.data(), filter.data(), nullptr};
+    pid_t child = 0;
+    ASSERT_EQ(::posix_spawn(&child, program.c_str(), nullptr, nullptr, argv, environment.data()), 0);
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << "the child's own output says why";
+#else
+    GTEST_SKIP() << "thread placement needs Linux";
 #endif
 }
 

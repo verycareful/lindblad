@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/algorithms.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
@@ -218,6 +219,7 @@ QuditGrover::Result QuditGrover::search_with_oracle(
     }
     // ── STATEVECTOR path (default) ───────────────────────────────────────────
     else {
+        const detail::ScopedCallersMask callers;
         for (int shot = 0; shot < shots; ++shot) {
             QuditStatevector sv(n, d);
             for (int q = 0; q < n; ++q) sv.apply_1qudit(q, F);

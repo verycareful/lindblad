@@ -410,7 +410,7 @@ inline void for_each_run(const SvWork& work, const int* sorted_q, int m, Body&& 
 
     const TeamChoice choice = sv_team(work);
     const int team_size = choice.threads;
-    const RegionPlacement placement = region_placement(choice.layout);
+    const RegionPlacement placement = region_placement(choice.layout, team_size > 1);
 
     #pragma omp parallel num_threads(team_size) if(team_size > 1)
     {

@@ -266,7 +266,7 @@ void dm_superop_apply_inplace(Complex128* data,
                               dm_superop_class(dm_gate_qubits(sub_dim)), bg.size() * bg.size()});
     const int team = choice.threads;
     std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
-    const RegionPlacement placement = region_placement(choice.layout);
+    const RegionPlacement placement = region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         enter_region(placement);
@@ -298,7 +298,7 @@ void dm_ket_apply_inplace(Complex128* data,
                               bg.size()});
     const int team = choice.threads;
     std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
-    const RegionPlacement placement = region_placement(choice.layout);
+    const RegionPlacement placement = region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         enter_region(placement);
@@ -323,7 +323,7 @@ void dm_bra_apply_inplace(Complex128* data,
     const TeamChoice choice = dm_team({dim * bg.size(), dm_qubits(dim), dm_bra_class(dm_gate_qubits(sub_dim)), dim});
     const int team = choice.threads;
     std::vector<GroupProduct::Member> scratch = dm_group_scratch(product, team);
-    const RegionPlacement placement = region_placement(choice.layout);
+    const RegionPlacement placement = region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         enter_region(placement);
@@ -576,7 +576,7 @@ void DensityMatrix::apply_permutation(const std::vector<int>& full_perm) {
     std::vector<Complex128> out(dim * dim, Complex128(0.0, 0.0));
     const detail::TeamChoice choice = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Permute, dim});
     const int team = choice.threads;
-    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         detail::enter_region(placement);
@@ -599,7 +599,7 @@ void DensityMatrix::apply_mcp_phase(size_t mask, double lambda) {
     const double c = std::cos(lambda), s = std::sin(lambda);
     const detail::TeamChoice choice = detail::dm_team({dim * dim, n_qubits, detail::DmClass::Phase, dim});
     const int team = choice.threads;
-    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         detail::enter_region(placement);
@@ -674,6 +674,7 @@ double DensityMatrix::expectation_value_sparse(const SparsePauliOp& hamiltonian)
     // folded into the coefficient (same trick as SparsePauliOp to_matrix), the
     // per-row sign is one popcount parity, and the row loop is a reduction in
     // fixed segments (dm_pauli_term_trace).
+    const detail::ScopedCallersMask callers;
     double result = 0.0;
     for (const auto& term : hamiltonian.terms) {
         // Project convention (docs/Architecture.md "Conventions"): Pauli

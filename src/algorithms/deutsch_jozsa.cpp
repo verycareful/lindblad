@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/algorithms.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
@@ -119,6 +120,7 @@ QuditDeutschJozsa::Result QuditDeutschJozsa::solve(
     }
 
     // ── STATEVECTOR path (default) ───────────────────────────────────────────
+    const detail::ScopedCallersMask callers;
     QuditStatevector sv(n + 1, d);
     sv.apply_1qudit(n, Xm);
     sv.apply_1qudit(n, Fd);

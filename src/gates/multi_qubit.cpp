@@ -316,7 +316,7 @@ void apply_unitary(
     thread_local std::vector<double> tl_old_real;
     thread_local std::vector<double> tl_old_imag;
 
-    const detail::RegionPlacement group_placement = detail::region_placement(group_choice.layout);
+    const detail::RegionPlacement group_placement = detail::region_placement(group_choice.layout, group_team > 1);
     #pragma omp parallel num_threads(group_team) if(group_team > 1) firstprivate(block_size)
     {
         detail::enter_region(group_placement);
@@ -379,7 +379,7 @@ void apply_mcx(Statevector& sv, const std::vector<int>& controls,
     // disjoint, so the parallel swaps do not race.
     const detail::TeamChoice choice = detail::sv_team(detail::gate_work(dim));
     const int team = choice.threads;
-    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         detail::enter_region(placement);
@@ -412,7 +412,7 @@ void apply_mcp(Statevector& sv, const std::vector<int>& qubits,
 
     const detail::TeamChoice choice = detail::sv_team(detail::diagonal_work(dim));
     const int team = choice.threads;
-    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         detail::enter_region(placement);
@@ -483,7 +483,7 @@ void apply_permutation(Statevector& sv, const std::vector<int>& qubits,
                                                          : 2 * sv.dim;
     const detail::TeamChoice choice = detail::sv_team(detail::weighted_gate_work(sv.dim, 1, perm_work));
     const int team = static_cast<int>(std::min<size_t>(static_cast<size_t>(choice.threads), n_bg));
-    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
+    const detail::RegionPlacement placement = detail::region_placement(choice.layout, team > 1);
     #pragma omp parallel num_threads(team) if(team > 1)
     {
         detail::enter_region(placement);

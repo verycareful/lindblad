@@ -10,6 +10,7 @@
 #include "lindblad/operators.hpp"
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/pauli_rules.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/sv_runs.hpp"
 #include "lindblad/statevector.hpp"
@@ -490,6 +491,7 @@ double SparsePauliOp::expectation_value(const Statevector& sv) const {
     // The masks come from each term's own string, so the width check is what
     // keeps j = k ^ x_mask inside the amplitude arrays.
     detail::check_observable(*this, sv.n_qubits, "SparsePauliOp::expectation_value");
+    const detail::ScopedCallersMask callers;
     return expectation_of_groups(sv.real_parts, sv.imag_parts, sv.dim, group_by_x(terms),
                                  true);
 }
@@ -516,7 +518,8 @@ std::vector<double> SparsePauliOp::expectation_value_batch(
     // thread waits while a batch smaller than the team runs.
     const std::vector<PauliGroup> groups = group_by_x(terms);
     if (M >= hw::available_threads()) {
-        const detail::RegionPlacement placement = detail::region_placement(detail::TeamLayout::Unplaced);
+        const detail::RegionPlacement placement =
+            detail::region_placement(detail::TeamLayout::Unplaced, hw::available_threads() > 1);
         #pragma omp parallel
         {
             detail::enter_region(placement);
@@ -528,6 +531,7 @@ std::vector<double> SparsePauliOp::expectation_value_batch(
             }
         }
     } else {
+        const detail::ScopedCallersMask callers;
         for (size_t si = 0; si < M; ++si) {
             const Statevector* sv = states[si];
             results[si] =

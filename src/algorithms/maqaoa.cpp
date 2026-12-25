@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/algorithms.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/optimizer.hpp"
 #include "lindblad/detail/pauli_rules.hpp"
 #include "lindblad/detail/report.hpp"
@@ -369,6 +370,7 @@ static void evolve_into(
     const bool custom_mixer = !mixer.terms.empty();
     const int n_beta_slots  = custom_mixer ? mixer_layout.n_betas : n_mixer_orbits;
 
+    const detail::ScopedCallersMask callers;
     sv.initialize();
     if (!initial_thetas.empty() &&
         static_cast<int>(initial_thetas.size()) == nq) {

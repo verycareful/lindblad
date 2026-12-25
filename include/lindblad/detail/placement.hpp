@@ -60,14 +60,20 @@
 // 14-qubit QFT. What a kept binding may not do:
 //   - stay in a region that is not placed. A worker entering one (an Unplaced
 //     region of a placed call, or any region of a call without placement) is
-//     given back the mask of the call that bound it first.
+//     given the calling thread's mask first.
 //   - share a processor with another kept one. Layouts differ between calls,
 //     so a processor can be wanted while a worker of an earlier layout is
 //     still bound to it: that worker is released first. Workers bound to a
 //     whole domain share it and hold none of its processors.
 //   - outlive a change of the calling thread's mask. Bindings are made from
 //     the mask read at the start of the call, and a worker is released to
-//     that mask.
+//     that mask. OpenMP's workers do not follow a calling thread whose mask
+//     changes, so a released worker keeps a record of the mask it was given
+//     and is given the calling thread's when the two differ. One the library
+//     never gave a mask, or that something else has moved since, is left
+//     alone. A call without placement reads its mask for this only when it
+//     opens a team and some call of the process has placed workers
+//     (callers_mask).
 //   - be taken on trust. A worker's first region of a call checks that it
 //     runs on the processor, or in the domain, it is recorded on, and binds
 //     again when something else moved it off. A mask changed under it that
@@ -309,21 +315,35 @@ struct RegionPlacement {
     PlacementContext* context = nullptr;
     TeamLayout layout = TeamLayout::Unplaced;
     bool look = false;  // the team's threads read how long they have waited
+    // Without a context: what callers_mask() gave.
+    const std::vector<unsigned long>* callers = nullptr;
 };
 
 void enter_region_placed(const RegionPlacement& region) noexcept;
 
-// True once the thread has been a placed team's worker: it may hold a binding
-// kept from an earlier call.
+// True once the thread has been a placed call's worker: it may hold a binding
+// kept from an earlier call, or a mask the library released it to.
 inline thread_local bool t_may_hold_binding = false;
 
-// Gives the calling thread's kept binding up, if it holds one.
-void release_kept_binding() noexcept;
+// True once any thread of the process has been one.
+inline std::atomic<bool> g_workers_placed{false};
+
+// Gives the calling thread's kept binding up, if it holds one, and puts it on
+// `callers`, the mask of the thread that opened the region; null when that was
+// not read, and the thread then goes back to the mask of the call that bound
+// it. A thread the library has given no mask is left alone.
+void release_worker(const std::vector<unsigned long>* callers) noexcept;
+
+// The calling thread's mask, for a region without placement that it is about
+// to open with a team: read once for the length of a ScopedCallersMask, or for
+// this region outside one. Null when it cannot be read, or no team can start
+// here.
+const std::vector<unsigned long>* callers_mask() noexcept;
 
 // Called first by every thread of a region (master included).
 inline void enter_region(const RegionPlacement& region) noexcept {
     if (region.context != nullptr) enter_region_placed(region);
-    else if (t_may_hold_binding) release_kept_binding();
+    else if (t_may_hold_binding) release_worker(region.callers);
 }
 
 // Moves the OpenMP workers a team of `next` leaves out to the L3 domains that
@@ -478,6 +498,39 @@ private:
 };
 
 // =============================================================================
+// ScopedCallersMask - one read of the calling thread's mask for a whole call
+// =============================================================================
+// A call without placement needs its thread's mask at every team it opens
+// (callers_mask), and reading it takes 0.3 us. For the length of a scope the
+// first such region reads it and the others use what it read. A run that
+// applies its gates without a ScopedPlacement makes one, which joins that of
+// the call it is part of, if any. `own` is for ScopedPlacement: a simulator's
+// call reads the mask anew wherever it is made.
+struct CallersMask {
+    const std::vector<unsigned long>* mask = nullptr;  // null until it is known
+    std::vector<unsigned long> storage;
+};
+inline thread_local CallersMask* t_callers_mask = nullptr;
+
+class ScopedCallersMask {
+public:
+    explicit ScopedCallersMask(bool own = false) noexcept : previous_(t_callers_mask) {
+        if (own || previous_ == nullptr) t_callers_mask = &mask_;
+    }
+    ~ScopedCallersMask() { t_callers_mask = previous_; }
+
+    ScopedCallersMask(const ScopedCallersMask&) = delete;
+    ScopedCallersMask& operator=(const ScopedCallersMask&) = delete;
+
+    // Spares the read: `mask`, which outlives the scope, is the thread's.
+    void known(const std::vector<unsigned long>& mask) noexcept { mask_.mask = &mask; }
+
+private:
+    CallersMask mask_;
+    CallersMask* previous_;
+};
+
+// =============================================================================
 // ScopedPlacement - placement for the length of one simulator call
 // =============================================================================
 // Makes a context the calling thread's and gives the calling thread its mask
@@ -504,6 +557,7 @@ public:
 private:
     std::unique_ptr<PlacementContext> context_;
     PlacementContext* previous_;
+    ScopedCallersMask callers_{true};
 };
 
 // The layout a rule without its own choice gives its passes, for the length
@@ -522,10 +576,14 @@ private:
 // True when the calling thread's call has placement in force.
 inline bool placement_in_force() noexcept { return t_placement != nullptr && t_placement->placed(); }
 
-// Taken by a region's master before the region starts. Outside a call with
-// placement in force it holds no context, and enter_region does nothing.
-inline RegionPlacement region_placement(TeamLayout layout) noexcept {
-    if (!placement_in_force()) return {nullptr, layout};
+// Taken by a region's master before the region starts. `team` is false for a
+// region of one thread. Outside a call with placement in force it holds no
+// context, and enter_region only releases workers that placed calls bound.
+inline RegionPlacement region_placement(TeamLayout layout, bool team = true) noexcept {
+    if (!placement_in_force()) {
+        const bool ask = team && g_workers_placed.load(std::memory_order_relaxed);
+        return {nullptr, layout, false, ask ? callers_mask() : nullptr};
+    }
     const bool look = !t_placement->watch_paused() && t_placement->before_region();
     return {t_placement, layout, look};
 }

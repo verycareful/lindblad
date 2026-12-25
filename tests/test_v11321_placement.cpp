@@ -49,6 +49,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #ifdef _OPENMP
@@ -634,6 +635,154 @@ TEST_F(V11321Placement, AWidenedMaskReachesTheWorkersAtTheNextCall) {
                 EXPECT_EQ(m, kStartingMask);
         });
     }
+}
+
+// The kinds of call that open a team without placement: with no scope at all,
+// with one that asks for none, with one that has none to give (the mask is in
+// one domain), with one that leaves the region Unplaced, and the library's own
+// regions outside a simulator.
+TEST_F(V11321Placement, AChangedMaskReachesTheWorkersOfEveryKindOfCall) {
+#ifdef _OPENMP
+    if (all_ < 3) GTEST_SKIP() << "no mask between two processors and all of them";
+    const Processors two{*topology_.domains[0].begin(), *topology_.domains[1].begin()};
+    Processors one_domain = topology_.domains[0];
+    if (one_domain.size() < 2) GTEST_SKIP() << "a domain of one processor";
+    const SparsePauliOp zz({{"ZIZ", Complex128(1, 0)}});
+    const Statevector state(3);
+    const std::vector<std::pair<const char*, std::function<void()>>> kinds = {
+        {"no scope", [] { (void)placed_team(TeamLayout::Unplaced, 2); }},
+        {"None",
+         [] {
+             const ScopedPlacement placement(ThreadPlacement::None);
+             (void)placed_team(TeamLayout::Unplaced, 2);
+         }},
+        {"Auto",
+         [] {
+             const ScopedPlacement placement(ThreadPlacement::Auto);
+             (void)placed_team(TeamLayout::Unplaced, 2);
+         }},
+        {"QuditStatevector::apply_1qudit",
+         [] {
+             QuditStatevector q(8, 3);  // 3^8 amplitudes, above the serial cut of 2^12
+             q.apply_1qudit(0, {{1, 0}, {0, 0}, {0, 0}, {0, 0}, {1, 0}, {0, 0}, {0, 0}, {0, 0}, {1, 0}});
+         }},
+        {"SparsePauliOp::expectation_value_batch",
+         [&] {
+             (void)zz.expectation_value_batch(std::vector<const Statevector*>(8, &state));
+         }},
+        {"a Clifford shot team",
+         [] {
+             Shots shots;
+             shots.team = 2;
+             (void)v11321::Clifford{}.run(v11321::trajectory(5, 5), 4096, kSeed, shots);
+         }},
+    };
+    const std::vector<std::pair<Processors, Processors>> changes = {
+        {two, kStartingMask}, {kStartingMask, two}, {two, one_domain}};
+    for (const auto& [kind, call] : kinds) {
+        for (const auto& [before, after] : changes) {
+            // A worker still bound when the mask changes, and one released.
+            for (const bool released : {false, true}) {
+                SCOPED_TRACE(std::string(kind) + ", " + std::to_string(before.size()) + " to " +
+                             std::to_string(after.size()) + (released ? ", released" : ", bound"));
+                on_a_new_thread([&] {
+                    omp_set_num_threads(2);
+                    ASSERT_TRUE(v11321::run_on(before));
+                    leave_a_bound_team(2);
+                    if (released) {
+                        (void)placed_team(TeamLayout::Unplaced, 2);
+                        ASSERT_EQ(callers_team(2).at(1), before);
+                    }
+                    ASSERT_TRUE(v11321::run_on(after));
+                    call();
+                    EXPECT_EQ(callers_team(2).at(1), after);
+                    EXPECT_EQ(my_processors(), after);
+                });
+            }
+        }
+    }
+#endif
+}
+
+TEST_F(V11321Placement, AReleasedWorkerTheCallerPlacedIsLeftAlone) {
+#ifdef _OPENMP
+    if (all_ < 3) GTEST_SKIP() << "no mask between two processors and all of them";
+    const Processors two{*topology_.domains[0].begin(), *topology_.domains[1].begin()};
+    const Processors own{*kStartingMask.rbegin()};
+    for (const ThreadPlacement option : {ThreadPlacement::None, ThreadPlacement::Auto}) {
+        SCOPED_TRACE(to_string(option));
+        on_a_new_thread([&] {
+            const auto call = [&] {
+                const ScopedPlacement placement(option);
+                (void)placed_team(TeamLayout::Unplaced, 2);
+            };
+            leave_a_bound_team(2);
+            call();
+#pragma omp parallel num_threads(2)
+            if (omp_get_thread_num() == 1) (void)v11321::run_on(own);
+            for (const Processors& mask : {kStartingMask, two, kStartingMask}) {
+                ASSERT_TRUE(v11321::run_on(mask));
+                call();
+                EXPECT_EQ(callers_team(2).at(1), own);
+            }
+            // The library's again once a placed call has bound it.
+            leave_a_bound_team(2);
+            call();
+            EXPECT_EQ(callers_team(2).at(1), kStartingMask);
+        });
+    }
+#endif
+}
+
+TEST_F(V11321Placement, AWorkerReleasedForAnotherCallersTeamFollowsItsOwnCaller) {
+#if defined(__linux__) && defined(_OPENMP)
+    if (!topology_.cores_known()) GTEST_SKIP() << "the cores are not known: domains are shared";
+    on_a_new_thread([&] {
+        const Processors& domain = topology_.domains[0];
+        leave_a_bound_team(all_);
+        // A second caller's team wants the same processors.
+        std::thread([&] {
+            leave_a_bound_team(all_);
+            EXPECT_EQ(narrowed(callers_team(all_)), all_ - 1);
+        }).join();
+        ASSERT_EQ(narrowed(callers_team(all_)), 0) << "the first caller's workers were released";
+        ASSERT_TRUE(v11321::run_on(domain));
+        (void)placed_team(TeamLayout::Unplaced, all_);
+        EXPECT_EQ(narrowed(callers_team(all_), domain), 0);
+    });
+#endif
+}
+
+TEST_F(V11321Placement, ABoundCallersBindingIsNotTakenForItsMask) {
+#ifdef _OPENMP
+    // A call without placement made from inside a placed one, whose calling
+    // thread is bound to one processor.
+    for (const ThreadPlacement option : {ThreadPlacement::None, ThreadPlacement::Auto}) {
+        SCOPED_TRACE(to_string(option));
+        on_a_new_thread([&] {
+            const ScopedPlacement outer(ThreadPlacement::Auto);
+            ASSERT_TRUE(outer.placed());
+            detail::t_placement->hold();
+            (void)placed_team(TeamLayout::Packed, 2);
+            ASSERT_NE(my_processors(), kStartingMask);
+            const ScopedPlacement inner(option);
+            ASSERT_FALSE(inner.placed());
+            (void)placed_team(TeamLayout::Unplaced, 2);
+            EXPECT_EQ(callers_team(2).at(1), kStartingMask);
+        });
+    }
+    // A worker that a region of the caller's own makes a calling thread, while
+    // it is bound.
+    on_a_new_thread([&] {
+        omp_set_max_active_levels(2);
+        leave_a_bound_team(all_);
+        std::vector<std::vector<Processors>> inner(2);
+#pragma omp parallel num_threads(2)
+        inner[static_cast<std::size_t>(omp_get_thread_num())] = placed_team(TeamLayout::Unplaced, 2);
+        for (const std::vector<Processors>& team : inner)
+            for (const Processors& m : team) EXPECT_EQ(m, kStartingMask);
+    });
+#endif
 }
 
 TEST_F(V11321Placement, AWorkerMovedByTheCallerIsBoundAgain) {
