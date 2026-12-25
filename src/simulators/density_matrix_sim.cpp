@@ -1842,11 +1842,15 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             const int owner = detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts,
                                                       chunk_failures, make_worker);
             worker_models.fold();
-            detail::report_shot_team(
-                result.execution, team, options.threading_costs,
-                1 + static_cast<int>(std::count_if(own.begin(), own.end(),
-                                                   [](const auto& m) { return m != nullptr; })),
-                serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads);
+            // The one trajectory of a run of no shots gives the final state and
+            // is no shot: such a run reports no shot loop.
+            if (shots > 0) {
+                detail::report_shot_team(
+                    result.execution, team, options.threading_costs,
+                    1 + static_cast<int>(std::count_if(own.begin(), own.end(),
+                                                       [](const auto& m) { return m != nullptr; })),
+                    serial ? static_cast<int>(hw::available_threads()) : team.kernel_threads);
+            }
             if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
                 // The serial record: the shots before the failing one, and that
                 // shot's matrix, whichever thread ran it.
