@@ -200,5 +200,12 @@ inline void interleave(const Lane8& c, const Lane8& d, Lane8& x, Lane8& y) {
 inline void lane_load(Lane8& v, const double* p) noexcept { std::memcpy(&v, p, sizeof v); }
 inline void lane_store(double* p, const Lane8& v) noexcept { std::memcpy(p, &v, sizeof v); }
 
+// Every lane = x.
+inline void lane_fill(Lane8& v, double x) noexcept {
+    double lanes[kLanes];
+    for (double& lane : lanes) lane = x;
+    lane_load(v, lanes);
+}
+
 }  // namespace detail
 }  // namespace lindblad

@@ -423,30 +423,30 @@ template <bool SomeLanes>
     // A Lane8 store may alias anything reached through a reference, so the
     // loop reads its own copy.
     const detail::LaneMask lanes = picked;
-    // Picked blocks are consecutive for as long as the lowest high qubit's
-    // stride; with no high qubit the whole state is one run.
-    constexpr size_t kWholeState = ~(std::numeric_limits<size_t>::max() >> 1);
-    const size_t run = high_mask != 0 ? size_t{1} << high[0] : kWholeState;
+    // The coefficients are spread over their lanes once, before the loop: with
+    // registers narrower than a Lane8, GCC spreads a double through the stack,
+    // which costs more than a block's arithmetic.
+    Lane8 cc, ss;
+    detail::lane_fill(cc, c);
+    detail::lane_fill(ss, s);
+    // One loop with a masked step per block, not one per run of consecutive
+    // blocks: with a qubit just above kLaneBits a run is one or two blocks, and
+    // entering a loop for each costs more than the step does on any run.
     size_t b = detail::insert_zeros(begin, high.data(), static_cast<int>(high.size()));
-    for (size_t g = begin; g < end;) {
-        const size_t len = std::min(run - (b & (run - 1)), end - g);
-        const size_t first = (b | high_mask) << detail::kLaneBits;
-        for (size_t k = 0; k < len; ++k) {
-            const size_t a = first + (k << detail::kLaneBits);
-            Lane8 r, i;
-            detail::lane_load(r, rp + a);
-            detail::lane_load(i, ip + a);
-            Lane8 nr = r * c - i * s;
-            Lane8 ni = r * s + i * c;
-            if constexpr (SomeLanes) {
-                detail::lane_select(lanes, nr, r, nr);
-                detail::lane_select(lanes, ni, i, ni);
-            }
-            detail::lane_store(rp + a, nr);
-            detail::lane_store(ip + a, ni);
+    for (size_t g = begin; g < end; ++g) {
+        const size_t a = (b | high_mask) << detail::kLaneBits;
+        Lane8 r, i;
+        detail::lane_load(r, rp + a);
+        detail::lane_load(i, ip + a);
+        Lane8 nr = r * cc - i * ss;
+        Lane8 ni = r * ss + i * cc;
+        if constexpr (SomeLanes) {
+            detail::lane_select(lanes, nr, r, nr);
+            detail::lane_select(lanes, ni, i, ni);
         }
-        g += len;
-        b = detail::next_clear(b + len - 1, high_mask);
+        detail::lane_store(rp + a, nr);
+        detail::lane_store(ip + a, ni);
+        b = detail::next_clear(b, high_mask);
     }
 }
 
