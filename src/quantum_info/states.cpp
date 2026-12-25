@@ -92,11 +92,12 @@ Operator Operator::tensor(const Operator& other) const {
     size_t d = d1 * d2;
     std::vector<Complex128> result(d * d, Complex128(0.0, 0.0));
 
+    // `this` holds the low bits of both indices, so the result is other ⊗ this.
     for (size_t i1 = 0; i1 < d1; ++i1) {
         for (size_t j1 = 0; j1 < d1; ++j1) {
             for (size_t i2 = 0; i2 < d2; ++i2) {
                 for (size_t j2 = 0; j2 < d2; ++j2) {
-                    result[(i1*d2+i2) * d + (j1*d2+j2)] =
+                    result[(i2*d1+i1) * d + (j2*d1+j1)] =
                         data[i1*d1+j1] * other.data[i2*d2+j2];
                 }
             }
