@@ -34,7 +34,9 @@ Important CMake options:
 - `LINDBLAD_MPS_THETA_HARVEST` (default `OFF`): every MPS bond split offers its
   two-site block to a harvest that writes one representative per distinct
   shape, as autonne-format hexfloat, plus a shape histogram at exit, under
-  `theta_harvest/` in the working directory. A profiling build, not a
+  `theta_harvest/` in the working directory. Shot threads share the harvest:
+  the counts are those of one thread, but which block of a shape is written
+  depends on which thread reaches it first. A profiling build, not a
   production one.
 
 Example with options:
