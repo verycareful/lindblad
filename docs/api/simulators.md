@@ -854,7 +854,9 @@ class DensityMatrix {
 **Validity and normalization**:
 
 - `trace()` returns $\text{Tr}(\rho)$, `purity()` returns $\text{Tr}(\rho^2)$
-- `is_valid(atol)` checks trace and Hermiticity, at the framework tolerance.
+- `is_valid(atol)` checks trace and Hermiticity, at the framework tolerance. An
+  imaginary part on the diagonal counts against Hermiticity, and a matrix with an
+  entry that is not finite is not valid at any tolerance.
   Positive semi-definiteness is NOT verified: a full check needs an
   eigendecomposition and is $O(4^n)$
 - `normalize()` divides every entry by the trace. It throws when there is no
@@ -871,7 +873,8 @@ Pure state conversion:
 $$\rho = |\psi\rangle\langle\psi| \quad \Rightarrow \quad \rho_{ij} = \psi_i \cdot \overline{\psi_j}$$
 
 Initial state $|0\rangle$ gives:
-$$\rho = \begin{bmatrix} 1 & 0 \\ 0 & 0 & \ddots \\ 0 & \cdots & 0 \end{bmatrix}$$
+
+$$\rho = \begin{bmatrix} 1 & 0 & \cdots & 0 \cr 0 & 0 & \cdots & 0 \cr \vdots & \vdots & \ddots & \vdots \cr 0 & 0 & \cdots & 0 \end{bmatrix}$$
 
 ### Gate Application: Localized Tensor Operation
 
@@ -920,7 +923,7 @@ void DensityMatrix::apply_gate(const std::vector<Complex128>& U,
 
 ### Kraus Operator Application
 
-For noise channels with $m$ Kraus operators $\{K_1, \ldots, K_m\}$ satisfying $\sum_i K_i^\dagger K_i = I$:
+For noise channels with $m$ Kraus operators $\lbrace K_1, \ldots, K_m \rbrace$ satisfying $\sum_i K_i^\dagger K_i = I$:
 
 $$\rho \to \sum_{i=1}^{m} K_i \rho K_i^\dagger$$
 
@@ -1133,7 +1136,7 @@ $$\langle P \rangle = 2^{-n} \text{Tr}(P_0 \rho) \quad \text{where} \quad P_0 \t
 
 Efficient exact simulation of Clifford circuits using stabilizer tableau representation.
 
-The supported gate set is $\{H, S, S^\dagger, \sqrt{X}, \sqrt{X}^\dagger, X, Y, Z, CX, CY, CZ, SWAP, iSWAP, ECR\}$, together with $P$, $RX$, $RY$, $RZ$, $RXX$, $RYY$, $RZZ$ and $RZX$ at multiples of $\pi/2$, which are the angles at which those rotations are Clifford.
+The supported gate set is $\lbrace H, S, S^\dagger, \sqrt{X}, \sqrt{X}^\dagger, X, Y, Z, CX, CY, CZ, SWAP, iSWAP, ECR \rbrace$, together with $P$, $RX$, $RY$, $RZ$, $RXX$, $RYY$, $RZZ$ and $RZX$ at multiples of $\pi/2$, which are the angles at which those rotations are Clifford.
 
 Global phase is not represented in the stabilizer formalism, so the backend reproduces each gate up to phase. That is exact for measurement outcomes and Pauli expectations, which is everything this backend reports.
 
@@ -1141,14 +1144,10 @@ Global phase is not represented in the stabilizer formalism, so the backend repr
 
 **Tableau**: $2N \times (2N+1)$ binary matrix representing stabilizers and destabilizers:
 
-$$\begin{pmatrix}
-\text{Destabilizer}_0 & \text{phase}_0 \\
-\vdots \\
-\text{Destabilizer}_{N-1} & \text{phase}_{N-1} \\
-\text{Stabilizer}_0 & \text{phase}_N \\
-\vdots \\
-\text{Stabilizer}_{N-1} & \text{phase}_{2N-1}
-\end{pmatrix}$$
+| Rows | Columns $0$ to $2N-1$ | Column $2N$ |
+|---|---|---|
+| $0$ to $N-1$ | the $N$ destabilizers | their phase bits |
+| $N$ to $2N-1$ | the $N$ stabilizers | their phase bits |
 
 Each row represents a Pauli operator as:
 - Columns $0$ to $N-1$: X-part (1 = X or Y component present)
@@ -1166,7 +1165,7 @@ Each gate updates the tableau via row operations:
 **Hadamard** ($H$): Swap X and Z parts
 - For all rows: `(row.x, row.z) = (row.z, row.x)`
 
-**S-gate** ($S = \text{diag}(1, i)$): Updates Z component
+**S-gate**, $S = \text{diag}(1, i)$: Updates Z component
 - For each row: If `row.x[i] = 1`, XOR with `row.z`
 
 **CNOT** (control=i, target=j): Coupled row operations
@@ -1218,7 +1217,7 @@ feedforward, or reset use the general per-shot trajectory path.
 ### Use Cases & Limitations
 
 **Strengths**:
-- Polynomial ($O(N^2)$) space and time for Clifford circuits
+- Polynomial space and time, $O(N^2)$, for Clifford circuits
 - Exact for arbitrarily large systems (limited by RAM, not exponential scaling)
 - Ideal for stabilizer codes and error correction benchmarks
 
@@ -1388,7 +1387,7 @@ An MPS decomposes an $n$-qubit state as:
 
 $$|\psi\rangle = \sum_{s_0, \ldots, s_{n-1}} M_0^{s_0} \cdot M_1^{s_1} \cdots M_{n-1}^{s_{n-1}} |s_0, \ldots, s_{n-1}\rangle$$
 
-where each $M_i^{s_i}$ is a $(\chi \times \chi)$ matrix (bond dimension $\chi$) and $s_i \in \{0, 1\}$ is the physical index.
+where each $M_i^{s_i}$ is a $(\chi \times \chi)$ matrix (bond dimension $\chi$) and $s_i \in \lbrace 0, 1 \rbrace$ is the physical index.
 
 **Data Structure**:
 
@@ -1596,7 +1595,7 @@ and what it cost:
   `fidelity_estimate()`; `fidelity_lower_bound()` counts it, so the bound stays
   a bound. Zero unless some split took the Gram rung.
 - `max_verify_residual_excess()`: the worst factorisation error verification
-  accepted, as a fraction of $\|M\|_F^2$, maximised over splits. The Frobenius
+  accepted, as a fraction of $\lVert M \rVert_F^2$, maximised over splits. The Frobenius
   identity holds with equality for a true truncated SVD, so this reports the
   excess over that ideal rather than the raw residual, and a healthy run sits
   near the square of machine epsilon. It says how close a run came to being
@@ -2019,7 +2018,7 @@ no norm before either sampling path draws.
 ### Choosing the Sampling Path
 
 Terminal sampling has two paths that draw from the same distribution, the
-chain's own normalised one, $|a_k|^2 / \text{norm\_sq}()$, so `MPSSimulator::run`
+chain's own normalised one, $|a_k|^2$ divided by `norm_sq()`, so `MPSSimulator::run`
 picks whichever is cheaper for the chain it holds and the shots requested. For a
 truncated chain, whose `norm_sq()` sits below 1 by what the splits discarded,
 both paths still draw that distribution. Both costs follow from the bond profile, so the

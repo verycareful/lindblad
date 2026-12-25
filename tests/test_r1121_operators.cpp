@@ -404,16 +404,23 @@ TEST(R1121Operators, TensorOfOperatorsKronStructure) {
     auto Z = Operator::from_circuit(qz);
     auto t = X.tensor(Z);
     EXPECT_EQ(t.n_qubits, 2);
-    // Operator::tensor(other): this on one factor, other on the other.
-    // Verify it is one of the two Kronecker orders (associativity-agnostic).
-    auto k1 = kron(Z.data, 2, X.data, 2);
-    auto k2 = kron(X.data, 2, Z.data, 2);
-    bool matches_k1 = true, matches_k2 = true;
-    for (size_t i = 0; i < 16; ++i) {
-        if (std::abs(t.data[i].real - k1[i].real) > kTol ||
-            std::abs(t.data[i].imag - k1[i].imag) > kTol) matches_k1 = false;
-        if (std::abs(t.data[i].real - k2[i].real) > kTol ||
-            std::abs(t.data[i].imag - k2[i].imag) > kTol) matches_k2 = false;
-    }
-    EXPECT_TRUE(matches_k1 || matches_k2) << "tensor must be a Kronecker product";
+    // The left operand is qubit 0, the low bit of the index: t = Z ⊗ X.
+    expect_mat_eq(t.data, kron(Z.data, 2, X.data, 2));
+}
+
+// Operator and SparsePauliOp place their factors the same way, so converting
+// before or after the product gives one matrix. The factors differ in width,
+// and a Y in each carries a phase.
+TEST(R1121Operators, TensorCommutesWithFromPauli) {
+    const auto a = SparsePauliOp::from_list(
+        {{"XY", Complex128(0.5, 0.0)}, {"ZI", Complex128(0.0, 2.0)}});
+    const auto b = SparsePauliOp::from_list({{"Y", Complex128(1.0, 0.0)}});
+
+    const Operator converted_after = Operator::from_pauli(a.tensor(b));
+    const Operator converted_before =
+        Operator::from_pauli(a).tensor(Operator::from_pauli(b));
+
+    EXPECT_EQ(converted_before.n_qubits, 3);
+    EXPECT_EQ(converted_after.n_qubits, 3);
+    expect_mat_eq(converted_before.data, converted_after.data);
 }

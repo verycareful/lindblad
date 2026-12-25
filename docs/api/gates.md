@@ -17,26 +17,38 @@ All single-qubit gates act on amplitude pairs: member 0 at an index with the tar
 
 ### Pauli Gates
 
-**X Gate** (`apply_x`): Implements $X = \begin{bmatrix} 0 & 1 \\ 1 & 0 \end{bmatrix}$
+**X Gate** (`apply_x`): Implements
+
+$$X = \begin{bmatrix} 0 & 1 \cr 1 & 0 \end{bmatrix}$$
+
 - **Operation**: Swaps amplitudes between qubit=0 and qubit=1 states
 - **Code**: Two `std::swap` operations per amplitude pair (no arithmetic)
 - **Complexity**: $O(2^n)$ iterations, one swap per pair
 
-**Y Gate** (`apply_y`): Implements $Y = \begin{bmatrix} 0 & -i \\ i & 0 \end{bmatrix}$
+**Y Gate** (`apply_y`): Implements
+
+$$Y = \begin{bmatrix} 0 & -i \cr i & 0 \end{bmatrix}$$
+
 - **Operation**: Maps $|\psi_0\rangle \to -i|\psi_1\rangle$ and $|\psi_1\rangle \to i|\psi_0\rangle$
 - **Code**: For each pair (r0, i0, r1, i1):
   - `new_0 = (i1, -r1)` (multiply by $-i$)
   - `new_1 = (-i0, r0)` (multiply by $i$)
 - **Complexity**: Two complex multiplications per pair
 
-**Z Gate** (`apply_z`): Implements $Z = \begin{bmatrix} 1 & 0 \\ 0 & -1 \end{bmatrix}$
+**Z Gate** (`apply_z`): Implements
+
+$$Z = \begin{bmatrix} 1 & 0 \cr 0 & -1 \end{bmatrix}$$
+
 - **Operation**: Negates all amplitudes where qubit=1
 - **Code**: Single loop over `[i+step, i+2*step)` range; negate both real and imag parts
 - **Complexity**: $O(2^n)$ negations
 
 ### Hadamard Gate
 
-(`apply_h`): Implements $H = \frac{1}{\sqrt{2}}\begin{bmatrix} 1 & 1 \\ 1 & -1 \end{bmatrix}$
+(`apply_h`): Implements
+
+$$H = \frac{1}{\sqrt{2}}\begin{bmatrix} 1 & 1 \cr 1 & -1 \end{bmatrix}$$
+
 - **Operation**: For each amplitude pair:
   - $\text{new}_0 = \frac{1}{\sqrt{2}}(\text{old}_0 + \text{old}_1)$
   - $\text{new}_1 = \frac{1}{\sqrt{2}}(\text{old}_0 - \text{old}_1)$
@@ -45,7 +57,10 @@ All single-qubit gates act on amplitude pairs: member 0 at an index with the tar
 
 ### Phase Gates
 
-**S Gate** (`apply_s`): Implements $S = \begin{bmatrix} 1 & 0 \\ 0 & i \end{bmatrix}$ (phase gate with $\lambda = \pi/2$)
+**S Gate** (`apply_s`): Phase gate with $\lambda = \pi/2$; implements
+
+$$S = \begin{bmatrix} 1 & 0 \cr 0 & i \end{bmatrix}$$
+
 - **Operation**: Multiplies qubit=1 amplitudes by $i$
 - **Code**: Only modify `[i+step, i+2*step)` range; complex multiplication $(r + im \cdot i) \cdot i = -im + r \cdot i$
 - **Transformation**: `(r, im) → (-im, r)`
@@ -58,32 +73,46 @@ All single-qubit gates act on amplitude pairs: member 0 at an index with the tar
 
 **T† Gate** (`apply_tdg`): Adjoint with phase = $e^{-i\pi/4}$
 
-**SX and SX† Gates**: Sqrt-X gates; $SX = \begin{bmatrix} \frac{1+i}{2} & \frac{1-i}{2} \\ \frac{1-i}{2} & \frac{1+i}{2} \end{bmatrix}$
+**SX and SX† Gates**: Sqrt-X gates. SX is
+
+$$SX = \begin{bmatrix} \frac{1+i}{2} & \frac{1-i}{2} \cr \frac{1-i}{2} & \frac{1+i}{2} \end{bmatrix}$$
+
 - **Implementation**: Via `apply_single_qubit_matrix` helper
 
 ### Rotation Gates
 
 **RX(θ)** (`apply_rx`): Rotation around X-axis
-$$RX(\theta) = \begin{bmatrix} \cos(\theta/2) & -i\sin(\theta/2) \\ -i\sin(\theta/2) & \cos(\theta/2) \end{bmatrix}$$
+
+$$RX(\theta) = \begin{bmatrix} \cos(\theta/2) & -i\sin(\theta/2) \cr -i\sin(\theta/2) & \cos(\theta/2) \end{bmatrix}$$
+
 - **Code**: Compute `cos_half = cos(θ/2)` and `sin_half = sin(θ/2)`, then call `apply_single_qubit_matrix` with matrix elements as `(ar, ai)` pairs
 - **Complexity**: Two `sin`/`cos` evaluations per gate application
 
 **RY(θ)** (`apply_ry`): Rotation around Y-axis
-$$RY(\theta) = \begin{bmatrix} \cos(\theta/2) & -\sin(\theta/2) \\ \sin(\theta/2) & \cos(\theta/2) \end{bmatrix}$$
+
+$$RY(\theta) = \begin{bmatrix} \cos(\theta/2) & -\sin(\theta/2) \cr \sin(\theta/2) & \cos(\theta/2) \end{bmatrix}$$
+
 - **Code**: Similar to RX, but imaginary components are zero
 
 **RZ(θ)** (`apply_rz`): Rotation around Z-axis (diagonal gate)
-$$RZ(\theta) = \begin{bmatrix} e^{-i\theta/2} & 0 \\ 0 & e^{i\theta/2} \end{bmatrix}$$
+
+$$RZ(\theta) = \begin{bmatrix} e^{-i\theta/2} & 0 \cr 0 & e^{i\theta/2} \end{bmatrix}$$
+
 - **Code**: Call `apply_diagonal_phase` with phase0 = $\cos(\theta/2) - i\sin(\theta/2)$ and phase1 = $\cos(\theta/2) + i\sin(\theta/2)$
 - **Optimization**: Avoids amplitude mixing; only scales by phase
 
-**Phase Gate P(λ)** (`apply_p`): Implements $P(\lambda) = \begin{bmatrix} 1 & 0 \\ 0 & e^{i\lambda} \end{bmatrix}$
+**Phase Gate P(λ)** (`apply_p`): Implements
+
+$$P(\lambda) = \begin{bmatrix} 1 & 0 \cr 0 & e^{i\lambda} \end{bmatrix}$$
+
 - **Code**: Call `apply_diagonal_phase(sv, q, 1.0, 0.0, cos(λ), sin(λ))`
 
 ### General Unitary Gates
 
 **U(θ, φ, λ)** (`apply_u`): General single-qubit unitary
-$$U(\theta, \phi, \lambda) = \begin{bmatrix} \cos(\theta/2) & -e^{i\lambda}\sin(\theta/2) \\ e^{i\phi}\sin(\theta/2) & e^{i(\lambda+\phi)}\cos(\theta/2) \end{bmatrix}$$
+
+$$U(\theta, \phi, \lambda) = \begin{bmatrix} \cos(\theta/2) & -e^{i\lambda}\sin(\theta/2) \cr e^{i\phi}\sin(\theta/2) & e^{i(\lambda+\phi)}\cos(\theta/2) \end{bmatrix}$$
+
 - **Code**: Precompute all phase factors, then apply via `apply_single_qubit_matrix`
 - **Parameters**: Three angles (θ, φ, λ) fully specify any single-qubit unitary
 
@@ -94,7 +123,10 @@ $$U(\theta, \phi, \lambda) = \begin{bmatrix} \cos(\theta/2) & -e^{i\lambda}\sin(
 
 ### `apply_single_qubit_matrix`
 
-Generic single-qubit matrix application for $U = \begin{bmatrix} a & b \\ c & d \end{bmatrix}$:
+Generic single-qubit matrix application for
+
+$$U = \begin{bmatrix} a & b \cr c & d \end{bmatrix}$$
+
 ```cpp
 static inline void apply_single_qubit_matrix(
     Statevector& sv, int qubit,
@@ -163,7 +195,7 @@ As for single-qubit gates, the group function runs on eight groups at a time, by
 - **Code**: Swaps members 1 and 3 (ctrl=1 with tgt=0 and with tgt=1); members 0 and 2 are not touched
 
 **CY** (`apply_cy`): Applies Y to target when control=1
-- **Code**: Call `apply_controlled_matrix(sv, ctrl, tgt, 0, 0, 0, -1, 0, 1, 0, 0)` for Y = $\begin{bmatrix} 0 & -i \\ i & 0 \end{bmatrix}$
+- **Code**: Call `apply_controlled_matrix(sv, ctrl, tgt, 0, 0, 0, -1, 0, 1, 0, 0)`, the matrix of Y
 
 **CZ** (`apply_cz`): Negates phase when both qubits are 1
 - **Code**: Negates member 3 (ctrl=1 AND tgt=1); the other members are not touched

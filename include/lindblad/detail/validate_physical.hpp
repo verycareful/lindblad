@@ -289,6 +289,17 @@ double state_norm_sq(const Complex128* amps, std::size_t n);
 // is not Hermitian has a problem that normalization is not the repair for.
 double density_trace_real(const Complex128* rho, std::size_t dim);
 
+// max |A_ij - conj(A_ji)| over a rows x rows row-major matrix. The diagonal is
+// included, where the residual is 2|Im A_ii|: a Hermitian matrix has a real
+// diagonal.
+double hermiticity_deviation(const Complex128* A, std::size_t rows);
+
+// The verdict of a predicate that answers rather than enforces: whether
+// `residual` is finite and at most `atol`. A residual that is not finite comes
+// from an operand that is not, or from entries so large that their squares
+// overflow, and is refused at every tolerance, an infinite one included.
+bool residual_within(double residual, double atol);
+
 // -----------------------------------------------------------------------------
 // Check entry points
 // -----------------------------------------------------------------------------

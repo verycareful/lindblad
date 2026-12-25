@@ -144,7 +144,7 @@ auto iter_iqft = lindblad::algorithms::QFT::build_iterative_inverse_circuit(4);
 
 ## Clifford-Simulability Note
 
-The Clifford simulator can only execute circuits built from $\{H, S, CX, X, Y, Z\}$.
+The Clifford simulator can only execute circuits built from $\lbrace H, S, CX, X, Y, Z \rbrace$.
 
 The QFT requires $CP(\theta)$ where $\theta = \pi / 2^k$.
 - $k=1 \implies \theta = \pi/2$: This is the `CS` (controlled-S) gate, which is **Clifford**.

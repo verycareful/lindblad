@@ -139,6 +139,9 @@ public:
     static Operator from_pauli(const SparsePauliOp& op);
 
     Operator compose(const Operator& other) const;
+    // The operator with `this` on the LOW qubits and `other` on the HIGH ones,
+    // as SparsePauliOp::tensor places its factors. As a matrix that is
+    // other ⊗ this: a.tensor(b) is the reverse of np.kron(a, b).
     Operator tensor(const Operator& other) const;
     Operator adjoint() const;
     Operator power(int n) const;

@@ -71,6 +71,7 @@ qubit 1, Z on qubit 2.
 - DELIBERATE DEVIATION from Qiskit, whose labels put qubit n-1 first.
 - Footgun: Pauli strings read in the OPPOSITE direction from measurement bitstrings (whose rightmost character is qubit 0). `"XI"` (X on qubit 0) marks the basis state counted under the key `"01"`.
 - `SparsePauliOp::tensor(other)`: `this` occupies the LOW qubits of the result, `other` the HIGH qubits.
+- `Operator::tensor(other)` places its factors the same way, so `Operator::from_pauli(a.tensor(b))` equals `Operator::from_pauli(a).tensor(Operator::from_pauli(b))`. As a matrix, `a.tensor(b)` is $b \otimes a$, the reverse of `np.kron(a, b)`.
 - Consumers bound to this rule: `SparsePauliOp::expectation_value` / `to_matrix` / batch, `DensityMatrix::expectation_value_sparse`, `StabilizerState::expectation_pauli`, `IsingHamiltonian::to_sparse_pauli_op`, the Estimator sampling path, QAOA/MAQAOA term readers.
 
 ### Multi-qubit matrices (qubits[0] = LSB of the matrix index)

@@ -12,6 +12,7 @@
 #include "lindblad/circuit.hpp"
 #include "lindblad/gates.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
+#include "lindblad/detail/validate_physical.hpp"
 
 #include <optional>
 #include <stdexcept>
@@ -92,11 +93,12 @@ Operator Operator::tensor(const Operator& other) const {
     size_t d = d1 * d2;
     std::vector<Complex128> result(d * d, Complex128(0.0, 0.0));
 
+    // `this` holds the low bits of both indices, so the result is other ⊗ this.
     for (size_t i1 = 0; i1 < d1; ++i1) {
         for (size_t j1 = 0; j1 < d1; ++j1) {
             for (size_t i2 = 0; i2 < d2; ++i2) {
                 for (size_t j2 = 0; j2 < d2; ++j2) {
-                    result[(i1*d2+i2) * d + (j1*d2+j2)] =
+                    result[(i2*d1+i1) * d + (j2*d1+j1)] =
                         data[i1*d1+j1] * other.data[i2*d2+j2];
                 }
             }
@@ -139,29 +141,11 @@ Operator Operator::power(int n) const {
 }
 
 bool Operator::is_unitary(double atol) const {
-    auto adj = adjoint();
-    auto product = compose(adj);
-    size_t d = dim();
-
-    for (size_t i = 0; i < d; ++i) {
-        for (size_t j = 0; j < d; ++j) {
-            double expected = (i == j) ? 1.0 : 0.0;
-            auto diff = product.data[i * d + j] - Complex128(expected, 0.0);
-            if (diff.norm_sq() > atol * atol) return false;
-        }
-    }
-    return true;
+    return detail::residual_within(detail::unitarity_deviation(data.data(), dim()), atol);
 }
 
 bool Operator::is_hermitian(double atol) const {
-    size_t d = dim();
-    for (size_t i = 0; i < d; ++i) {
-        for (size_t j = i; j < d; ++j) {
-            auto diff = data[i * d + j] - data[j * d + i].conj();
-            if (diff.norm_sq() > atol * atol) return false;
-        }
-    }
-    return true;
+    return detail::residual_within(detail::hermiticity_deviation(data.data(), dim()), atol);
 }
 
 Complex128 Operator::trace() const {
