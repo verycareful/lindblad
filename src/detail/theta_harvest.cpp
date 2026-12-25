@@ -61,8 +61,10 @@ using ShapeCounts = std::map<std::pair<int, int>, long long>;
 // destroyed first, and the writer's destructor then walks a destroyed container.
 // Owning the map removes the ordering question rather than answering it.
 // The mutex covers the counts and the writing of block files, which shot threads
-// reach at once. The destructor takes no lock: it runs at process exit, after
-// every shot team has joined.
+// reach at once. The destructor takes no lock: it runs at process exit, and a
+// program must finish its MPS runs before it exits. The library's own shot
+// teams are joined by the time a run returns, but a thread of the program that
+// is still inside a run at exit reaches this object while it is being destroyed.
 struct Harvest {
     std::mutex mutex;
     ShapeCounts counts;

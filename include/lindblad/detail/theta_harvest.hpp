@@ -43,6 +43,9 @@
 // writes. Each shape has one file, and the counts do not depend on the number
 // of threads. The block in a file is the first of its shape to reach the
 // harvest, so with several shot threads it can differ from run to run.
+//
+// A program must finish its MPS runs before it exits or returns from main: the
+// harvest is destroyed at exit, and a thread still inside a run would reach it.
 
 #ifdef LINDBLAD_MPS_THETA_HARVEST
 
