@@ -204,10 +204,13 @@ ctest --test-dir build --output-on-failure
 |---|---|---|
 | `LINDBLAD_BUILD_TESTS` | `ON` (top-level), `OFF` (dependency) | Build GoogleTest test suite |
 | `LINDBLAD_BUILD_BENCHMARKS` | `ON` (top-level), `OFF` (dependency) | Build Google Benchmark targets |
+| `LINDBLAD_BUILD_APPS` | `ON` (top-level), `OFF` (dependency) | Build the command-line tools under `apps/` |
 | `LINDBLAD_BUILD_PYTHON` | `OFF` | Build pybind11 Python extension |
 | `LINDBLAD_MARCH_NATIVE` | `ON` | Compile with `-march=native`: the binary runs only on machines with the same instructions. `OFF` builds for `x86-64-v3` (AVX2 and FMA) |
 
-When Lindblad is consumed via CMake `FetchContent`, `LINDBLAD_BUILD_TESTS` and `LINDBLAD_BUILD_BENCHMARKS` default to `OFF` so the test and benchmark targets do not propagate into the parent build.
+The remaining options are in [docs/BuildAndTest.md](docs/BuildAndTest.md#configure).
+
+When Lindblad is consumed via CMake `FetchContent`, `LINDBLAD_BUILD_TESTS`, `LINDBLAD_BUILD_BENCHMARKS` and `LINDBLAD_BUILD_APPS` default to `OFF` so their targets do not propagate into the parent build.
 
 > **Note (direct clone or GitHub archive download):** The test suite and benchmark sources are part of this repository and are present in any direct clone or release archive. If you download the source directly rather than consuming it through CMake, be aware that the test files (under `tests/`) and benchmark files (under `benchmarks/`) are included. GoogleTest and Google Benchmark are fetched at build time; their license notices are in [NOTICE](NOTICE).
 

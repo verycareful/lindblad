@@ -5,7 +5,7 @@
 lindblad targets modern C++23 toolchains on Linux.
 
 - Linux: GCC or Clang
-- CMake: 3.20+
+- CMake: 3.21+
 
 Windows is not supported. The sources carry Windows code paths and the CI
 workflow can build and test a Windows leg on request, but no release is gated on
@@ -24,7 +24,12 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 Important CMake options:
 
-- `LINDBLAD_BUILD_BENCHMARKS` (default `ON`)
+- `LINDBLAD_MARCH_NATIVE` (default `ON`): compiles with `-march=native`, so the
+  binary runs only on machines with the same instructions. `OFF` builds for
+  `x86-64-v3` (AVX2 and FMA).
+- `LINDBLAD_BUILD_TESTS`, `LINDBLAD_BUILD_BENCHMARKS` and `LINDBLAD_BUILD_APPS`
+  (the command-line tools under `apps/`): default `ON` when lindblad is the
+  top-level project, `OFF` when another project consumes it.
 - `LINDBLAD_BUILD_PYTHON` (default `OFF`)
 - `LINDBLAD_BUILD_COVERAGE` (default `OFF`)
 - `LINDBLAD_AUTONNE_GIT_TAG` (default: the pinned release tag) and
