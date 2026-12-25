@@ -702,4 +702,27 @@ void expect_a_short_cap_answered(const Sim& sim, const lindblad::QuantumCircuit&
     }
 }
 
+// A run whose observer cannot be cloned walks its shots on one thread, so a
+// named team its cap has no room for is not refused.
+template <class Sim>
+void expect_an_uncloned_observer_needs_no_room(const Sim& sim, const lindblad::QuantumCircuit& qc,
+                                               std::uint64_t cap_mb) {
+    class Uncloned : public lindblad::Observer {
+    public:
+        void observe(const lindblad::ObservationContext&) override {}
+    };
+    for (const lindblad::ShotMemory memory :
+         {lindblad::ShotMemory::Exact, lindblad::ShotMemory::FixedShare}) {
+        SCOPED_TRACE(to_string(memory));
+        Shots s;
+        s.team = 2;
+        s.memory = memory;
+        s.cap_mb = cap_mb;
+        lindblad::RunPlan plan = unsaved();
+        EXPECT_THROW((void)sim.run(qc, 2, 5, s, plan), lindblad::InvalidArgument);
+        plan.observations.observe(lindblad::Anchor::at_end(), std::make_shared<Uncloned>());
+        EXPECT_NO_THROW(EXPECT_EQ(sim.run(qc, 2, 5, s, plan).execution.shot_threads, 1));
+    }
+}
+
 }  // namespace v11321

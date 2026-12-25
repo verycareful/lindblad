@@ -305,4 +305,6 @@ TEST(V11321SvShots, ACapTooShortForTwoStates) {
     // a snapshot.
     v11321::expect_a_short_cap_answered(Sv{}, v11321::measured_midway(kQubits), kShots,
                                         (state + state / 2) >> 20, held, state);
+    v11321::expect_an_uncloned_observer_needs_no_room(Sv{}, v11321::measured_midway(kQubits),
+                                                      (state + state / 2) >> 20);
 }

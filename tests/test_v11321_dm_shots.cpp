@@ -108,6 +108,8 @@ TEST(V11321DmShots, ACapTooShortForTwoMatrices) {
     const std::uint64_t matrix = matrix_bytes(kQubits);
     v11321::expect_a_short_cap_answered(Dm{}, v11321::two_coins(kQubits, true), 2,
                                         (matrix + matrix / 4) >> 20, matrix, matrix);
+    v11321::expect_an_uncloned_observer_needs_no_room(Dm{}, v11321::two_coins(kQubits, true),
+                                                      (matrix + matrix / 4) >> 20);
 }
 
 // A thread that draws from the final matrix holds none of its own.
