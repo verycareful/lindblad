@@ -53,8 +53,10 @@
 // Bodies take len as `auto` so both shapes instantiate them.
 //
 // The per-amplitude arithmetic is the body's alone and each amplitude is
-// written by exactly one call, so the division of work never changes a result:
-// a kernel computes the same bits on one thread or on many.
+// written by exactly one call. Where a share cuts a run follows the team, though,
+// and with it which groups the compiler's vectorised loop leaves over, which it
+// may round differently. So a kernel computes the same bits on any team only if
+// its body is exact (a swap, a sign) or max_team holds it to one thread.
 
 #include "lindblad/detail/team_model.hpp"
 #include "lindblad/detail/thread_cap.hpp"
@@ -62,6 +64,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -399,8 +402,10 @@ inline void sweep_pairs(std::size_t begin, std::size_t end, int qubit, Body&& bo
 
 // sorted_q = the gate's qubits in ascending order, m of them
 // body     = callable as body(std::size_t base, Len len) for every Len above
+// max_team = the most threads the pass may take, whatever sv_team names
 template <class Body>
-inline void for_each_run(const SvWork& work, const int* sorted_q, int m, Body&& body) {
+inline void for_each_run(const SvWork& work, const int* sorted_q, int m, Body&& body,
+                         int max_team = std::numeric_limits<int>::max()) {
     const std::size_t dim = work.amplitudes;
     const std::size_t n_groups = dim >> m;
     const std::size_t run_cap = std::size_t{1} << sorted_q[0];
@@ -409,7 +414,7 @@ inline void for_each_run(const SvWork& work, const int* sorted_q, int m, Body&& 
     for (int j = 0; j < m; ++j) tmask |= std::size_t{1} << sorted_q[j];
 
     const TeamChoice choice = sv_team(work);
-    const int team_size = choice.threads;
+    const int team_size = std::min(choice.threads, max_team);
     const RegionPlacement placement = region_placement(choice.layout, team_size > 1);
 
     #pragma omp parallel num_threads(team_size) if(team_size > 1)

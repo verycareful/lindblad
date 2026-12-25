@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -59,7 +60,13 @@ using ShapeCounts = std::map<std::pair<int, int>, long long>;
 // Split across two function-local statics, the map is constructed second and so
 // destroyed first, and the writer's destructor then walks a destroyed container.
 // Owning the map removes the ordering question rather than answering it.
+// The mutex covers the counts and the writing of block files, which shot threads
+// reach at once. The destructor takes no lock: it runs at process exit, and a
+// program must finish its MPS runs before it exits. The library's own shot
+// teams are joined by the time a run returns, but a thread of the program that
+// is still inside a run at exit reaches this object while it is being destroyed.
 struct Harvest {
+    std::mutex mutex;
     ShapeCounts counts;
 
     // Runs as the process ends, so a run that never split writes nothing at
@@ -108,11 +115,15 @@ void write_block(const std::vector<Complex128>& data, int rows, int cols) {
 }  // namespace
 
 void theta_harvest_offer(const std::vector<Complex128>& data, int rows, int cols) {
-    auto& n = harvest().counts[std::make_pair(rows, cols)];
+    Harvest& h = harvest();
+    const std::lock_guard<std::mutex> lock(h.mutex);
+    const auto shape = std::make_pair(rows, cols);
     // Written on the FIRST block of a shape rather than the last, so a run that
     // is interrupted still leaves a complete file for every shape it reached.
-    if (n == 0) write_block(data, rows, cols);
-    ++n;
+    // The shape is counted only after the write, so a write that throws leaves
+    // it unseen and the next block of that shape writes the file.
+    if (h.counts.find(shape) == h.counts.end()) write_block(data, rows, cols);
+    ++h.counts[shape];
 }
 
 } // namespace detail

@@ -43,6 +43,11 @@
 // In c and d, lane bit 4 says which of x and y a lane came from, and lane bits
 // 1 and 2 are the source lane's other two bits, in order: a lane bit T > S of
 // the source is lane bit T / 2 of c and d.
+//
+// lane_select(m, a, b, out) takes each lane from a where the mask m picks it
+// and from b elsewhere. A lane is copied, never computed with, so -0.0, a
+// denormal and a NaN come out as they went in. lanes_with(bits, m) picks the
+// lanes whose number has every bit of `bits` set.
 
 #include <cstddef>
 #include <cstring>
@@ -56,6 +61,20 @@ inline constexpr std::size_t kLanes = std::size_t{1} << kLaneBits;
 #if defined(__GNUC__) || defined(__clang__)
 
 typedef double Lane8 __attribute__((vector_size(kLanes * sizeof(double))));
+
+// All bits of a lane set = picked, all clear = not.
+typedef long long LaneMask __attribute__((vector_size(kLanes * sizeof(double))));
+
+inline void lanes_with(std::size_t bits, LaneMask& m) {
+    for (std::size_t k = 0; k < kLanes; ++k) m[k] = (k & bits) == bits ? -1 : 0;
+}
+
+// Written on the bits: GCC takes `m ? a : b` apart lane by lane on a target
+// whose registers are narrower than a Lane8.
+inline void lane_select(const LaneMask& m, const Lane8& a, const Lane8& b, Lane8& out) {
+    out = reinterpret_cast<Lane8>((reinterpret_cast<LaneMask>(a) & m) |
+                                  (reinterpret_cast<LaneMask>(b) & ~m));
+}
 
 template <std::size_t S>
 inline void deinterleave(const Lane8& x, const Lane8& y, Lane8& c, Lane8& d) {
@@ -92,6 +111,20 @@ inline void interleave(const Lane8& c, const Lane8& d, Lane8& x, Lane8& y) {
 struct Lane8 {
     double v[kLanes];
 };
+
+struct LaneMask {
+    bool v[kLanes];
+};
+
+inline void lanes_with(std::size_t bits, LaneMask& m) {
+    for (std::size_t k = 0; k < kLanes; ++k) m.v[k] = (k & bits) == bits;
+}
+
+inline void lane_select(const LaneMask& m, const Lane8& a, const Lane8& b, Lane8& out) {
+    Lane8 o;
+    for (std::size_t k = 0; k < kLanes; ++k) o.v[k] = m.v[k] ? a.v[k] : b.v[k];
+    out = o;
+}
 
 inline Lane8 operator+(const Lane8& a, const Lane8& b) {
     Lane8 o;
@@ -166,6 +199,13 @@ inline void interleave(const Lane8& c, const Lane8& d, Lane8& x, Lane8& y) {
 // The block at p, unaligned.
 inline void lane_load(Lane8& v, const double* p) noexcept { std::memcpy(&v, p, sizeof v); }
 inline void lane_store(double* p, const Lane8& v) noexcept { std::memcpy(p, &v, sizeof v); }
+
+// Every lane = x.
+inline void lane_fill(Lane8& v, double x) noexcept {
+    double lanes[kLanes];
+    for (double& lane : lanes) lane = x;
+    lane_load(v, lanes);
+}
 
 }  // namespace detail
 }  // namespace lindblad
