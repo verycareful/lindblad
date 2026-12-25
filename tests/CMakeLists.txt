@@ -244,6 +244,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_sampling_settle.cpp
     test_v11321_placement.cpp
     test_v11321_give_way.cpp
+    test_v11321_backend_options.cpp
     v11321_helpers.cpp
 )
 
