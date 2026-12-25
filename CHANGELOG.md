@@ -4,6 +4,83 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.32.3] - 2026-12-26
+
+The validity predicates now give the verdict of the entry points and refuse matrices
+that are not finite, and `Operator::tensor` orders its factors as `SparsePauliOp::tensor`
+does. The second changes results without an error: see the breaking change below.
+
+### Breaking changes
+
+- **`Operator::tensor` puts `this` on the low qubits.** The matrix of `a.tensor(b)` is
+  now b ⊗ a, the reverse of `np.kron(a, b)`; it was a ⊗ b. `SparsePauliOp::tensor`
+  already worked this way, so `from_pauli(a.tensor(b))` now equals
+  `from_pauli(a).tensor(from_pauli(b))`. Code that calls `Operator::tensor` compiles and
+  runs as before with a different result: swap the operands to keep the old matrix.
+
+### Fixed
+
+- **`Operator::is_unitary`, `Operator::is_hermitian`, `KrausChannel::is_valid` and
+  `DensityMatrix::is_valid` refuse a matrix with a NaN or an infinity**, at every
+  tolerance. All four returned `true` for a NaN (#170).
+- **`Operator::is_unitary` measures `U†U`, as the entry points do.** It measured `UU†`,
+  so near the tolerance it could accept a matrix that `QuantumCircuit::unitary` refuses,
+  and refuse one that it accepts (#170).
+- **`DensityMatrix::is_valid` checks that the diagonal is real.** It accepted a diagonal
+  of (0.5 + 0.1i, 0.5 - 0.1i).
+
+### Documentation
+
+- The matrices of the gates page, and set braces, norms and mask names on the other
+  pages, did not render on GitHub, and now do. The Clifford tableau is described in a
+  table, and the matrix of the initial density matrix is complete.
+- The qubit order of `Operator::tensor` is stated in the header, `docs/Architecture.md`
+  and `docs/api/operators.md`.
+
+### Known issues
+
+- The validity predicates read out of bounds when the size of the matrix does not match
+  `n_qubits` (#173).
+- With GCC on x86-64-v3, automatic gate fusion can merge gates where that makes a run
+  slower. Results are right. `fusion_enable = false` avoids it (#150).
+
+### Tests
+
+- 7 new tests: a NaN and an infinity in the real and the imaginary part of every entry,
+  for each of the four predicates; `is_unitary` against `QuantumCircuit::unitary` across
+  the tolerance; the imaginary diagonal; and `tensor` against `from_pauli` on operators
+  of different widths.
+- `R1121Operators.TensorOfOperatorsKronStructure` accepted either order of the factors
+  and now requires the documented one.
+
+### Results
+
+Six configurations of `lindblad_tests`, no failures (CachyOS Linux, Ryzen 9 7900X,
+native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4125 | 4115 | 10 | 0 | 57.9 s |
+| Clang 23.1.7 | native | harvest | 4125 | 4122 | 3 | 0 | 58.4 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4125 | 4122 | 3 | 0 | 58.2 s |
+| GCC 14.3.1 | native | harvest | 4125 | 4117 | 8 | 0 | 97.2 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4125 | 4117 | 8 | 0 | 121.2 s |
+| Clang 20.1.8 | native | harvest | 4125 | 4122 | 3 | 0 | 55.8 s |
+
+4125 tests across 413 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+five threading tests.
+
+Each time is for the suite in five parts, four of them run side by side, so it does
+not compare with the times of earlier releases.
+
+`lindblad_process_tests` adds 115 tests across 24 suites. On Clang native and GCC 14
+native all four of its CTest configurations run without a failure; the other four
+legs did not run it, since no threading code changed.
+
+The Python tool suites pass: 90 tests (5 skipped) and the 5 histogram tests.
+
 ## [1.1.32.2] - 2026-12-25
 
 The eight library defects that the tests of 1.1.32.1 found are fixed, and every test
