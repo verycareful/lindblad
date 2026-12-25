@@ -704,6 +704,20 @@ TEST_F(V11321Placement, AChangedMaskReachesTheWorkersOfEveryKindOfCall) {
 #endif
 }
 
+TEST_F(V11321Placement, AWorkerReleasedToANewMaskFollowsTheNextChangeToo) {
+    if (all_ < 3) GTEST_SKIP() << "no mask between two processors and all of them";
+    const Processors two{*topology_.domains[0].begin(), *topology_.domains[1].begin()};
+    on_a_new_thread([&] {
+        // Bound under every processor and released under two, then back.
+        leave_a_bound_team(2);
+        for (const Processors& mask : {two, kStartingMask, two}) {
+            ASSERT_TRUE(v11321::run_on(mask));
+            (void)placed_team(TeamLayout::Unplaced, 2);
+            EXPECT_EQ(callers_team(2).at(1), mask);
+        }
+    });
+}
+
 TEST_F(V11321Placement, AReleasedWorkerTheCallerPlacedIsLeftAlone) {
 #ifdef _OPENMP
     if (all_ < 3) GTEST_SKIP() << "no mask between two processors and all of them";
@@ -1029,7 +1043,9 @@ int check_parking(const Topology& topology, int limit,
             }
             in_the_way += std::any_of(now[t].begin(), now[t].end(),
                                       [&](std::size_t p) { return used.contains(p); });
-            if (over > spare) EXPECT_TRUE(topology.is_domain(now[t])) << "thread " << t;
+            if (over > spare) {
+                EXPECT_TRUE(topology.is_domain(now[t])) << "thread " << t;
+            }
             if (topology.cores_known() && over <= spare) {
                 EXPECT_EQ(now[t].size(), 1u);
                 EXPECT_TRUE(held.insert(*now[t].begin()).second) << "two on one processor";

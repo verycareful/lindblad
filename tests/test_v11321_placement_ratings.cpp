@@ -342,6 +342,27 @@ TEST_F(V11321RatedDomains, ARefusedBindIsCountedAndAskedAgainNextTime) {
     });
 }
 
+TEST_F(V11321RatedDomains, AWorkerWhoseBindWasRefusedStillFollowsItsCaller) {
+    on_these(domains_, [&](const Processors& mask) {
+        const Processors two{*domains_[0].begin(), *domains_[1].begin()};
+        if (two == mask) GTEST_SKIP() << "nothing narrower to begin with";
+        const auto placed_call = [] {
+            const v11321_rated::ScopedPlacement placement(ThreadPlacement::Auto);
+            ASSERT_TRUE(placement.placed());
+            v11321_rated::t_placement->hold();
+            (void)placed_team(2);
+        };
+        ASSERT_TRUE(run_on(two));
+        placed_call();
+        ASSERT_EQ(placed_team(2)[1], two) << "a region without placement releases it";
+        ASSERT_TRUE(run_on(mask));
+        refusing = true;
+        placed_call();
+        refusing = false;
+        EXPECT_EQ(placed_team(2)[1], mask);
+    });
+}
+
 #else
 TEST(V11321RatedDomains, NeedsLinuxAndOpenMP) {
     GTEST_SKIP() << "threads are placed on Linux, with OpenMP, only";

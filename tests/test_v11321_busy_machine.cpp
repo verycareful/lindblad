@@ -257,6 +257,25 @@ TEST_F(V11321Busy, ATeamBlockedEverywhereIsReleasedAndBoundAgainLater) {
     });
 }
 
+TEST_F(V11321Busy, AfterACallThatGaveWayTheNextReadsTheMaskAnew) {
+    const Processors& domain = topology_.domains[0];
+    on_a_new_thread([&] {
+        {
+            const ScopedPlacement placement(ThreadPlacement::Auto);
+            ASSERT_TRUE(placement.placed());
+            const Spinning other(kStartingMask);
+            ASSERT_TRUE(work_until(team_, [] { return detail::t_placement->releases() > 0; }));
+            ASSERT_EQ(my_processors(), kStartingMask);
+            // The team's next region releases its workers.
+            (void)placed_team(TeamLayout::Packed, team_);
+        }
+        ASSERT_TRUE(v11321::run_on(domain));
+        const ScopedPlacement none(ThreadPlacement::None);
+        (void)placed_team(TeamLayout::Unplaced, team_);
+        EXPECT_EQ(narrowed(callers_team(team_), domain), 0);
+    });
+}
+
 TEST_F(V11321Busy, ATeamOnEveryProcessorStays) {
     const int all = static_cast<int>(topology_.domain.size());
     if (static_cast<int>(hw::available_threads()) < all)

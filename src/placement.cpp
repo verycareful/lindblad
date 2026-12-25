@@ -260,8 +260,10 @@ thread_local Seat t_seat;
 // allocates nothing after the first time.
 thread_local std::vector<int> t_counts;
 
-// Scratch for the mask of a bind, per thread.
+// Scratch for the mask of a bind, per thread, and for the mask that a release
+// of the worker is to give back after it.
 thread_local std::vector<unsigned long> t_mask;
+thread_local std::vector<unsigned long> t_given;
 
 }  // namespace
 
@@ -872,13 +874,15 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
         // Recorded before the bind: a binding with no record could not be
         // released when another thread needs the processor.
         try {
-            w.given = start_mask_;
+            t_given = start_mask_;
             if (cpu >= 0) workers_by_cpu()[cpu] = &w;
         } catch (...) {
             ok = false;
         }
     }
     if (ok && set_mask(0, t_mask)) {
+        // Only now: refused, the worker is where it was, and so is its record.
+        w.given.swap(t_given);
         if (w.where.load(std::memory_order_relaxed) != cpu) forget(w);
         if (target >= 0) {
             w.layout = layout_;
