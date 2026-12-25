@@ -37,6 +37,7 @@
 #include "lindblad/backends/local_backend.hpp"
 #include "lindblad/circuit.hpp"
 #include "lindblad/constants.hpp"
+#include "lindblad/detail/sv_sampler.hpp"
 #include "lindblad/detail/trivial_resets.hpp"
 #include "lindblad/hw_info.hpp"
 #include "lindblad/noise.hpp"
@@ -339,6 +340,15 @@ namespace {
 // Bytes in a dense array of 2^n complex amplitudes.
 std::uint64_t state_bytes(int n) { return (std::uint64_t{1} << n) * sizeof(Complex128); }
 
+// What a statevector run that samples its shots from one final state holds.
+std::uint64_t sampled_run_bytes(int n, int shots) {
+    return state_bytes(n) + detail::StateSampler::scratch_bytes(std::size_t{1} << n,
+                                                                static_cast<std::size_t>(shots));
+}
+
+// The largest cap in MiB that does not cover `bytes`; one more does.
+std::uint64_t whole_mib_below(std::uint64_t bytes) { return (bytes - 1) >> 20; }
+
 // A byte count as the refusal words it: exact, with the MiB beside it.
 std::string bytes_text(std::uint64_t bytes) {
     return std::to_string(bytes) + " bytes (" + std::to_string(bytes >> 20) + " MiB)";
@@ -363,19 +373,27 @@ void expect_over_cap(const std::string& entry_point, std::uint64_t need, std::ui
 
 }  // namespace
 
-TEST(V11302MemoryBudget, AStatevectorRunCountsTwoStates) {
-    // 16 qubits: 2^16 amplitudes of 16 bytes, one MiB per state, two held.
-    const int n = 16;
+TEST(V11302MemoryBudget, AStatevectorRunCountsOneStateAndTheSampler) {
+    // 16 qubits: 2^16 amplitudes of 16 bytes, one MiB for the one state held,
+    // and the arrays that sample the shots from it on top.
+    const int n = 16, shots = 8;
     QuantumCircuit qc(n);
     qc.h(0).measure_all();
+    const std::uint64_t need = sampled_run_bytes(n, shots);
+    ASSERT_GT(need, state_bytes(n));
     StatevectorSimulator tight;
-    tight.options.max_memory_mb = 1;
-    expect_over_cap("StatevectorSimulator::run", 2 * state_bytes(n), 1,
-                    [&] { (void)tight.run(qc, 8, 1); });
+    tight.options.max_memory_mb = whole_mib_below(need);
+    expect_over_cap("StatevectorSimulator::run", need, whole_mib_below(need),
+                    [&] { (void)tight.run(qc, shots, 1); });
 
     StatevectorSimulator enough;
-    enough.options.max_memory_mb = 2;
-    EXPECT_NO_THROW((void)enough.run(qc, 8, 1));
+    enough.options.max_memory_mb = whole_mib_below(need) + 1;
+    EXPECT_NO_THROW((void)enough.run(qc, shots, 1));
+
+    // With no shots there is nothing to sample: the state is the whole bill.
+    StatevectorSimulator state_only;
+    state_only.options.max_memory_mb = state_bytes(n) >> 20;
+    EXPECT_NO_THROW((void)state_only.run(qc, 0, 1));
 }
 
 TEST(V11302MemoryBudget, ADensityMatrixRunCountsOneMatrix) {
@@ -410,13 +428,15 @@ TEST(V11302MemoryBudget, ASnapshotThatWouldNotFitIsNotTaken) {
 TEST(V11302MemoryBudget, TheLocalBackendPassesTheCapThrough) {
     backends::LocalBackend::Config cfg;
     cfg.simulator = backends::LocalBackend::SimType::STATEVECTOR;
-    cfg.max_memory_mb = 1;
+    const int n = 16, shots = 8;
+    const std::uint64_t need = sampled_run_bytes(n, shots);
+    cfg.max_memory_mb = whole_mib_below(need);
     backends::LocalBackend backend(cfg);
-    QuantumCircuit qc(16);
+    QuantumCircuit qc(n);
     qc.h(0).measure_all();
     // The backend the run reaches refuses it, by its own name.
-    expect_over_cap("StatevectorSimulator::run", 2 * state_bytes(16), 1,
-                    [&] { (void)backend.run(qc, 8, 1); });
+    expect_over_cap("StatevectorSimulator::run", need, whole_mib_below(need),
+                    [&] { (void)backend.run(qc, shots, 1); });
 }
 
 #if defined(__linux__) || defined(_WIN32)

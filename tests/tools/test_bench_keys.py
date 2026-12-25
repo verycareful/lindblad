@@ -104,6 +104,24 @@ class AerSide(unittest.TestCase):
         self.assertEqual(self.mod.MPS_VALIDATION_BOND, 2 ** (n // 2))
 
 
+class AerContext(unittest.TestCase):
+    """The conditions aer_bench.py records beside its figures."""
+
+    def recorded(self, **openmp):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("OMP_")}
+        env.update(openmp)
+        mod = load_aer_bench()
+        stubs = {name: mock.MagicMock() for name in QISKIT_MODULES}
+        for stub in stubs.values():
+            stub.__version__ = "0.0.0"
+        with mock.patch.dict(sys.modules, stubs), mock.patch.dict(os.environ, env, clear=True):
+            return mod.capture_context()
+
+    def test_the_wait_policy_is_recorded(self):
+        self.assertEqual(self.recorded(OMP_WAIT_POLICY="passive")["omp_wait_policy"], "passive")
+        self.assertEqual(self.recorded()["omp_wait_policy"], "(unset)")
+
+
 class LindbladSide(unittest.TestCase):
     """Keys as the C++ harnesses register them, read from the source."""
 

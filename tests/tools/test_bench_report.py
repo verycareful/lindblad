@@ -103,11 +103,11 @@ class BenchReportEndToEnd(unittest.TestCase):
         path.write_text(json.dumps(payload))
         return str(path)
 
-    def run_script(self, lb_val, aer_val, extra=()):
+    def run_script(self, lb_val, aer_val, extra=(), aer=None):
         out = self.dir / "report.md"
         cmd = [sys.executable, str(SCRIPT),
                "--lindblad", self.write("gb.json", gbench_fixture()),
-               "--aer", self.write("aer.json", aer_fixture()),
+               "--aer", self.write("aer.json", aer or aer_fixture()),
                "--validate-lindblad", self.write("vlb.json", lb_val),
                "--validate-aer", self.write("vaer.json", aer_val),
                "--out", str(out), *extra]
@@ -155,6 +155,17 @@ class BenchReportEndToEnd(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("stale binary", proc.stderr)
         self.assertEqual(report, "")
+
+    def test_the_wait_policy_is_printed_under_environment(self):
+        lb, aer = validation_fixtures()
+        with_policy = aer_fixture()
+        with_policy["context"]["omp_wait_policy"] = "passive"
+        for fixture, line in ((with_policy, "OMP_WAIT_POLICY: passive"),
+                              (aer_fixture(), "OMP_WAIT_POLICY: (unset)")):
+            with self.subTest(line=line):
+                _, report = self.run_script(lb, aer, aer=fixture)
+                environment = report[report.index("Environment"):]
+                self.assertIn(line, environment)
 
     def test_expected_version_match_passes(self):
         lb, aer = validation_fixtures()

@@ -764,7 +764,7 @@ TEST(V11301QuditOracles, APhaseOracleKeepsTheSettingsAndAccumulatesTheCounters) 
     ASSERT_GT(before.svd_calls, 0u);
     const Amplitudes prior = v11301::dense(s);
 
-    const auto phase = [d](const std::vector<int>& x) {
+    const auto phase = [](const std::vector<int>& x) {
         double angle = 0.0;
         for (std::size_t i = 0; i < x.size(); ++i)
             angle += (PI / (2.0 + static_cast<double>(i))) * x[i] / d;

@@ -93,7 +93,7 @@ TEST(V11292QasmOperands, Qasm2ANegativeIndexIsRefused) {
 }
 
 TEST(V11292QasmOperands, Qasm2IntegersFollowTheGrammar) {
-    for (const std::string body : {kTwoQregs2 + "x q[01];\n", kTwoQregs2 + "x q[+1];\n",
+    for (const std::string& body : {kTwoQregs2 + "x q[01];\n", kTwoQregs2 + "x q[+1];\n",
                                    std::string("qreg q[02];\n"), kTwoQregs2 + "x q[1.0];\n"}) {
         SCOPED_TRACE(body);
         EXPECT_THROW((void)parse2(body), std::runtime_error);
@@ -105,7 +105,7 @@ TEST(V11292QasmOperands, Qasm2IntegersFollowTheGrammar) {
 }
 
 TEST(V11292QasmOperands, Qasm2AnIntegerTooLargeForAnIntIsARuntimeError) {
-    for (const std::string body : {std::string("qreg q[99999999999];\n"),
+    for (const std::string& body : {std::string("qreg q[99999999999];\n"),
                                    kTwoQregs2 + "x q[99999999999];\n",
                                    kTwoQregs2 + "measure q[0] -> c[99999999999];\n"}) {
         SCOPED_TRACE(body);
@@ -204,7 +204,7 @@ TEST(V11292QasmOperands, Qasm2ATrailingCommentIsIgnored) {
 TEST(V11292QasmOperands, Qasm2TwoStatementsOnOneLineAreRefused) {
     // The second statement was dropped with no error. This parser reads one
     // statement per line, so a second one is refused rather than lost.
-    for (const std::string body :
+    for (const std::string& body :
          {kTwoQregs2 + "x q[0]; h q[1];\n", std::string("qreg q[2]; creg c[2];\nx q[0];\n"),
           kTwoQregs2 + "measure q[0] -> c[0]; measure q[1] -> d[0];\n",
           kTwoQregs2 + "if (c == 1) x q[0]; h q[1];\n"}) {
@@ -249,7 +249,7 @@ TEST(V11292QasmOperands, Qasm3AConditionIndexInsideItsRegisterNamesThatBit) {
 }
 
 TEST(V11292QasmOperands, Qasm3AnIntegerTooLargeForAnIntIsARuntimeError) {
-    for (const std::string body :
+    for (const std::string& body :
          {std::string("qubit[99999999999] q;\n"), kTwoQregs3 + "x q[99999999999];\n",
           kTwoQregs3 + "if (c[0] == 99999999999) x q[0];\n",
           kTwoQregs3 + "ctrl(99999999999) @ x q[0], q[1];\n",
@@ -270,7 +270,7 @@ TEST(V11292QasmOperands, Qasm3AnAngleOutsideDoubleRangeIsARuntimeError) {
 TEST(V11292QasmOperands, Qasm3PowModifiersWhoseProductOverflowsAreRefused) {
     // 65536 * 65536 is 2^32, past INT_MAX: an int product would overflow,
     // which is undefined behaviour, and on a wrapping build reads as pow(0).
-    for (const std::string body :
+    for (const std::string& body :
          {kTwoQregs3 + "pow(65536) @ pow(65536) @ x q[0];\n",
           kTwoQregs3 + "pow(-65536) @ pow(65536) @ x q[0];\n",
           kTwoQregs3 + "gate g a { pow(65536) @ pow(65536) @ x a; }\ng q[0];\n"}) {

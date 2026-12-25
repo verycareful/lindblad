@@ -41,6 +41,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/types.hpp"
 #include "v11311_helpers.hpp"
+#include "v11321_helpers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -48,12 +49,14 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -314,13 +317,20 @@ TEST(V11311FailedRun, TheRecordNamesEveryOptionOfTheRunAndOfThePlan) {
     const std::vector<std::string> plan_names = {
         "plan.conversion", "plan.cost",           "plan.initial_cost",     "plan.response",
         "plan.fusion",     "plan.guard_multiple", "plan.save_failed_runs", "plan.failed_run_dir"};
+    // Every simulator has these; the rest are each one's own.
+    const std::vector<std::string> shared_names = {
+        "max_parallel_threads", "threading_costs", "max_memory_mb",
+        "prefix_reuse",         "max_parallel_shots", "team_settling",
+        "shot_memory",          "shot_counting",   "shot_counting_distinct_fraction"};
     const std::vector<std::vector<std::string>> backend_names = {
-        {"max_parallel_threads", "max_memory_mb", "qubit_limit", "prefix_reuse", "precision",
-         "zero_threshold", "threshold", "fusion_enable", "fusion_threshold", "fusion_max_qubit"},
-        {"max_memory_mb", "prefix_reuse"},
+        {"shot_team_min_cached_states", "min_amplitudes_per_thread", "thread_placement",
+         "qubit_limit", "precision", "zero_threshold", "threshold", "fusion_enable",
+         "fusion_threshold", "fusion_max_qubit", "fusion_costs", "fusion_calibration",
+         "record_phase_times"},
+        {"shot_team_min_cached_states", "min_amplitudes_per_thread", "thread_placement"},
         {"max_bond_dim", "svd_method", "svd_rejection", "svd_accept_gram", "svd_report",
-         "canonical_form", "unchecked_gates", "qubit_limit", "max_memory_mb"},
-        {"sampling", "elimination", "max_memory_mb"},
+         "canonical_form", "unchecked_gates", "qubit_limit"},
+        {"shot_team_min_cached_states", "sampling", "elimination"},
     };
     const auto list = backends();
     for (std::size_t i = 0; i < list.size(); ++i) {
@@ -330,6 +340,7 @@ TEST(V11311FailedRun, TheRecordNamesEveryOptionOfTheRunAndOfThePlan) {
         std::vector<std::string> names;
         for (const auto& [name, value] : r.options) names.push_back(name);
         std::vector<std::string> expected = plan_names;
+        expected.insert(expected.end(), shared_names.begin(), shared_names.end());
         expected.insert(expected.end(), backend_names[i].begin(), backend_names[i].end());
         std::sort(names.begin(), names.end());
         std::sort(expected.begin(), expected.end());
@@ -342,6 +353,7 @@ TEST(V11311FailedRun, TheRecordNamesEveryOptionOfTheRunAndOfThePlan) {
         };
         EXPECT_EQ(value_of("plan.response"), "\"Auto\"");
         EXPECT_EQ(value_of("plan.save_failed_runs"), "\"DoNotSave\"");
+        EXPECT_EQ(value_of("threading_costs"), "\"unset\"");
         if (std::string(list[i].name) == "mps") {
             // The factorisation settings, each away from its default.
             EXPECT_EQ(value_of("svd_method"), "\"Jacobi\"");
@@ -349,6 +361,108 @@ TEST(V11311FailedRun, TheRecordNamesEveryOptionOfTheRunAndOfThePlan) {
             EXPECT_EQ(value_of("svd_accept_gram"), "true");
             EXPECT_EQ(value_of("svd_report"), "\"Silent\"");
             EXPECT_EQ(value_of("max_bond_dim"), "6");
+        }
+    }
+}
+
+TEST(V11311FailedRun, TheRecordHoldsTheNewOptionsValues) {
+    // Every option of 1.1.32.0 away from its default, on each simulator that
+    // has it. One thread and one shot at a time are the only named teams every
+    // host can grant.
+    const ThreadingCosts costs = v11321::costs_with(1e-6, 1e-9);
+    std::string sizes;
+    for (const int t : costs.team_sizes) sizes += (sizes.empty() ? "" : ",") + std::to_string(t);
+    constexpr double kFraction = 0.25;
+    constexpr std::size_t kCachedStates = 3, kGrain = 4096;
+
+    const auto set_shared = [&](auto& options) {
+        options.max_parallel_threads = 1;
+        options.threading_costs = costs;
+        options.max_parallel_shots = 1;
+        options.team_settling = TeamSettling::FirstCall;
+        options.shot_memory = ShotMemory::SerialIfShort;
+        options.shot_counting = ShotCounting::Strings;
+        options.shot_counting_distinct_fraction = kFraction;
+    };
+    using Values = std::vector<std::pair<std::string, std::string>>;
+    const Values shared = {
+        {"max_parallel_threads", "1"},
+        {"threading_costs", "\"set for team sizes " + sizes + "\""},
+        {"max_parallel_shots", "1"},
+        {"team_settling", "\"FirstCall\""},
+        {"shot_memory", "\"SerialIfShort\""},
+        {"shot_counting", "\"Strings\""},
+        {"shot_counting_distinct_fraction", detail::option_value(kFraction)},
+    };
+    const std::pair<std::string, std::string> cached = {"shot_team_min_cached_states",
+                                                        std::to_string(kCachedStates)};
+    const std::pair<std::string, std::string> grain = {"min_amplitudes_per_thread",
+                                                       std::to_string(kGrain)};
+    const std::pair<std::string, std::string> unplaced = {"thread_placement", "\"None\""};
+
+    const StatevectorSimulator::FusionCosts merging = v11321::merging_costs();
+    std::string fusion = "\"dense=";
+    for (std::size_t k = 0; k < std::size(merging.dense); ++k)
+        fusion += (k ? "," : "") + detail::option_value(merging.dense[k]);
+    fusion += " diagonal=" + detail::option_value(merging.diagonal) +
+              " controlled_phase=" + detail::option_value(merging.controlled_phase) + "\"";
+
+    using Run = decltype(Backend::run);
+    const std::vector<std::tuple<const char*, Run, Values>> cases = {
+        {"statevector",
+         [&](const QuantumCircuit& qc, int shots, std::uint64_t seed, const RunPlan& plan) {
+             StatevectorSimulator sim;
+             set_shared(sim.options);
+             sim.options.shot_team_min_cached_states = kCachedStates;
+             sim.options.min_amplitudes_per_thread = kGrain;
+             sim.options.thread_placement = ThreadPlacement::None;
+             sim.options.fusion_costs = merging;
+             sim.options.fusion_calibration = StatevectorSimulator::FusionCalibration::OneThread;
+             sim.options.record_phase_times = true;
+             (void)sim.run(qc, shots, seed, plan);
+         },
+         {cached, grain, unplaced, {"fusion_costs", fusion},
+          {"fusion_calibration", "\"OneThread\""}, {"record_phase_times", "true"}}},
+        {"density_matrix",
+         [&](const QuantumCircuit& qc, int shots, std::uint64_t seed, const RunPlan& plan) {
+             DensityMatrixSimulator sim;
+             set_shared(sim.options);
+             sim.options.shot_team_min_cached_states = kCachedStates;
+             sim.options.min_amplitudes_per_thread = kGrain;
+             sim.options.thread_placement = ThreadPlacement::None;
+             (void)sim.run(qc, NoiseModel{}, shots, seed, plan);
+         },
+         {cached, grain, unplaced}},
+        {"mps",
+         [&](const QuantumCircuit& qc, int shots, std::uint64_t seed, const RunPlan& plan) {
+             MPSSimulator sim;
+             set_shared(sim.options);
+             sim.options.prefix_reuse = PrefixReuse::Off;
+             (void)sim.run(qc, 6, shots, seed, plan);
+         },
+         {{"prefix_reuse", "\"Off\""}}},
+        {"clifford",
+         [&](const QuantumCircuit& qc, int shots, std::uint64_t seed, const RunPlan& plan) {
+             CliffordSimulator::Options options;
+             set_shared(options);
+             options.shot_team_min_cached_states = kCachedStates;
+             options.prefix_reuse = PrefixReuse::Off;
+             (void)CliffordSimulator(options).run(qc, shots, seed, plan);
+         },
+         {cached, {"prefix_reuse", "\"Off\""}}},
+    };
+    for (const auto& [name, run, own] : cases) {
+        SCOPED_TRACE(name);
+        const v11311::TempDir dir("values");
+        const FailedRun r = fail(Backend{"", name, run},
+                                 failing_plan(dir.path(), RunPlan::Options::SaveFailedRuns::DoNotSave));
+        Values expected = shared;
+        expected.insert(expected.end(), own.begin(), own.end());
+        for (const auto& [option, value] : expected) {
+            const auto at = std::find_if(r.options.begin(), r.options.end(),
+                                         [&](const auto& o) { return o.first == option; });
+            ASSERT_NE(at, r.options.end()) << option << " is not in the record";
+            EXPECT_EQ(at->second, value) << option;
         }
     }
 }
