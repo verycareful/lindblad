@@ -45,7 +45,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -314,12 +317,14 @@ TEST(V11321Process, TheSharedCircuitsAreAsymmetricOnEverySimulator) {
 TEST(V11321Process, SameBitsTellsStatesApart) {
     Statevector sv(3), sv_other(3);
     EXPECT_TRUE(v11321::same_bits(sv, sv_other));
-    sv_other.imag_parts[5] = -0.0;
+    // Written as bytes: under -ffast-math a compiler may drop the sign of a zero.
+    const std::uint64_t negative_zero = std::uint64_t{1} << 63;
+    std::memcpy(&sv_other.imag_parts[5], &negative_zero, sizeof negative_zero);
     EXPECT_FALSE(v11321::same_bits(sv, sv_other)) << "a negative zero is another bit pattern";
 
     DensityMatrix dm(2), dm_other(2);
     EXPECT_TRUE(v11321::same_bits(dm, dm_other));
-    dm_other.data[1] = Complex128(-0.0, 0.0);
+    std::memcpy(&dm_other.data[1].real, &negative_zero, sizeof negative_zero);
     EXPECT_FALSE(v11321::same_bits(dm, dm_other));
 
     StabilizerState tableau(3), phase(3), row(3);
@@ -411,6 +416,78 @@ TEST(V11321Process, SetFusionCostsGiveTwoProcessesTheSameBits) {
     }
 #else
     GTEST_SKIP() << "the child is started through /proc, Linux only";
+#endif
+}
+
+// =============================================================================
+// The theta harvest of a build made for it
+// =============================================================================
+// LINDBLAD_MPS_THETA_HARVEST counts every split of an MPS run by its shape and
+// writes the counts as the process ends. A child does the run, since shot
+// threads that got in each other's way there would end the process.
+
+namespace {
+constexpr const char* kHarvestRequest = "LINDBLAD_V11321_HARVEST_TEAM";
+}
+
+// Run by ShotThreadsAreAllCountedInTheHarvest, in a child.
+TEST(V11321Child, WalksShotsForTheHarvest) {
+    const char* const team = std::getenv(kHarvestRequest);
+    if (team == nullptr) GTEST_SKIP() << "only for the process another test starts";
+    QuantumCircuit qc(8, 8);
+    qc.h(0);
+    qc.measure(0, 0);
+    for (int layer = 0; layer < 4; ++layer) {
+        for (int q = 0; q < 8; ++q) qc.ry(0.3 + 0.2 * q + layer, q);
+        for (int q = 0; q + 1 < 8; ++q) qc.cx(q, q + 1);
+    }
+    for (int q = 0; q < 8; ++q) qc.measure(q, q);
+    MPSSimulator sim;
+    sim.options.max_parallel_shots = std::atoi(team);
+    (void)sim.run(qc, 16, 4000, 7);
+}
+
+TEST(V11321Process, ShotThreadsAreAllCountedInTheHarvest) {
+#if !defined(LINDBLAD_MPS_THETA_HARVEST)
+    GTEST_SKIP() << "a build without LINDBLAD_MPS_THETA_HARVEST";
+#elif !defined(__linux__) || !defined(__GLIBC__)
+    GTEST_SKIP() << "the child is started through /proc, Linux with glibc only";
+#else
+    const int all = static_cast<int>(hw::available_threads());
+    if (all < 2) GTEST_SKIP() << "one thread shares its counts with nobody";
+    // What the harvest of a run on `team` shot threads says it counted; empty
+    // when the child did not end well.
+    const auto harvested = [](int team) -> std::string {
+        const v11311::TempDir dir("harvest");
+        posix_spawn_file_actions_t actions;
+        ::posix_spawn_file_actions_init(&actions);
+        ::posix_spawn_file_actions_addchdir_np(&actions, dir.path().c_str());
+        ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        const std::string request = std::string(kHarvestRequest) + "=" + std::to_string(team);
+        std::vector<char*> environment{const_cast<char*>(request.c_str())};
+        for (char** setting = environ; *setting != nullptr; ++setting) environment.push_back(*setting);
+        environment.push_back(nullptr);
+        std::string program = "/proc/self/exe";
+        std::string filter = "--gtest_filter=V11321Child.WalksShotsForTheHarvest";
+        char* argv[] = {program.data(), filter.data(), nullptr};
+        pid_t child = 0;
+        const int spawned =
+            ::posix_spawn(&child, program.c_str(), &actions, nullptr, argv, environment.data());
+        ::posix_spawn_file_actions_destroy(&actions);
+        int status = 0;
+        if (spawned != 0 || ::waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+            WEXITSTATUS(status) != 0)
+            return {};
+        std::ifstream shapes(dir.path() / "theta_harvest" / "shapes.txt");
+        return {std::istreambuf_iterator<char>(shapes), {}};
+    };
+    const std::string one = harvested(1);
+    ASSERT_FALSE(one.empty()) << "one shot thread left no harvest";
+    for (int run = 0; run < 3; ++run) {
+        const std::string shared = harvested(all);
+        ASSERT_FALSE(shared.empty()) << "the process of " << all << " shot threads did not end well";
+        ASSERT_EQ(shared, one) << "splits were lost";
+    }
 #endif
 }
 
