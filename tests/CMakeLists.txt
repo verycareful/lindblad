@@ -246,6 +246,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_give_way.cpp
     test_v11321_backend_options.cpp
     test_v11323_validity_predicates.cpp
+    test_v11330_operand_sizes.cpp
     v11321_helpers.cpp
 )
 

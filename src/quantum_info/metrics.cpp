@@ -18,6 +18,7 @@
 #include "lindblad/simulators/density_matrix_sim.hpp"
 
 #include "lindblad/detail/eigen_backend.hpp"
+#include "lindblad/detail/validate.hpp"
 
 #include <Eigen/Dense>
 
@@ -44,8 +45,11 @@ static Eigen::MatrixXcd to_eigen(const DensityMatrix& rho) {
     return M;
 }
 
-static Eigen::MatrixXcd to_eigen(const Operator& op) {
-    int d = static_cast<int>(op.dim());
+// ctx = the public function the operator was handed to, named if it is refused
+static Eigen::MatrixXcd to_eigen(const Operator& op, const char* ctx) {
+    const size_t rows = detail::matrix_rows(op.n_qubits, ctx);
+    detail::check_matrix_dim(op.data.size(), rows, ctx, "operator");
+    int d = static_cast<int>(rows);
     Eigen::MatrixXcd M(d, d);
     for (int i = 0; i < d; ++i)
         for (int j = 0; j < d; ++j)
@@ -111,12 +115,21 @@ double state_fidelity(const DensityMatrix& rho1, const DensityMatrix& rho2) {
 // This returns the squared quantity. For unsquared, take sqrt() of result.
 // =============================================================================
 
-double process_fidelity(const Operator& channel1, const Operator& channel2) {
-    auto M1 = to_eigen(channel1);
-    auto M2 = to_eigen(channel2);
+static double process_fidelity_of(const Operator& channel1, const Operator& channel2,
+                                  const char* ctx) {
+    if (channel1.n_qubits != channel2.n_qubits)
+        detail::raise<InvalidArgument>(ctx, "the operators must have the same number of qubits (" +
+                                                std::to_string(channel1.n_qubits) + " and " +
+                                                std::to_string(channel2.n_qubits) + ")");
+    auto M1 = to_eigen(channel1, ctx);
+    auto M2 = to_eigen(channel2, ctx);
     double d = static_cast<double>(channel1.dim());
     std::complex<double> tr = (M1.adjoint() * M2).trace();
     return (tr * std::conj(tr)).real() / (d * d);
+}
+
+double process_fidelity(const Operator& channel1, const Operator& channel2) {
+    return process_fidelity_of(channel1, channel2, "QuantumInfo::process_fidelity");
 }
 
 // =============================================================================
@@ -124,8 +137,9 @@ double process_fidelity(const Operator& channel1, const Operator& channel2) {
 // =============================================================================
 
 double average_gate_fidelity(const Operator& channel, const Operator& target) {
+    double f_proc =
+        process_fidelity_of(channel, target, "QuantumInfo::average_gate_fidelity");
     double d = static_cast<double>(channel.dim());
-    double f_proc = process_fidelity(channel, target);
     return (d * f_proc + 1.0) / (d + 1.0);
 }
 

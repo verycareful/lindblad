@@ -8,6 +8,7 @@
 // Commercial License Agreement with the Author.
 
 #include "lindblad/noise.hpp"
+#include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 
 #include <cmath>
@@ -15,17 +16,30 @@
 
 namespace lindblad {
 
+namespace {
+
+// The rows of the channel's operators, once each is known to hold rows x rows
+// entries.
+size_t checked_rows(const KrausChannel& channel, const char* ctx) {
+    const size_t rows = detail::matrix_rows(channel.n_qubits, ctx);
+    for (const auto& K : channel.operators)
+        detail::check_matrix_dim(K.size(), rows, ctx, "Kraus operator");
+    return rows;
+}
+
+} // namespace
+
 // =============================================================================
 // KrausChannel validation
 // =============================================================================
 
 bool KrausChannel::is_valid(double atol) const {
-    const size_t dim = 1ULL << n_qubits;
+    const size_t dim = checked_rows(*this, "KrausChannel::is_valid");
     return detail::residual_within(detail::kraus_tp_deviation(operators, dim), atol);
 }
 
 double KrausChannel::trace_preserving_error() const {
-    size_t dim = 1ULL << n_qubits;
+    size_t dim = checked_rows(*this, "KrausChannel::trace_preserving_error");
     std::vector<Complex128> sum(dim * dim, Complex128(0.0, 0.0));
 
     for (const auto& K : operators) {
