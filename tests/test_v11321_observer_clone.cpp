@@ -18,11 +18,13 @@
 #include "v11321_helpers.hpp"
 #include "v11321_shots.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -196,6 +198,61 @@ TYPED_TEST(V11321ObserverClone, ARunInsideAParallelRegionStaysOnItsThread) {
     EXPECT_EQ(threads, 1);
     EXPECT_EQ(observer->calls, kShots);
     EXPECT_EQ(observer->threads, mine);
+}
+
+// Making a clone can be dear, so a run makes one to learn whether the observer
+// clones and one to a chunk, whatever has to fit beside its team. One that
+// declines is asked once.
+TYPED_TEST(V11321ObserverClone, ARunMakesOneCloneToAChunkAndOneToLearnWhetherItCan) {
+    if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
+    class Counted : public Observer {
+    public:
+        Counted(std::shared_ptr<std::atomic<int>> asked, bool declines)
+            : asked_(std::move(asked)), declines_(declines) {}
+        void observe(const ObservationContext&) override {}
+        std::unique_ptr<Observer> clone() const override {
+            ++*asked_;
+            return declines_ ? nullptr : std::make_unique<Counted>(asked_, false);
+        }
+        void merge(Observer&) override {}
+
+    private:
+        std::shared_ptr<std::atomic<int>> asked_;
+        bool declines_;
+    };
+    constexpr int kRun = 1300;
+    for (const ShotMemory memory : {ShotMemory::Shrink, ShotMemory::SerialIfShort,
+                                    ShotMemory::Exact, ShotMemory::FixedShare}) {
+        for (const bool declines : {false, true}) {
+            SCOPED_TRACE(std::string(to_string(memory)) + (declines ? ", declines" : ", clones"));
+            const auto asked = std::make_shared<std::atomic<int>>(0);
+            const auto observer = std::make_shared<Counted>(asked, declines);
+            RunPlan plan;
+            plan.observations.observe(Anchor::at_start(), observer);
+            plan.observations.observe(Anchor::at_end(), observer);
+            Shots s;
+            s.team = 2;
+            s.memory = memory;
+            (void)TypeParam{}.run(v11321::trajectory(4, 4), kRun, 7, s, plan);
+            EXPECT_LE(asked->load(), 1 + (declines ? 0 : detail::chunk_shots(kRun).count));
+        }
+    }
+}
+
+// An observer the pre-flight drops has no say in the team, whatever it would
+// have answered.
+TYPED_TEST(V11321ObserverClone, ADroppedObserverKeepsNoRunOffItsTeam) {
+    if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
+    for (const ShotMemory memory : {ShotMemory::Shrink, ShotMemory::Exact, ShotMemory::FixedShare}) {
+        SCOPED_TRACE(to_string(memory));
+        const RunPlan plan =
+            watching(std::make_shared<NeverReads>(), std::make_shared<v11321::CallCounter>());
+        Shots s;
+        s.team = 2;
+        s.memory = memory;
+        const auto got = TypeParam{}.run(v11321::trajectory(4, 4), kShots, 7, s, plan);
+        EXPECT_EQ(got.execution.shot_threads, 2);
+    }
 }
 
 TYPED_TEST(V11321ObserverClone, AnObserverThatClonesHasToSayHowItMerges) {

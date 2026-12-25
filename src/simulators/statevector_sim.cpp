@@ -1817,16 +1817,6 @@ static std::size_t sv_shot_work(std::size_t dim, std::size_t instructions) {
         detail::flat_work(dim).grain_work));
 }
 
-// Whether every observer of the plan can be cloned, as a shot team needs
-// (ObservationRunner::forkable, which has no answer until the plan is resolved
-// against the circuit that runs).
-static bool sv_observers_clone(const RunPlan& plan) {
-    const auto& attached = plan.observations.attachments();
-    return std::all_of(attached.begin(), attached.end(), [](const auto& a) {
-        return a.observer != nullptr && detail::clone_for_team(*a.observer) != nullptr;
-    });
-}
-
 // Every field of Options, for a failed run's record.
 static void record_options(detail::FailureCollector& failure,
                            const StatevectorSimulator::Options& o) {
@@ -2084,16 +2074,31 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             return request;
         };
 
+        // Whether an observer keeps the shots on one thread, asked of the plan
+        // before there is a runner. Asking makes clones, so the answer is kept
+        // for whoever needs it next, the runner included.
+        std::optional<const Observer*> first_uncloned;
+        const auto one_walker = [&] {
+            if (!observed) return false;
+            if (!first_uncloned) first_uncloned = detail::first_uncloned(plan.observations);
+            return *first_uncloned != nullptr;
+        };
+
         // A shot team that the options and the cap rule out is refused before
         // anything is measured or settled. No refusal depends on the work, so
         // none is counted, and nothing is measured to answer. Whether a Hardware
         // run takes a snapshot is known once its state is allocated, so the
         // snapshot counts here under Manual only; the team that runs is asked
-        // for again with it.
+        // for again with it. The observers are asked only where a refusal can
+        // depend on them: a named team that has to fit the cap.
         if (per_shot) {
+            const bool has_to_fit = options.max_parallel_shots > 1 &&
+                                    (options.shot_memory == ShotMemory::Exact ||
+                                     options.shot_memory == ShotMemory::FixedShare) &&
+                                    !detail::in_parallel_region();
             detail::ShotTeamRequest request = shot_request(
                 0, options.prefix_reuse == PrefixReuse::Manual && takes_snapshot(observed),
-                observed && options.max_parallel_shots > 1 && !sv_observers_clone(plan));
+                has_to_fit && one_walker());
             request.work_per_shot = 0;
             (void)detail::shot_team(request, detail::chunk_shots(shots));
         }
@@ -2267,11 +2272,10 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             int lone_shots = 1;
             if (per_shot && fuse && options.fusion_costs.unset() && !split.split()) {
                 const bool snapshot = takes_snapshot(observed);
-                const bool one_walker = observed && !sv_observers_clone(plan);
                 asked_team = detail::shot_team(
                     shot_request(circuit.instructions.size() -
                                      (snapshot ? sv_prefix_end(circuit) : 0),
-                                 snapshot, one_walker),
+                                 snapshot, one_walker()),
                     detail::chunk_shots(shots));
                 lone_shots = asked_team->threads;
             }
@@ -2378,6 +2382,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             // The team, sized before any shot runs, so a refusal comes before
             // the first gate. Every extra shot thread holds one more state.
             const detail::ShotChunks chunks = detail::chunk_shots(shots);
+            if (first_uncloned) runner->set_first_uncloned(*first_uncloned);
             const detail::ShotTeamRequest request =
                 shot_request(exec->instructions.size() - prefix_end, reuse,
                              observed_run && !runner->forkable());

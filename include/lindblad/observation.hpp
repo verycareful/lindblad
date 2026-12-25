@@ -729,6 +729,12 @@ private:
 // overrides. Every question of whether an observer splits is asked here.
 std::unique_ptr<Observer> clone_for_team(const Observer& observer);
 
+// The first observer of `plan` that clone_for_team gives nothing for, or null
+// when every one clones. Asks each observer once, however many anchors it is
+// on, and stops at the first that declines. For a caller that must know before
+// there is a runner to ask (ObservationRunner::forkable).
+const Observer* first_uncloned(const ObservationPlan& plan);
+
 class ObservationRunner {
 public:
     // Resolves the plan against this circuit and against the backend that will
@@ -759,6 +765,13 @@ public:
     // asking each observer for a clone and dropping it. A run that cannot fork
     // stays on one thread.
     bool forkable();
+
+    // Takes the answer of first_uncloned over the same plan, so that forkable()
+    // asks no observer again: null lets every survivor be forked, and an
+    // observer that survived the pre-flight keeps the run from forking. An
+    // observer the pre-flight dropped says nothing about the others, which
+    // forkable() then asks itself.
+    void set_first_uncloned(const Observer* declined);
 
     // A runner over clones of every surviving observer, for one chunk of shots
     // on a team. Resolution (anchors, groups) is shared with this runner, so a
