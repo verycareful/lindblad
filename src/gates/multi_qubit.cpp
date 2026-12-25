@@ -429,7 +429,12 @@ template <bool SomeLanes>
     Lane8 cc, ss;
     detail::lane_fill(cc, c);
     detail::lane_fill(ss, s);
-    const auto sweep_block = [&](size_t a) {
+    // One loop with a masked step per block, not one per run of consecutive
+    // blocks: with a qubit just above kLaneBits a run is one or two blocks, and
+    // entering a loop for each costs more than the step does on any run.
+    size_t b = detail::insert_zeros(begin, high.data(), static_cast<int>(high.size()));
+    for (size_t g = begin; g < end; ++g) {
+        const size_t a = (b | high_mask) << detail::kLaneBits;
         Lane8 r, i;
         detail::lane_load(r, rp + a);
         detail::lane_load(i, ip + a);
@@ -441,29 +446,7 @@ template <bool SomeLanes>
         }
         detail::lane_store(rp + a, nr);
         detail::lane_store(ip + a, ni);
-    };
-
-    // Qubit kLaneBits as the only high one picks every other block: one loop
-    // with a step of two, since entering a loop per block costs more than the
-    // block does.
-    if (high_mask == 1) {
-        for (size_t g = begin; g < end; ++g) sweep_block((2 * g + 1) << detail::kLaneBits);
-        return;
-    }
-    // Otherwise a loop per run of consecutive picked blocks, as long as the
-    // lowest high qubit's stride; with no high qubit the state is one run. One
-    // loop over all picked blocks would be faster on one thread, but slower on
-    // a team with a few dozen blocks a thread (GCC at 2^16 amplitudes, 7.3 us
-    // against 3.7 on qubits 3 and 4).
-    constexpr size_t kWholeState = ~(std::numeric_limits<size_t>::max() >> 1);
-    const size_t run = high_mask != 0 ? size_t{1} << high[0] : kWholeState;
-    size_t b = detail::insert_zeros(begin, high.data(), static_cast<int>(high.size()));
-    for (size_t g = begin; g < end;) {
-        const size_t len = std::min(run - (b & (run - 1)), end - g);
-        const size_t first = (b | high_mask) << detail::kLaneBits;
-        for (size_t k = 0; k < len; ++k) sweep_block(first + (k << detail::kLaneBits));
-        g += len;
-        b = detail::next_clear(b + len - 1, high_mask);
+        b = detail::next_clear(b, high_mask);
     }
 }
 
