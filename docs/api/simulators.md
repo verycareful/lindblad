@@ -1144,7 +1144,10 @@ Global phase is not represented in the stabilizer formalism, so the backend repr
 
 **Tableau**: $2N \times (2N+1)$ binary matrix representing stabilizers and destabilizers:
 
-$$\begin{pmatrix} \text{Destabilizer}_0 & \text{phase}_0 \cr \vdots & \vdots \cr \text{Destabilizer}_{N-1} & \text{phase}_{N-1} \cr \text{Stabilizer}_0 & \text{phase}_N \cr \vdots & \vdots \cr \text{Stabilizer}_{N-1} & \text{phase}_{2N-1} \end{pmatrix}$$
+| Rows | Columns $0$ to $2N-1$ | Column $2N$ |
+|---|---|---|
+| $0$ to $N-1$ | the $N$ destabilizers | their phase bits |
+| $N$ to $2N-1$ | the $N$ stabilizers | their phase bits |
 
 Each row represents a Pauli operator as:
 - Columns $0$ to $N-1$: X-part (1 = X or Y component present)
