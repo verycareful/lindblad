@@ -4,6 +4,111 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.32.2] - 2026-12-25
+
+The eight library defects that the tests of 1.1.32.1 found are fixed, and every test
+listed there under Known red passes. Failure records, early refusals and the
+execution report are corrected in the same places.
+
+### Fixed
+
+- **An impossible shot team is refused before the first gate.** On a circuit that
+  measures only at its end, the density-matrix simulator refused
+  `ShotMemory::Exact` with no `max_parallel_shots` only after every gate had run,
+  and left a failed-run record. The MPS simulator now refuses an `Exact` or
+  `FixedShare` team before the prefix its shots share when the team does not fit
+  even beside an empty one; a team that only the size of the evolved chain rules
+  out is still refused after it. The statevector and density-matrix simulators
+  refuse such a team before they time or settle anything, except a statevector team
+  that fits only without the prefix snapshot, which is refused after settling and
+  still before the first gate (#136).
+- **A negative `max_parallel_shots` is refused for every run**, first thing and with
+  one message on all four simulators. The Clifford simulator accepted one for 0
+  shots of a terminal circuit (#137).
+- **`threading_costs` with figures but no `team_sizes` is refused** instead of being
+  ignored without a word (#138).
+- **A run of 0 shots reports no shot loop.** On a circuit measured midway,
+  `shot_threads` and `threads_per_shot` are 0 on the density-matrix and Clifford
+  simulators, as on the other two (#139).
+- **Leftover workers stay out of a placed team's way.** When there are more of them
+  than spare processors, each is bound to a whole L3 domain the team does not use
+  (#140).
+- **Workers follow the calling thread's processor mask.** A worker that a placed call
+  released under one mask kept it after the caller changed its own. The next call now
+  gives it the caller's current mask, placed or not (#141).
+- **`apply_mcp`, and gates on registers of a few qubits, give the same bits on every
+  team.** In GCC builds for x86-64-v3 the last bits depended on the number of threads
+  (#142).
+- **The theta harvest is safe with several shot threads.** Builds with
+  `LINDBLAD_MPS_THETA_HARVEST` (off by default) lost counts, crashed, or never ended
+  (#143).
+- **`shots_completed` is right when a run fails after its sampling**: the number of
+  shots sampled, on every simulator, and 0 for a run of 0 shots.
+- **`kernel_teams` leaves out the passes timed to settle a team** on the statevector
+  simulator, as it already did on the density matrix.
+
+### Changed
+
+- Any single field of `threading_costs` now counts as set, so a value that holds only
+  a block time is refused, and so is one that was moved from. Reset one with `= {}`.
+- Following the caller's mask works for narrowing too: a program that pins its main
+  thread after a placed call gets its team on those processors at the next call.
+- On GCC x86-64-v3, `apply_mcp` on 1 and 2 qubits differs from 1.1.32.1 in the last
+  bits on one thread.
+- `apply_mcp` is 20 to 95 % faster (Clang, native, 1 to 20 qubits).
+- A call without thread placement costs 0.4 to 0.6 us more for each region with a team
+  once the process has placed one, because it reads the caller's mask. A 12-qubit run
+  with `thread_placement` at `None` went from 54.1 to 55.3 us.
+- Two things read slightly slower on Clang and I have not found out why:
+  `apply_permutation` on 16 qubits on one thread, by 3 to 5 %, with the same
+  instructions as before, and one of the tests of Simon's algorithm on qudits, by
+  3.6 %.
+- README and `docs/BuildAndTest.md`: `LINDBLAD_MARCH_NATIVE` is `ON` by default, not
+  `OFF`, and every build option is listed. `docs/api/gates.md` no longer shows
+  `apply_mcx` and `apply_mcp` as `noexcept`: both throw on bad qubits.
+
+### Known issues
+
+- With GCC on x86-64-v3, automatic gate fusion can merge gates where that makes a run
+  slower, by up to about three times in the circuits I measured. Results are right.
+  `fusion_enable = false` avoids it (#150).
+
+### Tests
+
+- 31 new tests in `lindblad_tests` and 8 in `lindblad_process_tests`: where leftover
+  workers are bound, masks that change between calls and the reads they cost, the
+  same bits on every team for small registers and `apply_mcp`, each field of
+  `threading_costs`, refusals before and after an MPS prefix, the record of a run that
+  fails after its sampling, and how often an observer is asked for a clone.
+
+### Results
+
+Six configurations of `lindblad_tests`, no failures (CachyOS Linux, Ryzen 9 7900X,
+native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4118 | 4108 | 10 | 0 | 79.2 s |
+| Clang 23.1.7 | native | harvest | 4118 | 4115 | 3 | 0 | 75.3 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4118 | 4115 | 3 | 0 | 75.1 s |
+| GCC 14.3.1 | native | harvest | 4118 | 4110 | 8 | 0 | 147.8 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4118 | 4110 | 8 | 0 | 156.5 s |
+| Clang 20.1.8 | native | harvest | 4118 | 4115 | 3 | 0 | 72.6 s |
+
+4118 tests across 412 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+five threading tests.
+
+The times above were taken with other load on the machine. On a quiet one, the two
+versions in turn, the documented build took 63.6 to 64.9 s against 62.6 to 62.9 s for
+1.1.32.1.
+
+`lindblad_process_tests` adds 115 tests across 24 suites. All four of its CTest
+entries pass on all six configurations.
+
+The Python tool suites pass: 90 tests (5 skipped) and the 5 histogram tests.
+
 ## [1.1.32.1] - 2026-12-25
 
 The test release for 1.1.32.0, which made every simulator choose its own threads,
