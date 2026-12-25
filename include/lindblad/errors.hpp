@@ -122,7 +122,9 @@ private:
 // Each is also its std counterpart, so an existing catch of the std type keeps
 // working. What each means:
 //   InvalidArgument - a caller mistake or an exceeded limit, known before the
-//                     first gate, or a refusal the caller's knob set to Throw
+//                     first gate, or a refusal the caller's knob set to Throw;
+//                     an MPS shot team that only the size of an evolved chain
+//                     rules out is refused with it during the run
 //   OutOfRange      - an index outside a register or a range
 //   RuntimeFailure  - a failure met while running that makes the answer wrong
 //   InternalError   - a defect in Lindblad; the message asks for a report

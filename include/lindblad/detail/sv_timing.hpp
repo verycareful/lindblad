@@ -157,20 +157,6 @@ struct CalibrationKernels {
             }
         });
     }
-    // A flat pass: every amplitude read and scaled once. The factor is read
-    // through a volatile so that no compiler folds the pass away.
-    void scale() const {
-        static volatile double factor = 1.0000001;
-        const double c = factor;
-        double* r = re;
-        double* i = im;
-        detail::for_each_share(dim(), detail::flat_work(dim()), [=](std::size_t b, std::size_t e) {
-            for (std::size_t k = b; k < e; ++k) {
-                r[k] *= c;
-                i[k] *= c;
-            }
-        });
-    }
     void h() const { h_at(m / 2); }
     // H on qubit q: the one-qubit streaming pass with its target chosen by the
     // caller, so a measurement can change it from pass to pass.

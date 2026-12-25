@@ -336,7 +336,7 @@ F-7/F-9). Declared in `lindblad/gates.hpp`; built via `QuantumCircuit::mcx`,
 ### `apply_mcx` — multi-controlled X
 
 ```cpp
-void apply_mcx(Statevector& sv, const std::vector<int>& controls, int target) noexcept;
+void apply_mcx(Statevector& sv, const std::vector<int>& controls, int target);
 ```
 
 Flips `target` on every amplitude whose control qubits are all `|1>`. Any number
@@ -347,7 +347,7 @@ instead of building a dense $2^n \times 2^n$ matrix per iteration.
 ### `apply_mcp` — multi-controlled phase
 
 ```cpp
-void apply_mcp(Statevector& sv, const std::vector<int>& qubits, double lambda) noexcept;
+void apply_mcp(Statevector& sv, const std::vector<int>& qubits, double lambda);
 ```
 
 Multiplies by $e^{i\lambda}$ on every amplitude whose listed qubits are all
