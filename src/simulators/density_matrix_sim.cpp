@@ -1877,6 +1877,23 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             }
         } else {
             // Standard single-pass mode: gates applied once, MEASURE deferred.
+            // A sampling thread holds no matrix, so every refusal shot_team can
+            // make follows from the options alone and comes before the first
+            // gate. The team itself is sized after the pass, from the work the
+            // sampling will do.
+            const detail::ShotChunks chunks = detail::chunk_shots(shots);
+            detail::ShotTeamRequest request;
+            request.entry_point = "DensityMatrixSimulator::run";
+            request.modelled = options.min_amplitudes_per_thread == 0;
+            request.costs = &options.threading_costs;
+            request.sampling = true;
+            request.max_parallel_shots = options.max_parallel_shots;
+            request.memory = options.shot_memory;
+            request.min_cached_states = options.shot_team_min_cached_states;
+            request.cap_bytes = cap_bytes;
+            request.per_thread_bytes = 0;
+            if (shots > 0) (void)detail::shot_team(request, chunks);
+
             DensityMatrix& dm = dm_slot.emplace(circuit.n_qubits);
             ask_settling(0, one_matrix, false);
             settle_team(dm);
@@ -1985,21 +2002,10 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                     }
                 };
 
-                const detail::ShotChunks chunks = detail::chunk_shots(shots);
-                detail::ShotTeamRequest request;
-                request.entry_point = "DensityMatrixSimulator::run";
-                request.modelled = options.min_amplitudes_per_thread == 0;
-                request.costs = &options.threading_costs;
                 request.key_bits = meas.empty() ? circuit.n_qubits : n_clbits;
-                request.sampling = true;
-                request.max_parallel_shots = options.max_parallel_shots;
-                request.memory = options.shot_memory;
-                request.min_cached_states = options.shot_team_min_cached_states;
-                request.cap_bytes = cap_bytes;
                 // The matrix, its probabilities and their running sum.
                 request.held_bytes = detail::saturating_add(
                     one_matrix, detail::saturating_mul(2 * sizeof(double), probs.size()));
-                request.per_thread_bytes = 0;
                 request.work_per_shot = static_cast<std::size_t>(circuit.n_qubits) + meas.size();
                 sampling_team.emplace(
                     request, chunks, options.team_settling, circuit,
@@ -2027,7 +2033,10 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                 // none.
                 result.counts = chunk_counts.take(failed ? std::move(failed->partial)
                                                          : detail::ShotCounts());
-                if (failed) std::rethrow_exception(failed->error);
+                if (failed) {
+                    failure.set_shots_completed(failed->shot);
+                    std::rethrow_exception(failed->error);
+                }
             }
 
             if (!dm_is_finite_with_trace(dm)) {

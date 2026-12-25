@@ -249,6 +249,93 @@ TEST(V11321MpsShots, ACapTooShortForTwoChains) {
                                         (held + mebibyte - 1) / mebibyte, held, bound, s);
 }
 
+// The default options run the gates before the first measurement once, into a
+// chain the shots copy. A team that would not fit beside an empty one is refused
+// before those gates, and the bytes named are those known by then.
+TEST(V11321MpsShots, ACapTooShortForTwoChainsIsAnsweredBeforeTheSharedPrefix) {
+    if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
+    constexpr int kQubits = 16;
+    constexpr int kBond = 64;
+    const std::uint64_t bound = thread_bound(kQubits, kBond);
+    const std::uint64_t held = product_chain_bytes(kQubits) + bound;
+    const std::uint64_t mebibyte = std::uint64_t{1} << 20;
+    v11321::expect_a_short_cap_answered(bonds(kBond), v11321::measured_midway(kQubits), 2,
+                                        (held + mebibyte - 1) / mebibyte, held, bound);
+}
+
+// The size the shared prefix's chain reaches is known only once it has run. The
+// cap leaves less beside two threads and an empty prefix than the entangled
+// prefix fills and more than the short one does.
+TEST(V11321MpsShots, OnlyAPrefixThatGrowsTooLargeIsRefusedAfterItRan) {
+    if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
+    constexpr int kQubits = 16;
+    constexpr int kBond = 45;
+    const std::uint64_t two_threads =
+        product_chain_bytes(kQubits) + 2 * thread_bound(kQubits, kBond);
+    const std::uint64_t mebibyte = std::uint64_t{1} << 20;
+    Shots s;
+    s.team = 2;
+    s.cap_mb = (two_threads + mebibyte - 1) / mebibyte;
+    const std::uint64_t left = detail::mib_to_bytes(s.cap_mb) - two_threads;
+
+    QuantumCircuit entangled(kQubits, kQubits);
+    for (int salt = 0; salt < 4; ++salt) v11321::rotations(entangled, salt);
+    std::uint64_t grown = 0;
+    const auto prefix = bonds(kBond).run(entangled, 0, 5, {});
+    for (const MPSTensor& t : prefix.final_state.tensors())
+        grown += 2 * static_cast<std::uint64_t>(t.bond_left) *
+                 static_cast<std::uint64_t>(t.bond_right) * sizeof(Complex128);
+    ASSERT_GT(grown, left);
+    ASSERT_LT(product_chain_bytes(kQubits), left);
+
+    const auto measured_twice = [](QuantumCircuit qc) {
+        qc.measure(0, 0);
+        qc.h(0);
+        qc.measure(0, 1);
+        return qc;
+    };
+    QuantumCircuit product(kQubits, kQubits);
+    product.h(0);
+    for (const ShotMemory memory : {ShotMemory::Exact, ShotMemory::FixedShare}) {
+        SCOPED_TRACE(to_string(memory));
+        s.memory = memory;
+        (void)take_failed_run();
+        const auto error = v11311::thrown<InvalidArgument>([&] {
+            (void)bonds(kBond).run(measured_twice(entangled), 2, 5, s, v11321::unsaved());
+        });
+        ASSERT_TRUE(error);
+        EXPECT_TRUE(take_failed_run().has_value()) << "refused before the prefix ran";
+
+        const auto got = bonds(kBond).run(measured_twice(product), 2, 5, s);
+        EXPECT_EQ(v11321::total(got.counts), 2);
+    }
+}
+
+// Gates of the shared prefix run on no shot thread, so a dense fallback there is
+// no part of what a thread is sized for.
+TEST(V11321MpsShots, AGateThroughTheDenseStateInTheSharedPrefixIsNoThreadsMemory) {
+    if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
+    constexpr int kQubits = 16;
+    constexpr int kBond = 4;
+    const std::uint64_t dense = 4 * sizeof(Complex128) << kQubits;
+    Shots s;
+    s.team = 2;
+    s.cap_mb = (dense >> 20) + 1;
+    ASSERT_LT(detail::mib_to_bytes(s.cap_mb), 2 * dense);
+    QuantumCircuit qc(kQubits, kQubits);
+    qc.h(0).cx(0, 1);
+    qc.mcp(PI / 7, {0, 9, 15});
+    qc.measure(0, 0);
+    qc.h(0);
+    qc.measure(0, 1);
+    for (const ShotMemory memory : {ShotMemory::Exact, ShotMemory::FixedShare}) {
+        SCOPED_TRACE(to_string(memory));
+        s.memory = memory;
+        const auto got = bonds(kBond).run(qc, 2, 5, s);
+        EXPECT_EQ(v11321::total(got.counts), 2);
+    }
+}
+
 // A thread that samples the final chain holds vectors of its bond, not a chain.
 TEST(V11321MpsShots, SamplingUnderACapOfNoChainsBoundKeepsItsTeam) {
     if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
