@@ -179,6 +179,62 @@ TEST(V11321MpsShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
 }
 
 // Without a snapshot the run holds its result's chain and one thread's bound.
+namespace {
+
+// Gates of three and more qubits on both sides of a measurement.
+QuantumCircuit wide_gates() {
+    QuantumCircuit qc(5, 5);
+    v11321::rotations(qc, 0);
+    qc.measure(0, 0);
+    v11321::rotations(qc, 1);
+    qc.ccx(0, 3, 1);
+    qc.mcx({0, 1, 2, 4}, 3);
+    qc.mcp(PI / 5, {4, 0, 2});
+    qc.permute({3, 0, 1, 2, 7, 5, 4, 6}, {1, 4, 2});
+    for (int q = 0; q < 5; ++q) qc.measure(q, q);
+    return qc;
+}
+
+}  // namespace
+
+TEST(V11321MpsShots, GatesOfManyQubitsKeepTheRunOfOneThread) {
+    v11321::expect_same_on_every_team(Mps{}, wide_gates());
+}
+
+TEST(V11321MpsShots, AGateThroughTheDenseStateIsPartOfAThreadsMemory) {
+    if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
+    constexpr int kQubits = 16;
+    constexpr int kBond = 4;
+    // The fallback holds four dense states' worth at its peak, which on this
+    // register is far above a two-site update at so small a bond.
+    const std::uint64_t c = kBond;
+    const std::uint64_t two_site =
+        (2 * (2 * c * 2 * c) + 6 * (2 * c * c)) * sizeof(Complex128) + 2 * c * sizeof(double);
+    const std::uint64_t dense = 4 * sizeof(Complex128) << kQubits;
+    ASSERT_GT(dense, two_site);
+    const std::uint64_t bound = thread_bound(kQubits, kBond) - two_site + dense;
+    const std::uint64_t held = product_chain_bytes(kQubits) + bound;
+    const std::uint64_t mebibyte = std::uint64_t{1} << 20;
+    Shots s;
+    s.prefix = PrefixReuse::Off;
+    // Each on the qubit measured before it, or the run would sample one state.
+    using Add = void (*)(QuantumCircuit&);
+    const std::pair<const char*, Add> gates[] = {
+        {"MCP", [](QuantumCircuit& qc) { qc.mcp(PI / 7, {0, 9, 15}); }},
+        {"MCX", [](QuantumCircuit& qc) { qc.mcx({0, 5, 9}, 15); }},
+        {"PERMUTATION", [](QuantumCircuit& qc) { qc.permute({1, 2, 3, 0}, {0, 11}); }}};
+    for (const auto& [name, add] : gates) {
+        SCOPED_TRACE(name);
+        QuantumCircuit qc(kQubits, kQubits);
+        qc.h(0).cx(0, 1);
+        qc.measure(0, 0);
+        add(qc);
+        qc.measure(1, 1);
+        v11321::expect_a_short_cap_answered(bonds(kBond), qc, 2, (held + mebibyte - 1) / mebibyte,
+                                            held, bound, s);
+    }
+}
+
 TEST(V11321MpsShots, ACapTooShortForTwoChains) {
     if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
     constexpr int kQubits = 16;

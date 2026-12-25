@@ -228,6 +228,30 @@ TEST(V11321ObserverContract, ACloneOfAnotherClassDeclines) {
     EXPECT_NE(detail::clone_for_team(ClassicalRegisterObserver{}), nullptr);
 }
 
+TEST(V11321ObserverContract, NoBuiltInObserverMergesAnotherKind) {
+    PurityObserver purity;
+    ProbabilityObserver probability;
+    EXPECT_TRUE(v11311::thrown<InternalError>([&] { purity.merge(probability); }).has_value());
+    EXPECT_TRUE(v11311::thrown<InternalError>([&] { probability.merge(purity); }).has_value());
+}
+
+TEST(V11321ObserverContract, ADroppedObserverLeavesItsAnchorUnwatched) {
+    QuantumCircuit qc = v11321::trajectory(3, 3);
+    qc.instructions[2].label = "here";
+    const auto runs = [&](const Anchor& anchor, bool beside) {
+        RunPlan plan;
+        const auto kept = std::make_shared<v11321::CallCounter>();
+        plan.observations.observe(anchor, std::make_shared<NeverReads>());
+        if (beside) plan.observations.observe(anchor, kept);
+        detail::ObservationRunner runner(plan, qc, StateForm::Statevector, "V11321ObserverContract");
+        return runner.active();
+    };
+    for (const Anchor& anchor : {Anchor::after_instruction(1), Anchor::after_label("here")}) {
+        EXPECT_FALSE(runs(anchor, false)) << "an emptied anchor keeps the run watched";
+        EXPECT_TRUE(runs(anchor, true)) << "the other observer of the anchor went with it";
+    }
+}
+
 TEST(V11321ObserverContract, ARunForksWhenEveryObserverLeftClones) {
     const QuantumCircuit qc = v11321::trajectory(3, 3);
     const auto forks = [&](const RunPlan& plan) {

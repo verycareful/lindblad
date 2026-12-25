@@ -29,13 +29,12 @@
 #include "v11321_shots.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <iterator>
 #include <string>
-#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -306,7 +305,9 @@ std::uint64_t gave_way(const ExecutionReport& r) { return r.placement_moves + r.
 
 bool placed_a_team(const ExecutionReport& r) {
     return std::any_of(r.kernel_teams.begin(), r.kernel_teams.end(),
-                       [](const KernelTeamUse& t) { return t.packed + t.spread > 0; });
+                       [](const KernelTeamUse& t) {
+                           return t.max_team > 1 && t.packed + t.spread > 0;
+                       });
 }
 
 }  // namespace

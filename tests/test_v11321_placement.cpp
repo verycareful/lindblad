@@ -35,16 +35,19 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <utility>
+#include <type_traits>
 #include <vector>
 
 #ifdef _OPENMP
@@ -464,7 +467,9 @@ TYPED_TEST(V11321PlacementOf, ARunGivesTheCallersMaskBack) {
         on_a_new_thread([&] {
             const auto teams = TypeParam{}.run(sampled_once(n), 10, kSeed, {}).execution.kernel_teams;
             if (std::none_of(teams.begin(), teams.end(),
-                             [](const KernelTeamUse& t) { return t.packed + t.spread > 0; }))
+                             [](const KernelTeamUse& t) {
+                                 return t.max_team > 1 && t.packed + t.spread > 0;
+                             }))
                 GTEST_SKIP() << "one thread is the fastest team here, and has no place";
             // Where other work holds a processor the team is unbound for a time.
             const auto t0 = Clock::now();

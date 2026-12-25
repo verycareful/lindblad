@@ -21,11 +21,13 @@
 #include "lindblad/circuit.hpp"
 #include "lindblad/constants.hpp"
 #include "lindblad/detail/thread_cap.hpp"
+#include "lindblad/errors.hpp"
 #include "lindblad/observation.hpp"
 #include "lindblad/observers.hpp"
 #include "lindblad/operators.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/statevector.hpp"
+#include "v11311_helpers.hpp"
 #include "v11321_helpers.hpp"
 
 #include <algorithm>
@@ -237,6 +239,39 @@ TEST(V11321Fusion, AFusedRunCountsWhatTheUnfusedOneDoes) {
 // =============================================================================
 // When a plan is built
 // =============================================================================
+
+TEST(V11321Fusion, SetCostsWithoutAFigureTheRunNeedsAreRefused) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const auto options = [](const FusionCosts& costs, int widest) {
+        Options o = with_costs(costs);
+        o.fusion_max_qubit = widest;
+        return o;
+    };
+    const auto refusal = [&](const FusionCosts& costs) {
+        const auto error = v11311::thrown<InvalidArgument>(
+            [&] { (void)run(options(costs, 3), mergeable(6)); });
+        return error ? std::string(error->what()) : std::string();
+    };
+    for (const double bad : {0.0, -1.0, nan, inf}) {
+        SCOPED_TRACE(bad);
+        FusionCosts dense = merging_costs(), diagonal = dense, phase = dense, two = dense;
+        dense.dense[2] = bad;
+        diagonal.diagonal = bad;
+        phase.controlled_phase = bad;
+        two.dense[0] = two.diagonal = bad;
+        EXPECT_TRUE(v11311::contains(refusal(dense), " dense[2] "));
+        EXPECT_TRUE(v11311::contains(refusal(diagonal), " diagonal "));
+        EXPECT_TRUE(v11311::contains(refusal(phase), " controlled_phase "));
+        EXPECT_TRUE(v11311::contains(refusal(two), " dense[0] diagonal "))
+            << "every entry at fault is named";
+        EXPECT_NO_THROW((void)run(options(dense, 2), mergeable(6)))
+            << "no block of the run is three qubits wide";
+    }
+    EXPECT_TRUE(v11311::thrown<InvalidArgument>([] {
+                    (void)StatevectorSimulator::measured_fusion_costs(0);
+                }).has_value());
+}
 
 TEST(V11321Fusion, CostsDecideWhetherGatesMerge) {
     const QuantumCircuit qc = mergeable(6);

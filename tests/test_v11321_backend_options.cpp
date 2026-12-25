@@ -27,13 +27,20 @@
 
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
-#include <utility>
+#include <tuple>
+#include <type_traits>
 #include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using namespace lindblad;
 using backends::LocalBackend;
@@ -414,4 +421,34 @@ TEST(V11321BackendOptions, AConstructorKeepsItsOptionsAndASavedRecordToo) {
     check_constructor_and_record<Dm, DensityMatrixSimulator>();
     check_constructor_and_record<Clifford, CliffordSimulator>();
     check_constructor_and_record<Mps, MPSSimulator>();
+}
+
+TEST(V11321BackendOptions, ABatchGivesEachCircuitItsOwnRun) {
+    const std::vector<QuantumCircuit> circuits = {v11321::terminal(4), v11321::trajectory(5, 5),
+                                                  v11321::terminal(6)};
+    for (const Type type :
+         {Type::STATEVECTOR, Type::DENSITY_MATRIX, Type::CLIFFORD, Type::MPS, Type::AUTO}) {
+        SCOPED_TRACE(static_cast<int>(type));
+        const auto batch = backend(type).run_batch(circuits, 300, kSeed);
+        ASSERT_EQ(batch.size(), circuits.size());
+        for (std::size_t i = 0; i < circuits.size(); ++i)
+            EXPECT_EQ(batch[i].counts, backend(type).run(circuits[i], 300, kSeed).counts);
+    }
+}
+
+TEST(V11321BackendOptions, TheCallersThreadLimitIsBackAfterEveryRun) {
+#ifdef _OPENMP
+    const int before = omp_get_max_threads();
+    if (before < 2) GTEST_SKIP() << "one thread leaves nothing to limit";
+    for (const Type type : {Type::STATEVECTOR, Type::DENSITY_MATRIX, Type::CLIFFORD, Type::MPS}) {
+        SCOPED_TRACE(static_cast<int>(type));
+        const auto one = [](Config& c) { c.max_parallel_threads = 1; };
+        const auto result = backend(type, one).run(v11321::trajectory(4, 4), 20, kSeed);
+        EXPECT_EQ(result.execution.threads_available, 1u);
+        EXPECT_EQ(omp_get_max_threads(), before);
+        if (type == Type::CLIFFORD) continue;  // its runs have no way to fail once begun
+        EXPECT_FALSE(reached(backend(type, one)).empty());
+        EXPECT_EQ(omp_get_max_threads(), before) << "after a failure";
+    }
+#endif
 }

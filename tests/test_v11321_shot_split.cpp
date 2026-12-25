@@ -726,6 +726,32 @@ TYPED_TEST(V11321SplitRuns, ASettledShapeIsKept) {
     if (!any) GTEST_SKIP() << "the sweep left one shape for every team";
 }
 
+TYPED_TEST(V11321SplitRuns, AdaptiveWeighsAShapeAgainAndKeepsTheResults) {
+    constexpr int kRun = kShots<TypeParam> + 5;
+    const QuantumCircuit qc = walked_shot_by_shot(this->n_);
+    const auto want = simulator<TypeParam>(TeamSettling::Off).run(qc, kRun, kSeed, team_of(1));
+    const TypeParam sim = simulator<TypeParam>(TeamSettling::Adaptive);
+    std::vector<S> seen;
+    int first = 0, again = 0;
+    const auto t0 = Clock::now();
+    while (again == 0 && Clock::now() - t0 < kPatience) {
+        const auto got = sim.run(qc, kRun, kSeed, team_of(0));
+        v11321::expect_same_run(got, want);
+        if (::testing::Test::HasFailure()) return;
+        const S status = got.execution.team_settling;
+        // Until the shapes have been timed there are none to weigh.
+        if (seen.empty() || seen.back() != status) seen.push_back(status);
+        if (status == S::SettledNow) first = got.execution.settling_candidates;
+        if (status == S::Kept || status == S::Switched) again = got.execution.settling_candidates;
+    }
+    if (std::find(seen.begin(), seen.end(), S::SettledNow) == seen.end())
+        GTEST_SKIP() << "the sweep left one shape";
+    ASSERT_GT(again, 0) << "not weighed again in time";
+    EXPECT_GT(first, 1);
+    EXPECT_GE(again, first) << "weighed again on every shape of the sweep";
+    v11321::expect_same_run(sim.run(qc, kRun, kSeed, team_of(0)), want);
+}
+
 TYPED_TEST(V11321SplitRuns, WithoutRoomForTheTrialTheShapeIsNotSettled) {
     constexpr int kRun = kShots<TypeParam> + 3;
     const QuantumCircuit qc = walked_shot_by_shot(this->n_);

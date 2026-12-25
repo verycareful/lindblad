@@ -19,13 +19,17 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__) && defined(_OPENMP)
@@ -34,10 +38,22 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+// Refuses to bind a thread to one processor while `refusing`.
+static std::atomic<bool> refusing{false};
+static int v11321_setaffinity(pid_t thread, std::size_t bytes, const cpu_set_t* mask) {
+    if (refusing && CPU_COUNT_S(bytes, mask) == 1) {
+        errno = EPERM;
+        return -1;
+    }
+    return ::sched_setaffinity(thread, bytes, mask);
+}
+
+#define sched_setaffinity v11321_setaffinity
 #define hw v11321_rated_hw
 #define detail v11321_rated
 #include "../src/placement.cpp"
 #undef hw
+#undef sched_setaffinity
 #undef detail
 
 namespace lindblad {
@@ -49,11 +65,17 @@ const std::vector<std::vector<std::size_t>>& core_processors();
 
 namespace {
 std::vector<std::size_t> made_up_ratings, made_up_bytes;
+bool domains_known = true, cores_known = true;
+const std::vector<std::vector<std::size_t>> kUnknown;
 }
 
 namespace v11321_rated_hw {
-const std::vector<std::vector<std::size_t>>& llc_domains() { return hw::llc_domains(); }
-const std::vector<std::vector<std::size_t>>& core_processors() { return hw::core_processors(); }
+const std::vector<std::vector<std::size_t>>& llc_domains() {
+    return domains_known ? hw::llc_domains() : kUnknown;
+}
+const std::vector<std::vector<std::size_t>>& core_processors() {
+    return cores_known ? hw::core_processors() : kUnknown;
+}
 const std::vector<std::size_t>& processor_ratings() { return made_up_ratings; }
 const std::vector<std::size_t>& llc_domain_bytes() { return made_up_bytes; }
 }  // namespace v11321_rated_hw
@@ -84,6 +106,17 @@ bool run_on(const Processors& mask) {
     CPU_ZERO(&set);
     for (const std::size_t p : mask) CPU_SET(p, &set);
     return ::sched_setaffinity(0, sizeof set, &set) == 0;
+}
+
+// LLVM's OpenMP runtime puts a thread on the process's whole mask when the
+// thread first uses OpenMP, so a thread does that before it narrows its own.
+// Its workers may come from a thread that ended, on whatever mask that left.
+void join_openmp() {
+#pragma omp parallel num_threads(2)
+    {
+        v11321_rated::enter_region({});
+        (void)run_on(kStartingMask);
+    }
 }
 
 // The domains of the starting mask, each cut to as many cores as the smallest
@@ -117,9 +150,7 @@ int started_on(const std::vector<Processors>& domains, std::size_t own) {
     int got = -1;
     for (int i = 0; i < 1000 && got < 0; ++i)
         std::thread([&] {
-#pragma omp parallel num_threads(2)
-            {
-            }
+            join_openmp();
             // The library keeps the layouts of the last mask it saw.
             if (!run_on(domains[0])) return;
             { const v11321_rated::PlacementContext forget(true); }
@@ -160,6 +191,8 @@ protected:
     void TearDown() override {
         made_up_ratings.clear();
         made_up_bytes.clear();
+        domains_known = cores_known = true;
+        refusing = false;
     }
     // Every processor of a domain rated alike; 0 for a domain not listed.
     static void rate(const std::vector<Processors>& domains, const std::vector<std::size_t>& by) {
@@ -219,6 +252,94 @@ TEST_F(V11321RatedDomains, DomainsThatAreNotAlikeStartOnTheFirst) {
     std::vector<Processors> fewer = domains_;
     fewer[1].erase(fewer[1].begin());
     EXPECT_EQ(started_on(fewer, 1), 0);
+}
+
+namespace {
+
+// A thread of its own on the mask of `domains`, which no layout is kept for.
+void on_these(const std::vector<Processors>& domains,
+              const std::function<void(const Processors&)>& body) {
+    Processors mask;
+    for (const Processors& d : domains) mask.insert(d.begin(), d.end());
+    std::thread([&] {
+        join_openmp();
+        ASSERT_TRUE(run_on(domains[0]));
+        { const v11321_rated::PlacementContext forget(true); }
+        ASSERT_TRUE(run_on(mask));
+        body(mask);
+    }).join();
+}
+
+// The mask of each thread of a placed region.
+std::vector<Processors> placed_team(int threads) {
+    std::vector<Processors> at(static_cast<std::size_t>(threads));
+    const auto region = v11321_rated::region_placement(v11321_rated::TeamLayout::Packed);
+#pragma omp parallel num_threads(threads)
+    {
+        v11321_rated::enter_region(region);
+        at[static_cast<std::size_t>(omp_get_thread_num())] = my_processors();
+    }
+    return at;
+}
+
+}  // namespace
+
+TEST_F(V11321RatedDomains, WithoutKnownDomainsNothingIsPlaced) {
+    domains_known = false;
+    std::thread([] {
+        const v11321_rated::PlacementContext context(true);
+        EXPECT_EQ(context.status(), PlacementStatus::Unavailable);
+        EXPECT_EQ(context.domains(), 0);
+        EXPECT_TRUE(context.groups(1).empty());
+    }).join();
+}
+
+TEST_F(V11321RatedDomains, WithoutKnownCoresAThreadHasItsWholeDomain) {
+    cores_known = false;
+    on_these(domains_, [&](const Processors& mask) {
+        const v11321_rated::ScopedPlacement placement(ThreadPlacement::Auto);
+        ASSERT_TRUE(placement.placed());
+        v11321_rated::t_placement->hold();
+        EXPECT_FALSE(v11321_rated::t_placement->per_core());
+        ExecutionReport report;
+        placement.fill_report(report, false, false);
+        EXPECT_EQ(report.placement, PlacementStatus::Placed);
+        EXPECT_FALSE(report.placement_per_core);
+        // Domains the machine has and the mask leaves out are not among these.
+        for (const Processors& m : placed_team(static_cast<int>(mask.size())))
+            EXPECT_NE(std::find(domains_.begin(), domains_.end(), m), domains_.end());
+        const auto groups = v11321_rated::t_placement->groups(1);
+        ASSERT_EQ(groups.size(), domains_.size());
+        for (std::size_t d = 0; d < groups.size(); ++d) {
+            EXPECT_EQ(groups[d].cores, 0) << "not known";
+            EXPECT_EQ(static_cast<std::size_t>(groups[d].processors), domains_[d].size());
+        }
+        EXPECT_TRUE(v11321_rated::t_placement->groups(2).empty()) << "a core could be cut in two";
+    });
+}
+
+TEST_F(V11321RatedDomains, ARefusedBindIsCountedAndAskedAgainNextTime) {
+    on_these(domains_, [&](const Processors& mask) {
+        const auto failures = [] {
+            const v11321_rated::ScopedPlacement placement(ThreadPlacement::Auto);
+            EXPECT_TRUE(placement.placed());
+            v11321_rated::t_placement->hold();
+            const auto team = placed_team(2);
+            ExecutionReport report;
+            placement.fill_report(report, false, false);
+            return std::pair(report.placement_failures, team);
+        };
+        refusing = true;
+        const auto refused = failures();
+        EXPECT_EQ(refused.first, 2u) << "the caller's bind and its worker's";
+        EXPECT_EQ(refused.second[0], mask) << "the caller runs on as it was";
+        EXPECT_GT(refused.second[1].size(), 1u) << "and so does its worker";
+        refusing = false;
+        const auto granted = failures();
+        EXPECT_EQ(granted.first, 0u);
+        for (const Processors& m : granted.second) EXPECT_EQ(m.size(), 1u);
+        EXPECT_EQ(my_processors(), mask);
+    });
 }
 
 #else
