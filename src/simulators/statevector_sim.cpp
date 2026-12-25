@@ -2039,6 +2039,57 @@ StatevectorSimulator::Result StatevectorSimulator::run(
             fuse = sv_fusion_has_pair(circuit, options.fusion_max_qubit);
         }
 
+        // What sizes the shot team (shot_loop.hpp) for shots of `instructions`
+        // passes each: asked before the plan is built, to price it, and again
+        // for the plan that runs.
+        //   snapshot    = the run holds a prefix snapshot
+        //   serial_only = an observer cannot follow the shots across threads
+        // `split` is the shape the settling below may give the run.
+        detail::SplitShape split;
+        const std::uint64_t state_bytes = detail::complex_bytes(dim_bound);
+        // Decided once per run: it reads the machine's available memory, which
+        // takes tens of microseconds.
+        std::optional<bool> snapshot_fits;
+        const auto takes_snapshot = [&](bool watched) {
+            if (watched || shots <= 1) return false;
+            if (!snapshot_fits)
+                snapshot_fits = detail::take_prefix_snapshot(
+                    options.prefix_reuse, state_bytes, detail::saturating_mul(2, state_bytes),
+                    options.max_memory_mb);
+            return *snapshot_fits;
+        };
+        const auto shot_request = [&](std::size_t instructions, bool snapshot, bool serial_only) {
+            detail::ShotTeamRequest request;
+            request.entry_point = "StatevectorSimulator::run";
+            request.modelled = options.min_amplitudes_per_thread == 0;
+            request.costs = &options.threading_costs;
+            request.key_bits = has_measure ? n_clbits : circuit.n_qubits;
+            request.max_parallel_shots = options.max_parallel_shots;
+            request.memory = options.shot_memory;
+            request.min_cached_states = options.shot_team_min_cached_states;
+            request.cap_bytes = cap_bytes;
+            request.held_bytes = detail::saturating_add(footprint, snapshot ? state_bytes : 0);
+            request.per_thread_bytes = state_bytes;
+            request.work_per_shot = sv_shot_work(static_cast<std::size_t>(dim_bound), instructions);
+            request.serial_only = serial_only;
+            request.split = split;
+            return request;
+        };
+
+        // A shot team that the options and the cap rule out is refused before
+        // anything is measured or settled. No refusal depends on the work, so
+        // none is counted, and nothing is measured to answer. Whether a Hardware
+        // run takes a snapshot is known once its state is allocated, so the
+        // snapshot counts here under Manual only; the team that runs is asked
+        // for again with it.
+        if (per_shot) {
+            detail::ShotTeamRequest request = shot_request(
+                0, options.prefix_reuse == PrefixReuse::Manual && takes_snapshot(observed),
+                observed && options.max_parallel_shots > 1 && !sv_observers_clone(plan));
+            request.work_per_shot = 0;
+            (void)detail::shot_team(request, detail::chunk_shots(shots));
+        }
+
         // The run's team (see the team_settle.hpp header). Under the automatic
         // team every pass over the run's state, and the fusion calibration's
         // passes, run on one team: the state size's from the sweep, or the
@@ -2049,7 +2100,6 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         std::optional<detail::SettleKey> settle_key;
         detail::SettleTicket ticket;
         std::vector<detail::TeamChoice> shortlist;
-        detail::SplitShape split;
         std::vector<detail::SplitShape> contenders;
         detail::TeamModel* const model = team_model ? team_model->model() : nullptr;
         if (model == nullptr) {
@@ -2157,41 +2207,6 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 }
             }
         }
-
-        // What sizes the shot team (shot_loop.hpp) for shots of `instructions`
-        // passes each: asked before the plan is built, to price it, and again
-        // for the plan that runs.
-        //   snapshot    = the run holds a prefix snapshot
-        //   serial_only = an observer cannot follow the shots across threads
-        const std::uint64_t state_bytes = detail::complex_bytes(dim_bound);
-        // Decided once per run: it reads the machine's available memory, which
-        // takes tens of microseconds.
-        std::optional<bool> snapshot_fits;
-        const auto takes_snapshot = [&](bool watched) {
-            if (watched || shots <= 1) return false;
-            if (!snapshot_fits)
-                snapshot_fits = detail::take_prefix_snapshot(
-                    options.prefix_reuse, state_bytes, detail::saturating_mul(2, state_bytes),
-                    options.max_memory_mb);
-            return *snapshot_fits;
-        };
-        const auto shot_request = [&](std::size_t instructions, bool snapshot, bool serial_only) {
-            detail::ShotTeamRequest request;
-            request.entry_point = "StatevectorSimulator::run";
-            request.modelled = options.min_amplitudes_per_thread == 0;
-            request.costs = &options.threading_costs;
-            request.key_bits = has_measure ? n_clbits : circuit.n_qubits;
-            request.max_parallel_shots = options.max_parallel_shots;
-            request.memory = options.shot_memory;
-            request.min_cached_states = options.shot_team_min_cached_states;
-            request.cap_bytes = cap_bytes;
-            request.held_bytes = detail::saturating_add(footprint, snapshot ? state_bytes : 0);
-            request.per_thread_bytes = state_bytes;
-            request.work_per_shot = sv_shot_work(static_cast<std::size_t>(dim_bound), instructions);
-            request.serial_only = serial_only;
-            request.split = split;
-            return request;
-        };
 
         // The team asked for before the plan is built. It stands for an
         // unobserved run that executes the circuit as written.
@@ -2587,6 +2602,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                     }
                     result.counts[bits] += count;
                 });
+            failure.set_shots_completed(shots);
             clock.charge(&PhaseTimes::sampling);
         } else {
             // Single seeded trajectory (shots == 0 semantics; also the plain
@@ -2607,6 +2623,7 @@ StatevectorSimulator::Result StatevectorSimulator::run(
                 // require_norm_to_sample before it draws.
                 result.counts = sv_work->sample_counts(shots, seed);
                 final_state_checked = true;
+                failure.set_shots_completed(shots);
             }
             clock.charge(&PhaseTimes::sampling);
         }

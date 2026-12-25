@@ -1706,8 +1706,12 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
             request.cap_bytes = cap_bytes;
             request.held_bytes = detail::saturating_add(one_matrix, reuse ? matrix_bytes : 0);
             request.per_thread_bytes = matrix_bytes;
-            request.work_per_shot = dm_shot_work(dm.data.size(), n_inst - prefix_end);
             request.serial_only = watcher != nullptr && !watcher->forkable();
+            // Every refusal depends on the options and the memory, never on the
+            // work or the split, so it is asked here with no work counted: a
+            // run that is refused measures and settles nothing.
+            (void)detail::shot_team(request, chunks);
+            request.work_per_shot = dm_shot_work(dm.data.size(), n_inst - prefix_end);
             // A gate is a ket and a bra multiply, and a channel one pass more.
             std::size_t passes = 0;
             for (std::size_t ii = prefix_end; ii < n_inst; ++ii)
@@ -2042,6 +2046,7 @@ DensityMatrixSimulator::Result DensityMatrixSimulator::run(
                     failure.set_shots_completed(failed->shot);
                     std::rethrow_exception(failed->error);
                 }
+                failure.set_shots_completed(shots);
             }
 
             if (!dm_is_finite_with_trace(dm)) {

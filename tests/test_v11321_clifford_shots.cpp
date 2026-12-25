@@ -110,6 +110,13 @@ TEST(V11321CliffordShots, EveryRunSaysHowLongItTook) {
     }
 }
 
+TEST(V11321CliffordShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
+    for (const Sampling how : {Sampling::Slab, Sampling::PerShot}) {
+        v11321::expect_a_failure_after_sampling_keeps_the_shots(sampling(how), v11321::terminal(4));
+        v11321::expect_a_failure_after_sampling_keeps_the_shots(sampling(how), unmeasured(4));
+    }
+}
+
 TEST(V11321CliffordShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     v11321::expect_a_negative_team_refused(Clifford{}, v11321::trajectory(3, 3));
     v11321::expect_exact_without_a_team_refused(Clifford{}, v11321::trajectory(3, 3), {0, 1300});

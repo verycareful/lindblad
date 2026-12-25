@@ -171,6 +171,16 @@ TEST(V11321MpsShots, ASamplingFailureNamesNoShot) {
     v11321::expect_a_sampling_failure_names_no_shot(Mps{}, v11321::poisoned_before_sampling(kWide));
 }
 
+// Drawn from the amplitudes of a narrow chain, and along a wide one by a team.
+TEST(V11321MpsShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
+    const QuantumCircuit narrow = v11321::terminal(4);
+    const QuantumCircuit wide = v11321::terminal(kWide);
+    ASSERT_EQ(Mps{}.run(narrow, 1300, 7, {}).execution.sampling_threads, 0);
+    ASSERT_GT(Mps{}.run(wide, 1300, 7, {}).execution.sampling_threads, 0);
+    v11321::expect_a_failure_after_sampling_keeps_the_shots(Mps{}, narrow);
+    v11321::expect_a_failure_after_sampling_keeps_the_shots(Mps{}, wide);
+}
+
 TEST(V11321MpsShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     for (const QuantumCircuit& qc : {v11321::trajectory(3, 3), v11321::terminal(3)}) {
         v11321::expect_a_negative_team_refused(Mps{}, qc);

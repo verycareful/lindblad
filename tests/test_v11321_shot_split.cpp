@@ -735,6 +735,22 @@ TYPED_TEST(V11321SplitRuns, ASettledShapeIsKept) {
     if (!any) GTEST_SKIP() << "the sweep left one shape for every team";
 }
 
+TYPED_TEST(V11321SplitRuns, ARefusedTeamLeavesNothingSettled) {
+    // ShotMemory::Exact with no team named is refused from the options alone. The
+    // memory policy is no part of what tells two circuits apart, so a shape
+    // settled on the way to the refusal would be the next run's.
+    constexpr int kRun = kShots<TypeParam> + 7;
+    const QuantumCircuit qc = walked_shot_by_shot(this->n_);
+    const TypeParam sim = simulator<TypeParam>(TeamSettling::FirstCall);
+    Shots exact = team_of(0);
+    exact.memory = ShotMemory::Exact;
+    const std::string message = v11321::refused_before_the_first_gate(sim, qc, kRun, exact);
+    EXPECT_TRUE(v11311::contains(message, "ShotMemory::Exact")) << message;
+    const S status = sim.run(qc, kRun, kSeed, team_of(0)).execution.team_settling;
+    if (status == S::ParallelShots) GTEST_SKIP() << "the sweep left one shape";
+    EXPECT_EQ(status, S::SettledNow) << "the refused run settled the circuit";
+}
+
 TYPED_TEST(V11321SplitRuns, AdaptiveWeighsAShapeAgainAndKeepsTheResults) {
     constexpr int kRun = kShots<TypeParam> + 5;
     const QuantumCircuit qc = walked_shot_by_shot(this->n_);
