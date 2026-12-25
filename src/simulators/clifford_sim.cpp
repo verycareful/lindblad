@@ -2249,11 +2249,15 @@ CliffordSimulator::Result CliffordSimulator::run(
         detail::ChunkFailures chunk_failures(chunks.count);
         const int owner = detail::run_shot_chunks(chunks, team, base_seed, 0, chunk_counts,
                                                   chunk_failures, make_worker);
-        detail::report_shot_team(
-            result.execution, team, options.threading_costs,
-            1 + static_cast<int>(std::count_if(own.begin(), own.end(),
-                                               [](const auto& state) { return state != nullptr; })),
-            1);
+        // The one trajectory of a run of no shots gives the final state and is
+        // no shot: such a run reports no shot loop.
+        if (shots > 0) {
+            detail::report_shot_team(
+                result.execution, team, options.threading_costs,
+                1 + static_cast<int>(std::count_if(own.begin(), own.end(),
+                                                   [](const auto& state) { return state != nullptr; })),
+                1);
+        }
         if (std::optional<detail::ShotFailure> failed = chunk_failures.take()) {
             // The serial record: the shots before the failing one, and that
             // shot's tableau, whichever thread ran it.
