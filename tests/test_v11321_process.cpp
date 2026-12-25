@@ -66,6 +66,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -434,6 +435,14 @@ constexpr const char* kHarvestRequest = "LINDBLAD_V11321_HARVEST_TEAM";
 TEST(V11321Child, WalksShotsForTheHarvest) {
     const char* const team = std::getenv(kHarvestRequest);
     if (team == nullptr) GTEST_SKIP() << "only for the process another test starts";
+#if defined(__linux__)
+    // Counts shared without a lock can leave the harvest's map with a loop in
+    // it: the walk of it then never ends, and neither does the file it writes.
+    // The child takes under a second and its largest file a few kilobytes.
+    const rlimit largest_file{rlim_t{1} << 20, rlim_t{1} << 20};
+    ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &largest_file), 0);
+    ::alarm(60);
+#endif
     QuantumCircuit qc(8, 8);
     qc.h(0);
     qc.measure(0, 0);
