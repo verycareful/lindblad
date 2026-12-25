@@ -38,8 +38,11 @@
 //   autonne-hexfloat 1 matrix <name> <rows> <cols> rowmajor
 //   <re> <im>        one element per line, %a tokens, row-major order
 //
-// Not thread safe, matching the counters it sits beside: bond splits along a
-// chain are strictly ordered, since each writes the tensors the next contracts.
+// Safe to call from several threads at once, as shot trajectories do, each
+// splitting a chain of its own: one lock covers the counts and the file
+// writes. Each shape has one file, and the counts do not depend on the number
+// of threads. The block in a file is the first of its shape to reach the
+// harvest, so with several shot threads it can differ from run to run.
 
 #ifdef LINDBLAD_MPS_THETA_HARVEST
 
@@ -50,9 +53,10 @@
 namespace lindblad {
 namespace detail {
 
-// Offer one two-site block to the harvest. The first block of a given shape is
-// written out; later ones of that shape only advance its count. `data` is
-// row-major, rows*cols elements, and is the block as the SVD will receive it.
+// Offer one two-site block to the harvest. The first block of a given shape to
+// arrive is written out; later ones of that shape only advance its count.
+// `data` is row-major, rows*cols elements, and is the block as the SVD will
+// receive it.
 void theta_harvest_offer(const std::vector<Complex128>& data, int rows, int cols);
 
 } // namespace detail
