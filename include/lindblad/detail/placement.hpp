@@ -63,15 +63,18 @@
 //     given back the mask of the call that bound it first.
 //   - share a processor with another kept one. Layouts differ between calls,
 //     so a processor can be wanted while a worker of an earlier layout is
-//     still bound to it: that worker is released first.
+//     still bound to it: that worker is released first. Workers bound to a
+//     whole domain share it and hold none of its processors.
 //   - outlive a change of the calling thread's mask. Bindings are made from
 //     the mask read at the start of the call, and a worker is released to
 //     that mask.
 //   - be taken on trust. A worker's first region of a call checks that it
-//     runs on the processor it is recorded on, and binds again when something
-//     else moved it.
+//     runs on the processor, or in the domain, it is recorded on, and binds
+//     again when something else moved it off. A mask changed under it that
+//     leaves it running there goes unnoticed.
 // A parallel region of the caller's own is out of the library's reach: its
-// workers run where the last placed call left them, one to a processor.
+// workers run where the last placed call left them, one to a processor, or
+// several to a domain when a small team left them over (park_leftover_workers).
 //
 // A worker the OpenMP runtime starts while the calling thread is bound may
 // inherit that binding, so a worker not seen before is given the call's mask
@@ -420,10 +423,14 @@ public:
     // The most processors one domain offers in the calling thread's mask.
     int domain_threads() const noexcept;
 
-    // Where leftover worker `i` (0 for the first one past the team) waits while
-    // `team` runs: the processors of the domains the team does not use, in
-    // turn, or -1 when it uses every domain.
-    int parking_of(const TeamChoice& team, int i) const noexcept;
+    // Where leftover worker `i` of `over` (0 for the first one past the team)
+    // waits while `team` runs, as a target of target_of: a processor each in
+    // the domains the team does not use, or, when those have fewer than `over`,
+    // one of these domains whole, the workers shared out by the domains'
+    // processors. A processor given to two would release the first of them to
+    // the starting mask, the team's domains included. -1 when the team uses
+    // every domain.
+    int parking_of(const TeamChoice& team, int i, int over) const noexcept;
 
     // True when threads are bound one to a processor (the cores were read).
     bool per_core() const noexcept { return layout_ && layout_->per_core; }

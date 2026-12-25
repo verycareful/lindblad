@@ -80,6 +80,14 @@ bool read_mask(std::vector<unsigned long>& mask) {
     return false;
 }
 
+// Whether the calling thread is on a processor of `mask` now. No system call.
+bool runs_within(const std::vector<unsigned long>& mask) noexcept {
+    const int cpu = ::sched_getcpu();
+    if (cpu < 0) return false;
+    const std::size_t c = static_cast<std::size_t>(cpu);
+    return c / kBitsPerWord < mask.size() && ((mask[c / kBitsPerWord] >> (c % kBitsPerWord)) & 1ul) != 0;
+}
+
 bool set_mask(long tid, const std::vector<unsigned long>& mask) noexcept {
     return ::sched_setaffinity(static_cast<pid_t>(tid), mask.size() * sizeof(unsigned long),
                                reinterpret_cast<const cpu_set_t*>(mask.data())) == 0;
@@ -87,7 +95,8 @@ bool set_mask(long tid, const std::vector<unsigned long>& mask) noexcept {
 
 // An OpenMP worker's kept binding. `where` is written under bindings_mutex()
 // and read by its own thread without it.
-//   where   the processor (>= 0), a whole domain (kWholeDomain), or kFree
+//   where   the processor (>= 0), domain d of the layout whole
+//           (kWholeDomain - d), or kFree
 //   layout  the layout it was bound under; its start mask is what a release
 //           gives back
 constexpr int kFree = -1;
@@ -728,7 +737,7 @@ bool PlacementContext::layouts_differ(int threads) const noexcept {
     return packed != spread;
 }
 
-int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
+int PlacementContext::parking_of(const TeamChoice& team, int i, int over) const noexcept {
     if (team.layout == TeamLayout::Unplaced || !layout_ || released_) return -1;
     const std::vector<int>& capacity = layout_->capacity;
     std::vector<int>& counts = t_counts;
@@ -738,12 +747,16 @@ int PlacementContext::parking_of(const TeamChoice& team, int i) const noexcept {
     for (std::size_t d = 0; d < capacity.size(); ++d)
         if (counts[d] == 0) free += capacity[d];
     if (free == 0) return -1;
-    int slot = i % free;
+    // With more workers than processors, an even share of them to every
+    // processor's place: a domain then gets workers by its size.
+    const bool crowded = over > free;
+    int slot = crowded ? static_cast<int>(std::int64_t{i} * free / over) : i;
     for (std::size_t d = 0; d < capacity.size(); ++d) {
         if (counts[d] != 0) continue;
         if (slot < capacity[d])
-            return layout_->per_core ? static_cast<int>(capacity.size()) + layout_->first_cpu[d] + slot
-                                     : static_cast<int>(d);
+            return layout_->per_core && !crowded
+                       ? static_cast<int>(capacity.size()) + layout_->first_cpu[d] + slot
+                       : static_cast<int>(d);
         slot -= capacity[d];
     }
     return -1;
@@ -802,8 +815,9 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
         return;
     }
     // Where it already is: nothing to ask, unless something outside the
-    // library has moved the thread since.
-    if (cpu >= 0 && where == cpu && w.layout == layout_ && (!first_in_call || ::sched_getcpu() == cpu))
+    // library has moved the thread off it since.
+    const int wanted = cpu >= 0 ? cpu : target >= 0 ? kWholeDomain - target : kFree;
+    if (target >= 0 && where == wanted && w.layout == layout_ && (!first_in_call || runs_within(t_mask)))
         return;
     t_may_hold_binding = true;
     std::lock_guard<std::mutex> lock(bindings_mutex());
@@ -821,7 +835,7 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
         if (w.where.load(std::memory_order_relaxed) != cpu) forget(w);
         if (target >= 0) {
             w.layout = layout_;
-            w.where.store(cpu >= 0 ? cpu : kWholeDomain, std::memory_order_release);
+            w.where.store(wanted, std::memory_order_release);
         }
         return;
     }
@@ -889,7 +903,7 @@ void enter_region_placed(const RegionPlacement& region) noexcept {
 bool leftover_workers_can_park(const TeamChoice& next) noexcept {
 #ifdef _OPENMP
     if (next.threads >= omp_get_max_threads()) return true;
-    return placement_in_force() && t_placement->parking_of(next, 0) >= 0;
+    return placement_in_force() && t_placement->parking_of(next, 0, 1) >= 0;
 #else
     (void)next;
     return true;
@@ -905,7 +919,8 @@ bool park_leftover_workers(const TeamChoice& next) noexcept {
 #pragma omp parallel num_threads(limit)
     {
         const int t = omp_get_thread_num();
-        if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads));
+        const int over = omp_get_num_threads() - next.threads;
+        if (t >= next.threads) bind_if_moved(c, t, c.parking_of(next, t - next.threads, over));
     }
     c.rest_watch();
     return true;

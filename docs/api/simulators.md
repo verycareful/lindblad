@@ -591,10 +591,10 @@ While the pass runs, each thread of its team is bound to one logical processor o
 What a placed call leaves behind when it returns:
 
 - The calling thread is back on the mask it had when the call began, so a thread started afterwards, which inherits that mask, is not confined to one processor.
-- OpenMP's worker threads stay bound where the call put them, so the next run that wants them there binds nothing. Binding and restoring them on every run made a 14-qubit QFT on twelve threads take 0.221 ms against 0.189 ms, and an 18-qubit one 1.20 ms against 1.07. No two workers left bound share a processor: one that a later layout needs for another thread is released first.
+- OpenMP's worker threads stay bound where the call put them, so the next run that wants them there binds nothing. Binding and restoring them on every run made a 14-qubit QFT on twelve threads take 0.221 ms against 0.189 ms, and an 18-qubit one 1.20 ms against 1.07. No two workers are left bound to the same processor: one that a later layout needs for another thread is released first. Workers that a small team leaves over are bound to the domains it does not use, one to a processor, or, where they outnumber those processors, each to a whole domain that they share.
 - A region of the library that is not placed (a shot team, a run with `thread_placement` at `None`, the other simulators, an estimator batch, a qudit gate) releases the workers it uses to the mask of the call that bound them.
 - A parallel region of your own is outside the library's reach: its workers run on the processors the last placed call left them on. Set `thread_placement` to `None` where that matters, or bind OpenMP's threads yourself (`OMP_PROC_BIND`), which placement leaves alone.
-- A change of the calling thread's own mask takes effect at the next call. A worker that something else moved between calls is bound again when it is found on another processor.
+- A change of the calling thread's own mask takes effect at the next call. A worker that something else moved between calls is bound again when it is found off the processor, or outside the domain, it was bound to.
 
 A bound thread cannot leave a processor that another program is using. The operating system then alternates the two, a few milliseconds each, and the whole team waits for that thread at the end of every region: on the part above, one busy process on one of its cores took a 14-qubit QFT from 0.14 to 3.0 ms a run, against 0.15 ms unbound. A placed run therefore watches for it and gives way:
 
