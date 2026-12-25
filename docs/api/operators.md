@@ -91,16 +91,17 @@ Every refusal is `std::invalid_argument` and names the call that refused.
   have terms of different widths. An operand with no terms adds nothing.
 - `operator*`: scales coefficients
 - `to_matrix()`: builds the dense $2^n \times 2^n$ matrix; uses the action
-  $P|j\rangle = i^{n_Y} \cdot (-1)^{\text{popcount}(j \wedge z\_\text{mask})}
-  \cdot |j \oplus x\_\text{mask}\rangle$ to fill each column in $O(2^n)$ per
-  term (not $O(4^n)$ tensor-product chains). Here $n_Y$ is the number of $Y$
-  in the term; the $i^{n_Y}$ factor is a per-term constant folded into the
+  $P|j\rangle = i^{n_Y} \cdot (-1)^{\text{popcount}(j \wedge m_z)}
+  \cdot |j \oplus m_x\rangle$ to fill each column in $O(2^n)$ per
+  term (not $O(4^n)$ tensor-product chains). Here $m_x$ has a 1 bit for every
+  qubit the term acts on with $X$ or $Y$, $m_z$ for every one with $Z$ or $Y$,
+  and $n_Y$ is the number of $Y$ in the term; the $i^{n_Y}$ factor is a per-term constant folded into the
   coefficient ($Y = iXZ$), so Hermitian
   operators yield Hermitian matrices and `to_matrix` agrees with
   `expectation_value` and composes homomorphically. Throws for an operator
   with no terms or with terms of different widths.
 - `expectation_value(statevector)`: computes ⟨psi|H|psi⟩ without cloning.
-  A Pauli string pairs amplitude $k$ only with $k \oplus x\_\text{mask}$, so
+  A Pauli string pairs amplitude $k$ only with $k \oplus m_x$, so
   terms with the same X mask (`XX` and `YY` on the same qubits, or every
   string of `I` and `Z`) are evaluated together in one sweep of the state:
   each pair's product is formed once and every term adds it with its own

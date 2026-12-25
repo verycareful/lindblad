@@ -170,8 +170,12 @@ TEST(V11323ValidityPredicates, IsUnitaryAgreesWithThePrimitive) {
                          std::to_string(k));
             const bool accepted = circuit_accepts(m, kQubits);
             EXPECT_EQ(Operator(m, kQubits).is_unitary(), accepted);
-            if (k == 1) EXPECT_TRUE(accepted);
-            if (k == kSteps) EXPECT_FALSE(accepted);
+            if (k == 1) {
+                EXPECT_TRUE(accepted);
+            }
+            if (k == kSteps) {
+                EXPECT_FALSE(accepted);
+            }
         }
     }
 }
