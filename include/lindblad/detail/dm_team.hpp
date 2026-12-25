@@ -207,7 +207,7 @@ public:
                                       bool every = false);
 
     // The costs a table made from costs decides by; null for a measured one.
-    const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
+    const ThreadingCosts* costs() const noexcept { return pinned_ ? &costs_ : nullptr; }
 
     DmTeamTable(const DmTeamTable&) = delete;
     DmTeamTable& operator=(const DmTeamTable&) = delete;
@@ -227,6 +227,7 @@ private:
     int compute_from_costs(const DmWork& work);
 
     ThreadingCosts costs_;                 // set for a table made from costs
+    bool pinned_;                          // made from costs: costs_ is not unset
     std::shared_ptr<TeamTable> analytic_;  // the statevector model over costs_
     int limit_;
     bool placed_;                          // cells are timed under the two layouts

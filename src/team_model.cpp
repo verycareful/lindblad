@@ -137,6 +137,7 @@ void SvSweep::operator()() {
 
 TeamTable::TeamTable(ThreadingCosts costs, int limit, bool placed)
     : costs_(std::move(costs)),
+      pinned_(!costs_.unset()),
       limit_(limit),
       placed_(placed),
       cells_(new std::atomic<std::int16_t>[static_cast<std::size_t>(kSvClasses) * kWeightSlots * kAmplitudeBuckets]) {
@@ -199,7 +200,7 @@ std::vector<TeamChoice> shortlist_of(const TeamChoice& kept, std::vector<TeamOff
 std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t room_bytes,
                                              bool every) {
     std::vector<TeamChoice> out;
-    if (!costs_.unset()) return out;
+    if (pinned_) return out;
     const TeamChoice kept = team(work, room_bytes);
     if (kept.threads <= 0) return out;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -209,7 +210,7 @@ std::vector<TeamChoice> TeamTable::shortlist(const SvWork& work, std::uint64_t r
 }
 
 double TeamTable::sweep_seconds(const SvWork& work, std::uint64_t room_bytes) {
-    if (!costs_.unset()) return 0.0;
+    if (pinned_) return 0.0;
     const TeamChoice kept = team(work, room_bytes);
     if (kept.threads <= 0) return 0.0;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -222,7 +223,7 @@ double TeamTable::sweep_seconds(const SvWork& work, std::uint64_t room_bytes) {
 
 int TeamTable::compute(const SvWork& work, std::uint64_t room_bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return costs_.unset() ? compute_measured(work, room_bytes) : compute_from_costs(work);
+    return pinned_ ? compute_from_costs(work) : compute_measured(work, room_bytes);
 }
 
 // The cell by timing. Every pass class on a state of one size shares one team:

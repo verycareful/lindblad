@@ -551,7 +551,7 @@ double threading_interpolate(const std::vector<int>& sizes, const std::vector<do
 
 std::string threading_costs_problem(const ThreadingCosts& c) {
     const std::size_t n = c.team_sizes.size();
-    if (n == 0) return "team_sizes is empty";
+    if (n == 0) return " team_sizes is empty";
     std::string bad;
     if (c.team_sizes.front() != 1) bad += " team_sizes (the first must be 1)";
     for (std::size_t i = 1; i < n; ++i)

@@ -259,7 +259,7 @@ public:
     int sweep_qubits(const SvWork& work) const noexcept { return window_bucket(work); }
 
     // The costs a table made from costs decides by; empty for a measured one.
-    const ThreadingCosts* costs() const noexcept { return costs_.unset() ? nullptr : &costs_; }
+    const ThreadingCosts* costs() const noexcept { return pinned_ ? &costs_ : nullptr; }
 
     TeamTable(const TeamTable&) = delete;
     TeamTable& operator=(const TeamTable&) = delete;
@@ -287,6 +287,7 @@ private:
     double reachable_cache_bytes(int t) const noexcept;
 
     ThreadingCosts costs_;   // set for a table made from costs
+    bool pinned_;            // made from costs: costs_ is not unset
     int limit_;
     bool placed_;            // cells are timed under the two layouts
     double llc_bytes_ = 0.0;

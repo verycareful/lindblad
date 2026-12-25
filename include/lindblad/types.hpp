@@ -857,8 +857,20 @@ struct ThreadingCosts {
     // asked for yet.
     std::string memory_bound_note;
 
-    // True for a default-constructed value: nothing set, nothing measured.
-    bool unset() const noexcept { return team_sizes.empty(); }
+    // True when every field is empty, as in a default-constructed value:
+    // nothing set, nothing measured. A value with any field set is not unset,
+    // whether or not it holds together. team_sizes is looked at first, so a
+    // whole set answers at once.
+    bool unset() const noexcept {
+        const auto empty = [](const Passes& p) noexcept {
+            for (const std::vector<double>& block : p.dense)
+                if (!block.empty()) return false;
+            return p.streaming.empty() && p.diagonal.empty();
+        };
+        return team_sizes.empty() && region_seconds.empty() && !block_time_ms.has_value() &&
+               cold_region_seconds.empty() && empty(in_cache) && empty(shared) &&
+               empty(memory_bound) && memory_bound_note.empty();
+    }
 };
 
 // =============================================================================
