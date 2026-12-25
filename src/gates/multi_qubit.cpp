@@ -431,7 +431,7 @@ template <bool SomeLanes>
     detail::lane_fill(ss, s);
     // One loop with a masked step per block, not one per run of consecutive
     // blocks: with a qubit just above kLaneBits a run is one or two blocks, and
-    // entering a loop for each costs more than the step does on any run.
+    // entering a loop for each costs more than the step.
     size_t b = detail::insert_zeros(begin, high.data(), static_cast<int>(high.size()));
     for (size_t g = begin; g < end; ++g) {
         const size_t a = (b | high_mask) << detail::kLaneBits;

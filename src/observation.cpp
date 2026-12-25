@@ -1141,6 +1141,28 @@ bool ObservationRunner::forkable() {
     return forkable_ == 1;
 }
 
+const Observer* first_uncloned(const ObservationPlan& plan) {
+    const auto& attachments = plan.attachments();
+    for (auto it = attachments.begin(); it != attachments.end(); ++it) {
+        const Observer* const observer = it->observer.get();
+        const bool asked = std::any_of(attachments.begin(), it, [&](const auto& earlier) {
+            return earlier.observer.get() == observer;
+        });
+        if (!asked && clone_for_team(*observer) == nullptr) return observer;
+    }
+    return nullptr;
+}
+
+void ObservationRunner::set_first_uncloned(const Observer* declined) {
+    const auto& primary = resolution_->primary;
+    if (declined == nullptr) {
+        forkable_ = 1;
+        return;
+    }
+    for (std::size_t i = 0; i < primary.size(); ++i)
+        if (primary[i] >= 0 && observer_[i] == declined) forkable_ = 0;
+}
+
 std::unique_ptr<ObservationRunner> ObservationRunner::fork(RunBudget* budget) const {
     std::unique_ptr<ObservationRunner> out(new ObservationRunner(*this, budget));
     const auto& primary = resolution_->primary;

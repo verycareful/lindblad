@@ -553,6 +553,55 @@ void expect_a_sampling_failure_names_no_shot(const Sim& sim, const lindblad::Qua
     }
 }
 
+// Throws a std::runtime_error when the run ends, after the shots were drawn.
+class EndThrower : public lindblad::Observer {
+public:
+    void observe(const lindblad::ObservationContext&) override {}
+    void end_run() override { throw std::runtime_error("thrown at the end of the run"); }
+    std::unique_ptr<lindblad::Observer> clone() const override {
+        return std::make_unique<EndThrower>();
+    }
+    void merge(lindblad::Observer&) override {}
+};
+
+// A failure after the shots of a finished state were drawn: the record holds
+// their counts and says that all of them completed.
+template <class Sim>
+void expect_a_failure_after_sampling_keeps_the_shots(const Sim& sim,
+                                                     const lindblad::QuantumCircuit& qc) {
+    constexpr int kShots = 1300;
+    lindblad::RunPlan plan = unsaved();
+    plan.observations.observe(lindblad::Anchor::at_end(), std::make_shared<EndThrower>());
+    for (const int team : {0, 1}) {
+        SCOPED_TRACE(std::string(Sim::name) + ", team " + std::to_string(team));
+        Shots s;
+        s.team = team;
+        const auto record = record_of<std::runtime_error>(
+            [&] { (void)sim.run(qc, kShots, 7, s, plan); });
+        ASSERT_TRUE(record.has_value());
+        EXPECT_EQ(record->shots_requested, kShots);
+        EXPECT_EQ(record->shots_completed, kShots);
+        EXPECT_EQ(total(record->counts), kShots);
+        EXPECT_TRUE(std::holds_alternative<typename Sim::State>(record->state));
+    }
+}
+
+// The same failure in a run of no shots, whose one walk gives the final state
+// and counts nothing.
+template <class Sim>
+void expect_a_failure_without_shots_records_none(const Sim& sim, const lindblad::QuantumCircuit& qc) {
+    SCOPED_TRACE(Sim::name);
+    lindblad::RunPlan plan = unsaved();
+    plan.observations.observe(lindblad::Anchor::at_end(), std::make_shared<EndThrower>());
+    const auto record =
+        record_of<std::runtime_error>([&] { (void)sim.run(qc, 0, 7, Shots{}, plan); });
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(record->shots_requested, 0);
+    EXPECT_EQ(record->shots_completed, 0);
+    EXPECT_TRUE(record->counts.empty());
+    EXPECT_TRUE(std::holds_alternative<typename Sim::State>(record->state));
+}
+
 // =============================================================================
 // Refusals
 // =============================================================================
@@ -605,8 +654,9 @@ void expect_a_negative_team_refused(const Sim& sim, const lindblad::QuantumCircu
         Shots s;
         s.team = -3;
         const std::string message = refused_before_the_first_gate(sim, qc, shots, s);
-        EXPECT_TRUE(v11311::contains(message, "max_parallel_shots")) << message;
-        EXPECT_TRUE(v11311::contains(message, "-3")) << message;
+        EXPECT_TRUE(v11311::contains(message, "Options::max_parallel_shots must be >= 0 (0 = "
+                                              "automatic, 1 = serial), got -3"))
+            << message;
     }
 }
 
@@ -665,6 +715,29 @@ void expect_a_short_cap_answered(const Sim& sim, const lindblad::QuantumCircuit&
         const auto got = sim.run(qc, shots, 5, s);
         EXPECT_EQ(std::max(got.execution.shot_threads, got.execution.sampling_threads), 1);
         expect_same_run(got, serial);
+    }
+}
+
+// A run whose observer cannot be cloned walks its shots on one thread, so a
+// named team its cap has no room for is not refused.
+template <class Sim>
+void expect_an_uncloned_observer_needs_no_room(const Sim& sim, const lindblad::QuantumCircuit& qc,
+                                               std::uint64_t cap_mb) {
+    class Uncloned : public lindblad::Observer {
+    public:
+        void observe(const lindblad::ObservationContext&) override {}
+    };
+    for (const lindblad::ShotMemory memory :
+         {lindblad::ShotMemory::Exact, lindblad::ShotMemory::FixedShare}) {
+        SCOPED_TRACE(to_string(memory));
+        Shots s;
+        s.team = 2;
+        s.memory = memory;
+        s.cap_mb = cap_mb;
+        lindblad::RunPlan plan = unsaved();
+        EXPECT_THROW((void)sim.run(qc, 2, 5, s, plan), lindblad::InvalidArgument);
+        plan.observations.observe(lindblad::Anchor::at_end(), std::make_shared<Uncloned>());
+        EXPECT_NO_THROW(EXPECT_EQ(sim.run(qc, 2, 5, s, plan).execution.shot_threads, 1));
     }
 }
 

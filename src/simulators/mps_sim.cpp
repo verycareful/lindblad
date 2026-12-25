@@ -2073,6 +2073,9 @@ MPSSimulator::Result MPSSimulator::run(
     ScopedWarningFlush flush_on_exit;
     const ScopedMpsRun named_run("MPSSimulator::run");
     detail::check_circuit_has_qubits(circuit_in.n_qubits, "MPSSimulator::run");
+    detail::check_require(options.max_parallel_shots >= 0, "MPSSimulator::run",
+                          "Options::max_parallel_shots must be >= 0 (0 = automatic, "
+                          "1 = serial), got " + std::to_string(options.max_parallel_shots));
     // Checked here as well as in the MPSState constructor so the message names
     // this call. The argument order differs from StatevectorSimulator::run
     // (circuit, shots, seed), so run(qc, 0, 0) meaning shots is a live way to
@@ -2239,11 +2242,12 @@ MPSSimulator::Result MPSSimulator::run(
         request.memory = options.shot_memory;
         request.cache_rule = false;
         request.cap_bytes = cap_bytes;
-        // Every refusal shot_team can make without a size to compare (a
-        // negative team, Exact with no team named, Exact inside a parallel
-        // region) comes before the first gate. The team itself is sized once
-        // the chains are known; a trajectory team is also checked before the
-        // shared prefix runs, against everything but the chain it leaves.
+        // Every refusal shot_team can make without a size to compare (Exact
+        // with no team named, over the threads the call may start, or inside a
+        // parallel region) comes before the first gate. The team itself is
+        // sized once the chains are known; a trajectory team is also checked
+        // before the shared prefix runs, against everything but the chain it
+        // leaves.
         (void)detail::shot_team(request, chunks);
         // What a run's trajectories hold apart from the shared start chain:
         // the chain they evolve, and its profile accumulators.
@@ -2544,7 +2548,6 @@ MPSSimulator::Result MPSSimulator::run(
                 if (walked_per_shot) failure.set_shot(0);
                 run_trajectory(result.final_state, clreg, 0, trajectory_rng,
                                failure.position(), watcher);
-                if (walked_per_shot) failure.shot_done();
             } else {
                 // Terminal-only measurements (or none): one forward pass with
                 // MEASURE skipped; outcomes are sampled from the final state. That
@@ -2708,6 +2711,7 @@ MPSSimulator::Result MPSSimulator::run(
                     }
                     result.counts = chunk_counts.take();
                 }
+                failure.set_shots_completed(shots);
             }
         }
 

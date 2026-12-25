@@ -85,6 +85,16 @@ TEST(V11321DmShots, ASamplingFailureNamesNoShot) {
     v11321::expect_a_sampling_failure_names_no_shot(Dm{}, v11321::poisoned_before_sampling(4));
 }
 
+TEST(V11321DmShots, AFailureAfterTheSamplingKeepsTheShotsDrawn) {
+    v11321::expect_a_failure_after_sampling_keeps_the_shots(noisy(4), sampled(4, true));
+    v11321::expect_a_failure_after_sampling_keeps_the_shots(noisy(4), sampled(4, false));
+}
+
+TEST(V11321DmShots, AFailureOfARunOfNoShotsRecordsNone) {
+    v11321::expect_a_failure_without_shots_records_none(noisy(4), v11321::trajectory(4, 4));
+    v11321::expect_a_failure_without_shots_records_none(noisy(4), v11321::terminal(4));
+}
+
 TEST(V11321DmShots, ATeamThatCannotBeIsRefusedBeforeTheFirstGate) {
     v11321::expect_a_negative_team_refused(Dm{}, v11321::trajectory(3, 3));
     v11321::expect_a_negative_team_refused(Dm{}, sampled(3, true));
@@ -103,6 +113,8 @@ TEST(V11321DmShots, ACapTooShortForTwoMatrices) {
     const std::uint64_t matrix = matrix_bytes(kQubits);
     v11321::expect_a_short_cap_answered(Dm{}, v11321::two_coins(kQubits, true), 2,
                                         (matrix + matrix / 4) >> 20, matrix, matrix);
+    v11321::expect_an_uncloned_observer_needs_no_room(Dm{}, v11321::two_coins(kQubits, true),
+                                                      (matrix + matrix / 4) >> 20);
 }
 
 // A thread that draws from the final matrix holds none of its own.

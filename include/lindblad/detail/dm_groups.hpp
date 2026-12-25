@@ -105,8 +105,6 @@ public:
         start_.push_back(terms_.size());
     }
 
-    std::size_t members() const noexcept { return n_; }
-
     // The Members a thread needs room for besides the stack: 0 up to kStackMembers.
     std::size_t scratch_members() const noexcept { return n_ <= kStackMembers ? 0 : n_; }
 

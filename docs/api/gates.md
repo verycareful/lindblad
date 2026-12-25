@@ -245,11 +245,9 @@ detail::for_each_run(sv.dim, sorted_qubits, 3, [=](size_t run, auto len) {
 `|111> -> -i|110>`, all other basis states unchanged. Equivalent to
 $\text{RCCX} = H \cdot T \cdot CX(c_2,tgt) \cdot T^\dagger \cdot CX(c_1,tgt) \cdot T \cdot CX(c_2,tgt) \cdot T^\dagger \cdot H$ on the target.
 
-- **Implementation (R.1.13, audit F-20)**: a single three-level-stride kernel
-  pass over the `dim/8` base groups, applying the exact `±1`/`±i` action above.
-  This replaced the previous nine-kernel ladder (which swept the full
-  statevector nine times); every coefficient is `±1`/`±i`, so the kernel is
-  exact with no floating-point rounding. The nine-gate ladder is still the
+- **Implementation**: a single three-level-stride kernel pass over the `dim/8`
+  base groups, applying the action above. Every coefficient is `±1`/`±i`, so the
+  kernel is exact with no floating-point rounding. The nine-gate ladder is the
   reference decomposition used by the transpiler and the MPS backend.
 - **Equivalence**: Same unitary action as CCX up to relative phases.
 
@@ -329,14 +327,14 @@ zero inserted at each target position.
 
 ## Multi-Controlled and Permutation Operations
 
-Structured operations that avoid a dense $2^k \times 2^k$ matrix (R.1.13, audit
-F-7/F-9). Declared in `lindblad/gates.hpp`; built via `QuantumCircuit::mcx`,
-`mcp`, and `permute` (see [Circuit API](circuit.md)).
+Structured operations that avoid a dense $2^k \times 2^k$ matrix. Declared in
+`lindblad/gates.hpp`; built via `QuantumCircuit::mcx`, `mcp`, and `permute` (see
+[Circuit API](circuit.md)).
 
 ### `apply_mcx` — multi-controlled X
 
 ```cpp
-void apply_mcx(Statevector& sv, const std::vector<int>& controls, int target) noexcept;
+void apply_mcx(Statevector& sv, const std::vector<int>& controls, int target);
 ```
 
 Flips `target` on every amplitude whose control qubits are all `|1>`. Any number
@@ -347,7 +345,7 @@ instead of building a dense $2^n \times 2^n$ matrix per iteration.
 ### `apply_mcp` — multi-controlled phase
 
 ```cpp
-void apply_mcp(Statevector& sv, const std::vector<int>& qubits, double lambda) noexcept;
+void apply_mcp(Statevector& sv, const std::vector<int>& qubits, double lambda);
 ```
 
 Multiplies by $e^{i\lambda}$ on every amplitude whose listed qubits are all
