@@ -17,10 +17,13 @@
 //   Lane                           the type
 //   load(v, p), store(p, v)        lane_load and lane_store
 //   deinterleave<S>, interleave<S>
+//   Mask, lanes_with, select       LaneMask, lanes_with and lane_select
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 namespace v11321 {
@@ -81,6 +84,31 @@ void expect_arithmetic_lane_by_lane() {
     expect_each(-x, [](double p, double) { return -p; });
     expect_each(2.0 * x, [](double p, double) { return 2.0 * p; });
     expect_each(x * 3.0, [](double p, double) { return 3.0 * p; });
+}
+
+// The lanes on both sides hold values that a sum or a product would not hand
+// back as they were, so the comparison is of bytes.
+template <class Api>
+void expect_lanes_selected_bit_for_bit() {
+    using Limits = std::numeric_limits<double>;
+    const std::vector<double> a{-0.0, Limits::denorm_min(), Limits::quiet_NaN(), -Limits::infinity(),
+                                1.0, -0.0, Limits::max(), -Limits::denorm_min()};
+    const std::vector<double> b{0.0, -Limits::denorm_min(), Limits::infinity(), -0.0,
+                                -0.0, 2.0, Limits::quiet_NaN(), Limits::min()};
+    typename Api::Lane x, y, out;
+    Api::load(x, a.data());
+    Api::load(y, b.data());
+    for (std::size_t bits = 0; bits < kLaneCount; ++bits) {
+        SCOPED_TRACE(bits);
+        typename Api::Mask picked;
+        Api::lanes_with(bits, picked);
+        Api::select(picked, x, y, out);
+        const std::vector<double> got = lanes_of<Api>(out);
+        for (std::size_t k = 0; k < kLaneCount; ++k) {
+            const double& want = (k & bits) == bits ? a[k] : b[k];
+            EXPECT_EQ(std::memcmp(&got[k], &want, sizeof want), 0) << "lane " << k;
+        }
+    }
 }
 
 }  // namespace v11321

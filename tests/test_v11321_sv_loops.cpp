@@ -155,6 +155,7 @@ void expect_block_runs(int n, const std::vector<int>& qubits) {
 // The library's Lane8.
 struct Vector {
     using Lane = detail::Lane8;
+    using Mask = detail::LaneMask;
     static void load(Lane& v, const double* p) { detail::lane_load(v, p); }
     static void store(double* p, const Lane& v) { detail::lane_store(p, v); }
     template <std::size_t S>
@@ -164,6 +165,10 @@ struct Vector {
     template <std::size_t S>
     static void interleave(const Lane& c, const Lane& d, Lane& x, Lane& y) {
         detail::interleave<S>(c, d, x, y);
+    }
+    static void lanes_with(std::size_t bits, Mask& m) { detail::lanes_with(bits, m); }
+    static void select(const Mask& m, const Lane& a, const Lane& b, Lane& out) {
+        detail::lane_select(m, a, b, out);
     }
 };
 
@@ -413,4 +418,8 @@ TEST(V11321SvLoops, LanesSortByALaneBitAndBack) {
 
 TEST(V11321SvLoops, LaneArithmeticActsLaneByLane) {
     v11321::expect_arithmetic_lane_by_lane<Vector>();
+}
+
+TEST(V11321SvLoops, LanesAreSelectedBitForBit) {
+    v11321::expect_lanes_selected_bit_for_bit<Vector>();
 }

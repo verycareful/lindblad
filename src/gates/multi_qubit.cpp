@@ -399,6 +399,57 @@ void apply_mcx(Statevector& sv, const std::vector<int>& controls,
 // MCP — multi-controlled phase. Multiplies by exp(i*lambda) where every listed
 // qubit is |1>.
 // =============================================================================
+// The state is swept in blocks of kLanes amplitudes, each on Lane8 values
+// (sv_lanes.hpp). The qubits at or above kLaneBits pick whole blocks, and only
+// the blocks where they all read 1 are visited; the qubits below pick lanes of
+// a block. A block is never split between threads, so an amplitude goes
+// through the same instructions on any team.
+
+// Multiplies the picked blocks [begin, end) by c + i*s. Picked block g has the
+// block index g with a one inserted at every position in high. Never inlined,
+// so the calling thread alone and every thread of a team run the one compiled
+// copy.
+// SomeLanes = whether the gate has a qubit below kLaneBits: then only the
+//             lanes `picked` names are multiplied, and the others keep their
+//             bits
+// high      = the gate's qubits at or above kLaneBits as bits of the block
+//             index, ascending; high_mask holds the same bits
+template <bool SomeLanes>
+[[gnu::noinline]] static void mcp_blocks(double* __restrict__ rp, double* __restrict__ ip,
+                                         size_t begin, size_t end, const std::vector<int>& high,
+                                         size_t high_mask, const detail::LaneMask& picked,
+                                         double c, double s) {
+    using detail::Lane8;
+    // A Lane8 store may alias anything reached through a reference, so the
+    // loop reads its own copy.
+    const detail::LaneMask lanes = picked;
+    // The coefficients are spread over their lanes once, before the loop: with
+    // registers narrower than a Lane8, GCC spreads a double through the stack,
+    // which costs more than a block's arithmetic.
+    Lane8 cc, ss;
+    detail::lane_fill(cc, c);
+    detail::lane_fill(ss, s);
+    // One loop with a masked step per block, not one per run of consecutive
+    // blocks: with a qubit just above kLaneBits a run is one or two blocks, and
+    // entering a loop for each costs more than the step does on any run.
+    size_t b = detail::insert_zeros(begin, high.data(), static_cast<int>(high.size()));
+    for (size_t g = begin; g < end; ++g) {
+        const size_t a = (b | high_mask) << detail::kLaneBits;
+        Lane8 r, i;
+        detail::lane_load(r, rp + a);
+        detail::lane_load(i, ip + a);
+        Lane8 nr = r * cc - i * ss;
+        Lane8 ni = r * ss + i * cc;
+        if constexpr (SomeLanes) {
+            detail::lane_select(lanes, nr, r, nr);
+            detail::lane_select(lanes, ni, i, ni);
+        }
+        detail::lane_store(rp + a, nr);
+        detail::lane_store(ip + a, ni);
+        b = detail::next_clear(b, high_mask);
+    }
+}
+
 void apply_mcp(Statevector& sv, const std::vector<int>& qubits,
                double lambda) {
     detail::check_qubits(qubits, sv.n_qubits, "mcp");
@@ -410,21 +461,34 @@ void apply_mcp(Statevector& sv, const std::vector<int>& qubits,
     double* __restrict__ rp = sv.real_parts;
     double* __restrict__ ip = sv.imag_parts;
 
-    const detail::TeamChoice choice = detail::sv_team(detail::diagonal_work(dim));
-    const int team = choice.threads;
-    const detail::RegionPlacement placement = detail::region_placement(choice.layout);
-    #pragma omp parallel num_threads(team) if(team > 1)
-    {
-        detail::enter_region(placement);
-        #pragma omp for schedule(static)
-        for (long long ii = 0; ii < static_cast<long long>(dim); ++ii) {
-            const size_t i = static_cast<size_t>(ii);
-            if ((i & mask) != mask) continue;
-            const double r = rp[i], im = ip[i];
-            rp[i] = r * c - im * s;
-            ip[i] = r * s + im * c;
-        }
+    // A state smaller than one block is one share, so one thread, which steps
+    // through the indices that hold every bit of the mask.
+    if (dim < detail::kLanes) {
+        detail::for_each_share(1, detail::diagonal_work(dim), [=](size_t, size_t) {
+            for (size_t i = mask; i < dim; i = (i + 1) | mask) {
+                const double r = rp[i], im = ip[i];
+                rp[i] = r * c - im * s;
+                ip[i] = r * s + im * c;
+            }
+        });
+        return;
     }
+
+    std::vector<int> high;
+    high.reserve(qubits.size());
+    for (int q : qubits)
+        if (q >= detail::kLaneBits) high.push_back(q - detail::kLaneBits);
+    std::sort(high.begin(), high.end());
+    const size_t high_mask = mask >> detail::kLaneBits;
+    const size_t low_mask = mask & (detail::kLanes - 1);
+    detail::LaneMask picked;
+    detail::lanes_with(low_mask, picked);
+
+    const size_t blocks = (dim >> detail::kLaneBits) >> high.size();
+    detail::for_each_share(blocks, detail::diagonal_work(dim), [&](size_t begin, size_t end) {
+        if (low_mask != 0) mcp_blocks<true>(rp, ip, begin, end, high, high_mask, picked, c, s);
+        else               mcp_blocks<false>(rp, ip, begin, end, high, high_mask, picked, c, s);
+    });
 }
 
 // =============================================================================

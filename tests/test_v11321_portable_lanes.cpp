@@ -41,6 +41,7 @@ namespace lanes = portable::lindblad::detail;
 
 struct Portable {
     using Lane = lanes::Lane8;
+    using Mask = lanes::LaneMask;
     static void load(Lane& v, const double* p) { lanes::lane_load(v, p); }
     static void store(double* p, const Lane& v) { lanes::lane_store(p, v); }
     template <std::size_t S>
@@ -50,6 +51,10 @@ struct Portable {
     template <std::size_t S>
     static void interleave(const Lane& c, const Lane& d, Lane& x, Lane& y) {
         lanes::interleave<S>(c, d, x, y);
+    }
+    static void lanes_with(std::size_t bits, Mask& m) { lanes::lanes_with(bits, m); }
+    static void select(const Mask& m, const Lane& a, const Lane& b, Lane& out) {
+        lanes::lane_select(m, a, b, out);
     }
 };
 
@@ -83,4 +88,8 @@ TEST(V11321PortableLanes, ARankIsAPlaceAmongTheLanesOfOneBitValue) {
 
 TEST(V11321PortableLanes, ArithmeticActsLaneByLane) {
     v11321::expect_arithmetic_lane_by_lane<Portable>();
+}
+
+TEST(V11321PortableLanes, LanesAreSelectedBitForBit) {
+    v11321::expect_lanes_selected_bit_for_bit<Portable>();
 }

@@ -353,6 +353,11 @@ void apply_mcp(Statevector& sv, const std::vector<int>& qubits, double lambda) n
 Multiplies by $e^{i\lambda}$ on every amplitude whose listed qubits are all
 `|1>` (symmetric controls; 1 qubit == P, 2 == CP). $O(\dim)$.
 
+The state is swept in whole cache lines of eight amplitudes. The listed qubits
+at 3 and above choose the lines, and only the lines where they all read 1 are
+visited; those below 3 choose amplitudes within a line, and the others in it are
+stored back unchanged. The lines visited are divided among the team by count.
+
 ### `apply_permutation` — basis permutation
 
 ```cpp
@@ -388,7 +393,7 @@ One- and two-qubit gates are swept by `detail::for_each_group`, which takes the 
 
 Each thread copies the group function and takes `restrict` pointers to the amplitude arrays once for its share, so the gate's coefficients stay in registers across the whole share.
 
-The 8-lane values use GCC and Clang vector extensions, which the compiler lowers to the target's own registers and permutes (AVX-512, AVX2, SSE2 or NEON); other compilers get a plain eight-double array with the same values. A state smaller than one tile (under 16 amplitudes for a one-qubit gate, 32 for a two-qubit gate) runs the group function on doubles, one group at a time.
+The 8-lane values use GCC and Clang vector extensions, which the compiler lowers to the target's own registers and permutes (AVX-512, AVX2, SSE2 or NEON); other compilers get a plain eight-double array with the same values. A state smaller than one tile (under 16 amplitudes for a one-qubit gate, 32 for a two-qubit gate) runs the group function on doubles, one group at a time, on one thread.
 
 Three-qubit gates (CCX, CCZ, CSWAP, RCCX) sweep runs only: straight-line code for runs of one or two groups, an `omp simd` loop over longer ones.
 
