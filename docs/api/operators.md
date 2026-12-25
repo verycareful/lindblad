@@ -148,7 +148,9 @@ Key API:
   As a matrix, `a.tensor(b)` is $b \otimes a$, the reverse of `np.kron(a, b)`
 - `adjoint()`: conjugate transpose
 - `power(n)`: repeated composition (`n == 0` returns identity)
-- `is_unitary(atol)` / `is_hermitian(atol)`
+- `is_unitary(atol)` / `is_hermitian(atol)`: whether the worst entry of
+  $U^\dagger U - I$, or of $A - A^\dagger$, is at most `atol`. A matrix with an
+  entry that is not finite is neither, at any tolerance
 - `trace()`
 
 ## `lindblad::QuantumInfo`

@@ -186,5 +186,23 @@ double density_trace_real(const Complex128* rho, std::size_t dim) {
         [rho, dim](std::size_t i) { return rho[i * dim + i].real; }, 0, dim);
 }
 
+// Entry (j,i) of A - A† is minus the conjugate of entry (i,j), so the upper
+// triangle carries every magnitude.
+double hermiticity_deviation(const Complex128* A, std::size_t rows) {
+    double worst_sq = 0.0;
+    for (std::size_t i = 0; i < rows; ++i) {
+        for (std::size_t j = i; j < rows; ++j) {
+            const Complex128 diff = A[i * rows + j] - A[j * rows + i].conj();
+            const double d = diff.norm_sq();
+            accumulate_worst(worst_sq, d);
+        }
+    }
+    return std::sqrt(worst_sq);
+}
+
+bool residual_within(double residual, double atol) {
+    return is_finite_strict(residual) && residual <= atol;
+}
+
 } // namespace detail
 } // namespace lindblad

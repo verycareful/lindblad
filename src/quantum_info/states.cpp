@@ -12,6 +12,7 @@
 #include "lindblad/circuit.hpp"
 #include "lindblad/gates.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
+#include "lindblad/detail/validate_physical.hpp"
 
 #include <optional>
 #include <stdexcept>
@@ -140,29 +141,11 @@ Operator Operator::power(int n) const {
 }
 
 bool Operator::is_unitary(double atol) const {
-    auto adj = adjoint();
-    auto product = compose(adj);
-    size_t d = dim();
-
-    for (size_t i = 0; i < d; ++i) {
-        for (size_t j = 0; j < d; ++j) {
-            double expected = (i == j) ? 1.0 : 0.0;
-            auto diff = product.data[i * d + j] - Complex128(expected, 0.0);
-            if (diff.norm_sq() > atol * atol) return false;
-        }
-    }
-    return true;
+    return detail::residual_within(detail::unitarity_deviation(data.data(), dim()), atol);
 }
 
 bool Operator::is_hermitian(double atol) const {
-    size_t d = dim();
-    for (size_t i = 0; i < d; ++i) {
-        for (size_t j = i; j < d; ++j) {
-            auto diff = data[i * d + j] - data[j * d + i].conj();
-            if (diff.norm_sq() > atol * atol) return false;
-        }
-    }
-    return true;
+    return detail::residual_within(detail::hermiticity_deviation(data.data(), dim()), atol);
 }
 
 Complex128 Operator::trace() const {

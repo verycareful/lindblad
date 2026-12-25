@@ -854,7 +854,9 @@ class DensityMatrix {
 **Validity and normalization**:
 
 - `trace()` returns $\text{Tr}(\rho)$, `purity()` returns $\text{Tr}(\rho^2)$
-- `is_valid(atol)` checks trace and Hermiticity, at the framework tolerance.
+- `is_valid(atol)` checks trace and Hermiticity, at the framework tolerance. An
+  imaginary part on the diagonal counts against Hermiticity, and a matrix with an
+  entry that is not finite is not valid at any tolerance.
   Positive semi-definiteness is NOT verified: a full check needs an
   eigendecomposition and is $O(4^n)$
 - `normalize()` divides every entry by the trace. It throws when there is no

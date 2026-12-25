@@ -133,14 +133,10 @@ double DensityMatrix::purity() const {
 }
 
 bool DensityMatrix::is_valid(double atol) const {
-    if (std::abs(trace() - 1.0) > atol) return false;
-    for (size_t i = 0; i < dim; ++i) {
-        for (size_t j = i + 1; j < dim; ++j) {
-            auto diff = data[i * dim + j] - data[j * dim + i].conj();
-            if (diff.norm_sq() > atol * atol) return false;
-        }
-    }
-    return true;
+    const double trace_deviation =
+        std::abs(detail::density_trace_real(data.data(), dim) - 1.0);
+    return detail::residual_within(trace_deviation, atol) &&
+           detail::residual_within(detail::hermiticity_deviation(data.data(), dim), atol);
 }
 
 // =============================================================================
