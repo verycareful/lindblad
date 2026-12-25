@@ -80,6 +80,14 @@ bool read_mask(std::vector<unsigned long>& mask) {
     return false;
 }
 
+// Whether the calling thread is on a processor of `mask` now. No system call.
+bool runs_within(const std::vector<unsigned long>& mask) noexcept {
+    const int cpu = ::sched_getcpu();
+    if (cpu < 0) return false;
+    const std::size_t c = static_cast<std::size_t>(cpu);
+    return c / kBitsPerWord < mask.size() && ((mask[c / kBitsPerWord] >> (c % kBitsPerWord)) & 1ul) != 0;
+}
+
 bool set_mask(long tid, const std::vector<unsigned long>& mask) noexcept {
     return ::sched_setaffinity(static_cast<pid_t>(tid), mask.size() * sizeof(unsigned long),
                                reinterpret_cast<const cpu_set_t*>(mask.data())) == 0;
@@ -87,7 +95,8 @@ bool set_mask(long tid, const std::vector<unsigned long>& mask) noexcept {
 
 // An OpenMP worker's kept binding. `where` is written under bindings_mutex()
 // and read by its own thread without it.
-//   where   the processor (>= 0), a whole domain (kWholeDomain), or kFree
+//   where   the processor (>= 0), domain d of the layout whole
+//           (kWholeDomain - d), or kFree
 //   layout  the layout it was bound under; its start mask is what a release
 //           gives back
 constexpr int kFree = -1;
@@ -806,8 +815,9 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
         return;
     }
     // Where it already is: nothing to ask, unless something outside the
-    // library has moved the thread since.
-    if (cpu >= 0 && where == cpu && w.layout == layout_ && (!first_in_call || ::sched_getcpu() == cpu))
+    // library has moved the thread off it since.
+    const int wanted = cpu >= 0 ? cpu : target >= 0 ? kWholeDomain - target : kFree;
+    if (target >= 0 && where == wanted && w.layout == layout_ && (!first_in_call || runs_within(t_mask)))
         return;
     t_may_hold_binding = true;
     std::lock_guard<std::mutex> lock(bindings_mutex());
@@ -825,7 +835,7 @@ void PlacementContext::bind_worker(int target, bool first_in_call) noexcept {
         if (w.where.load(std::memory_order_relaxed) != cpu) forget(w);
         if (target >= 0) {
             w.layout = layout_;
-            w.where.store(cpu >= 0 ? cpu : kWholeDomain, std::memory_order_release);
+            w.where.store(wanted, std::memory_order_release);
         }
         return;
     }

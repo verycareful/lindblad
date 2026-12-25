@@ -912,6 +912,41 @@ TEST_F(V11321Placement, MoreLeftoverWorkersThanSpareProcessorsStayOutOfTheTeamsW
     });
 }
 
+TEST_F(V11321Placement, AWorkerParkedInADomainIsBoundAgainOnlyOnceItHasLeftIt) {
+#if defined(__linux__) && defined(_OPENMP)
+    const int limit = static_cast<int>(hw::available_threads());
+    if (limit < 3) GTEST_SKIP() << "fewer than two workers";
+    on_a_new_thread([&] {
+        const TeamChoice alone{1, TeamLayout::Packed};
+        // Returns the mask of the last worker once it is parked in a call of its own.
+        const auto parked = [&] {
+            const ScopedPlacement placement(ThreadPlacement::Auto);
+            EXPECT_TRUE(placement.placed());
+            detail::t_placement->hold();
+            EXPECT_TRUE(detail::park_leftover_workers(alone));
+            return callers_team(limit).back();
+        };
+        const auto move_last_to = [&](std::size_t processor) {
+#pragma omp parallel num_threads(limit)
+            if (omp_get_thread_num() == limit - 1) (void)v11321::run_on({processor});
+        };
+        const Processors whole = parked();
+        if (whole.size() < 2) GTEST_SKIP() << "a processor for every worker left over";
+        ASSERT_TRUE(topology_.is_domain(whole));
+        // A mask of one processor of its domain stays on the worker, which shows
+        // that nothing bound it again.
+        const Processors one{*whole.begin()};
+        move_last_to(*one.begin());
+        EXPECT_EQ(parked(), one) << "bound again where it was";
+        for (const Processors& d : topology_.domains) {
+            if (d == whole) continue;
+            move_last_to(*d.begin());
+            EXPECT_EQ(parked(), whole);
+        }
+    });
+#endif
+}
+
 // On a layout made up for it, whose domains differ in size: where the workers go
 // is worked out from the layout alone, and no thread is bound.
 TEST(V11321Parking, LeftoverWorkersAreSharedOutByTheSizeOfTheDomains) {

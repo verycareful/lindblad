@@ -69,8 +69,9 @@
 //     the mask read at the start of the call, and a worker is released to
 //     that mask.
 //   - be taken on trust. A worker's first region of a call checks that it
-//     runs on the processor it is recorded on, and binds again when something
-//     else moved it.
+//     runs on the processor, or in the domain, it is recorded on, and binds
+//     again when something else moved it off. A mask changed under it that
+//     leaves it running there goes unnoticed.
 // A parallel region of the caller's own is out of the library's reach: its
 // workers run where the last placed call left them, one to a processor, or
 // several to a domain when a small team left them over (park_leftover_workers).
