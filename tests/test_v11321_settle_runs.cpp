@@ -106,9 +106,7 @@ int width_to_settle() {
     return width;
 }
 
-// The team of every pass over the state, or 0 when the passes had several. A
-// statevector run that settles reports the trial's passes beside its own, so
-// the settled team is read from the runs after it.
+// The team of every pass over the state, or 0 when the passes had several.
 int team_of(const ExecutionReport& report) {
     int team = -1;
     for (const KernelTeamUse& use : report.kernel_teams) {
@@ -116,6 +114,13 @@ int team_of(const ExecutionReport& report) {
         team = use.max_team;
     }
     return std::max(team, 0);
+}
+
+// How many passes the report counts.
+std::uint64_t decisions_of(const ExecutionReport& report) {
+    std::uint64_t n = 0;
+    for (const KernelTeamUse& use : report.kernel_teams) n += use.decisions;
+    return n;
 }
 
 std::string name_of(S status) {
@@ -215,6 +220,29 @@ TYPED_TEST(V11321SettleRuns, FirstCallSettlesAtTheFirstRunAndRepeatsItsBits) {
     const auto automatic = sim.run(qc, kShots, kSeed, {});
     EXPECT_STATUS(automatic.execution.team_settling, S::Settled);
     v11321::expect_same_run(automatic, first);
+}
+
+// The passes timed to choose the team are not the run's, whose report is that
+// of the settled runs after it.
+TYPED_TEST(V11321SettleRuns, TheRunThatSettlesReportsItsOwnPassesOnly) {
+    constexpr int kShots = 109;
+    const QuantumCircuit qc = measured_at_the_end(this->width_);
+    for (const bool fused : {false, true}) {
+        TypeParam sim = simulator<TypeParam>(TeamSettling::FirstCall);
+        if constexpr (std::is_same_v<TypeParam, Sv>) sim.options.fusion_enable = fused;
+        else if (fused) break;
+        SCOPED_TRACE(fused ? "fused" : "as written");
+        const auto first = sim.run(qc, kShots, kSeed, {});
+        ASSERT_EQ(name_of(first.execution.team_settling), "SettledNow");
+        const auto later = sim.run(qc, kShots, kSeed, {});
+        ASSERT_EQ(name_of(later.execution.team_settling), "Settled");
+        EXPECT_GT(team_of(first.execution), 0) << "the run's passes had several teams";
+        EXPECT_EQ(team_of(first.execution), team_of(later.execution));
+        // Writing the initial state over the trial's is a pass a run on a new
+        // buffer does not make.
+        EXPECT_GE(decisions_of(first.execution), decisions_of(later.execution));
+        EXPECT_LE(decisions_of(first.execution), decisions_of(later.execution) + 1);
+    }
 }
 
 TYPED_TEST(V11321SettleRuns, OffNeverSettlesAndTakesNoSettledTeam) {

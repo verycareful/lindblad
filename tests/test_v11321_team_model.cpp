@@ -598,7 +598,15 @@ TEST(V11321TeamModel, AGrainSetsTheModelAsideAndPutsItBack) {
             EXPECT_EQ(manual.model(), nullptr);
         }
         EXPECT_EQ(detail::t_team_model, model) << "a call that made no model took the caller's";
-        EXPECT_TRUE(pinned.report().kernel_teams.empty()) << "a decision of the grain rule was noted";
+        {
+            TeamModel trial = model->worker_view();
+            const detail::ScopedTrialModel scope(trial);
+            EXPECT_EQ(detail::t_team_model, &trial);
+            (void)detail::sv_team(work(SvClass::Gate, 1 << 10));
+        }
+        EXPECT_EQ(detail::t_team_model, model);
+        EXPECT_TRUE(pinned.report().kernel_teams.empty())
+            << "a decision of the grain rule or of a trial was noted";
     }
     EXPECT_EQ(detail::t_team_model, nullptr);
 }

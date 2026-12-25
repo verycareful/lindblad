@@ -896,15 +896,18 @@ struct ThreadingCosts {
 //                       Grain when it was set (each thread gets at least that
 //                       many amplitudes), None for a backend whose gates run on
 //                       one thread (Clifford, MPS).
-//   kernel_teams        one entry per pass class the run met, in the order
-//                       Gate, Diagonal, Dense1 to Dense6: how many parallel
+//   kernel_teams        filled where team_rule is Auto, empty otherwise: one
+//                       entry per pass class the run met, in the order
+//                       Gate, Diagonal, Dense1 to Dense6 (the density matrix
+//                       has classes of its own): how many parallel
 //                       decisions it took, the smallest and the largest team
-//                       chosen, how many of each size (index = team size), and
+//                       chosen, how many of each size (index = team size),
 //                       how many fell back on the grain rule because the costs
-//                       held no figure for that pass (grain_fallbacks, Auto
-//                       only), and how many of its decisions placed the team
+//                       held no figure for that pass (grain_fallbacks), and
+//                       how many of its decisions placed the team
 //                       packed into the fewest L3 domains (packed) or spread
-//                       evenly over them (spread); the rest ran unplaced.
+//                       evenly over them (spread); the rest ran unplaced. The
+//                       passes timed to settle the team are not counted.
 //   placement           whether the run could bind its teams' threads to L3
 //                       domains, and if not, why (PlacementStatus).
 //   placement_failures  binds and releases the operating system refused; the

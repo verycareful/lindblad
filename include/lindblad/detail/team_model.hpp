@@ -427,5 +427,20 @@ private:
     TeamModel* previous_ = nullptr;
 };
 
+// Puts `model` in force on the calling thread for its lifetime: a trial's
+// passes are noted in a view of the run's model, never in the run's report.
+class ScopedTrialModel {
+public:
+    explicit ScopedTrialModel(TeamModel& model) : previous_(t_team_model) {
+        t_team_model = &model;
+    }
+    ~ScopedTrialModel() { t_team_model = previous_; }
+    ScopedTrialModel(const ScopedTrialModel&) = delete;
+    ScopedTrialModel& operator=(const ScopedTrialModel&) = delete;
+
+private:
+    TeamModel* previous_;
+};
+
 }  // namespace detail
 }  // namespace lindblad

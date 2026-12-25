@@ -1653,14 +1653,18 @@ void sv_pin_shape(const detail::SplitShape& shape, detail::TeamChoice one_team, 
 // tie or when no trial finished: a shot that throws does so again in the run,
 // which reports it. `held` is the shape a circuit weighed again is settled on
 // (settle_pick). Shapes are taken fewest threads in all first, so that none
-// is timed beside the waiting workers of a wider one. The working state is
-// overwritten (plan.used_buffer), and the model is left pinned for the winner.
+// is timed beside the waiting workers of a wider one. The trial's passes are
+// noted in a view of the model, so the run's report counts its own only. The
+// working state is overwritten (plan.used_buffer), and the model is left pinned
+// for the winner.
 SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& circuit,
                              const std::vector<detail::SplitShape>& contenders,
                              detail::TeamChoice one_team, bool fuse, bool engagement_named,
                              const ShotTrial& trial, bool prefix_once, Statevector& work,
                              PhaseClock& clock, detail::TeamModel& model,
                              std::optional<std::size_t> held) {
+    detail::TeamModel trial_model = model.worker_view();
+    const detail::ScopedTrialModel in_force(trial_model);
     std::vector<SvPlan> plans(contenders.size());
     std::vector<detail::SettleRounds> rounds(contenders.size());
     SplitOutcome out;
@@ -1669,7 +1673,7 @@ SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& ci
     FusionRuns runs;
     for (const std::size_t i : detail::shapes_fewest_first(contenders, one_team)) {
         const detail::SplitShape shape = contenders[i];
-        sv_pin_shape(shape, one_team, trial.shots, prefix_once, model, runs);
+        sv_pin_shape(shape, one_team, trial.shots, prefix_once, trial_model, runs);
         const detail::TeamChoice whole{detail::shape_threads(shape, one_team), detail::TeamLayout::Spread};
         leftover.clear_for(whole);
         plans[i] = sv_build_plan(sim, circuit, fuse, engagement_named, runs, sv_lone_threads(shape),
@@ -1707,7 +1711,9 @@ SplitOutcome sv_settle_split(StatevectorSimulator& sim, const QuantumCircuit& ci
 
 // Settles the run's team among `candidates` (the sweep's shortlist, its own
 // choice first; `held` is the one a circuit weighed again is settled on) and
-// leaves the model pinned to the winner, whose plan it returns. The working state is overwritten (plan.used_buffer).
+// leaves the model pinned to the winner, whose plan it returns. The trial's
+// passes are noted in a view of the model, so the run's report counts its own
+// only. The working state is overwritten (plan.used_buffer).
 SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& circuit,
                              const std::vector<detail::TeamChoice>& candidates, bool fuse,
                              bool engagement_named, const FusionRuns& runs, Statevector& work,
@@ -1718,13 +1724,15 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
         SvPlan plan;
         detail::SettleSample sample;
     };
+    detail::TeamModel trial_model = model.worker_view();
+    const detail::ScopedTrialModel in_force(trial_model);
     std::vector<Candidate> cand(candidates.size());
     SettleOutcome out;
     const bool memory_bound = sv_state_memory_bound(circuit.n_qubits);
     detail::LeftoverWorkers leftover;
     for (const std::size_t i : detail::settle_order(candidates)) {
         cand[i].choice = candidates[i];
-        model.set_run_choice(candidates[i]);
+        trial_model.set_run_choice(candidates[i]);
         leftover.clear_for(candidates[i]);
         cand[i].plan = sv_build_plan(sim, circuit, fuse, engagement_named, runs, false, work, clock);
         leftover.ran(candidates[i]);
@@ -1765,7 +1773,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
         // The way: one sampled call of the sweep's candidate, scaled to a walk.
         {
             using Clock = std::chrono::steady_clock;
-            model.set_run_choice(cand[0].choice);
+            trial_model.set_run_choice(cand[0].choice);
             leftover.clear_for(cand[0].choice);
             fill.fill();
             call();
@@ -1778,7 +1786,7 @@ SettleOutcome sv_settle_team(StatevectorSimulator& sim, const QuantumCircuit& ci
         }
         detail::SettleTrial trial;
         trial.select = [&](std::size_t i) {
-            model.set_run_choice(cand[i].choice);
+            trial_model.set_run_choice(cand[i].choice);
             current = i;
         };
         trial.call = call;
