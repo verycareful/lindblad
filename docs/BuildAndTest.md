@@ -63,6 +63,17 @@ For multi-config generators (Ninja Multi-Config), specify the configuration:
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+CTest runs every test of `lindblad_tests` on its own, and
+`lindblad_process_tests` as four entries: `lindblad_process` as it is, and
+`lindblad_process_passive`, `lindblad_process_endless` and
+`lindblad_process_bound` under other OpenMP settings. These tests measure
+threads and keep processors busy, so run them on an otherwise idle machine, by
+themselves with:
+
+```bash
+ctest --test-dir build -R lindblad_process --output-on-failure
+```
+
 Some tests need a configuration the default build does not carry, and they
 skip rather than fail without it:
 

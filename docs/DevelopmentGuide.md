@@ -69,7 +69,12 @@ For code in `src/gates/`, `src/statevector.cpp`, and simulator kernels:
 
 ## Test Strategy
 
-Current unit tests live in `tests/` and are built into `lindblad_tests`.
+Current unit tests live in `tests/` and are built into two binaries:
+
+- `lindblad_tests` holds nearly all of them.
+- `lindblad_process_tests` holds those that need a process of their own: they
+  measure threads, keep processors busy, start child processes, or need an
+  OpenMP setting that is read only when a process starts.
 
 When adding a new feature:
 

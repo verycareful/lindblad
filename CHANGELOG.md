@@ -4,6 +4,122 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.32.1] - 2026-12-25
+
+The test release for 1.1.32.0, which made every simulator choose its own threads,
+thread placement, gate fusion and shot parallelism. The new behaviour is now
+tested on the statevector, density-matrix, Clifford and MPS simulators, and the
+eight tests that 1.1.32.0 shipped red are corrected and pass. Writing the tests
+found eight defects in the library; each is pinned by a test that ships red until
+1.1.32.2 fixes it, listed under Known red. No library code changes in this
+release.
+
+### Tests
+
+- **The eight pins of 1.1.32.0's Known red pass.** The five memory pins count one
+  state and the sampler's buffers, and
+  `V11302MemoryBudget.AStatevectorRunCountsTwoStates` is renamed to
+  `AStatevectorRunCountsOneStateAndTheSampler`. The two fusion pins set
+  `fusion_costs` so that merging pays. The options pin lists every option of each
+  simulator, and a new test beside it checks the values a failed run records.
+- **A second test binary, `lindblad_process_tests`**, for tests that need a process
+  of their own: they measure threads, keep processors busy, start child processes,
+  or need an OpenMP setting that is read only when a process starts. CTest runs it
+  four times: as it is, with a passive wait policy, with an endless block time, and
+  with OpenMP's threads bound.
+- **Shots across threads** (`shot_rng`, `shot_chunks`, `shot_counts`, `shot_team`,
+  `shot_model`, `shot_counting`, and `sv_shots`, `dm_shots`, `clifford_shots`,
+  `mps_shots`): the random stream of each shot against a second implementation,
+  counts that are the same on every team, the choice of the team, and each
+  `ShotMemory` under a memory cap.
+- **Observers on a shot team** (`observer_teams`, `observer_clone`,
+  `observer_failure`): clones merged in shot order, observers that keep a run on
+  one thread, and the record a failed run leaves.
+- **Gate kernels and fusion** (`sv_loops`, `portable_lanes`, `sv_kernels`,
+  `collapse`, `state_sampler`, `expectation`, `fusion`, `dm_kernels`,
+  `memory_budget`): every gate function against its matrix, loops over registers of
+  up to 45 qubits by counting their iterations, collapse, sampling, expectation
+  values, and the memory a run counts.
+- **Choosing a team** (`hw_topology`, `hw_parser`, `threading_costs`, `team_model`,
+  `dm_team`, `execution_report`, `phase_times`, `settle_rules`, `settle_runs`,
+  `sampling_settle`, `sampling_runs`, `shot_split`): the machine's topology against
+  the kernel's own files, the measured costs, the tables made from them, settling
+  by timed runs, split shot loops, and what `ExecutionReport` says of it.
+- **Placement and giving way** (`placement`, `placement_ratings`, `give_way`,
+  `busy_machine`): where threads are bound, the caller's own mask and binding, and
+  teams beside other processes that keep processors busy.
+- **`LocalBackend` options** (`backend_options`) and the benchmark tools
+  (`tests/tools/test_bench_ab.py`, with one test more for each of the report and
+  the keys).
+
+The names in parentheses are the files `tests/test_v11321_<name>.cpp`.
+
+### Known red
+
+Eight defects, each to be fixed in 1.1.32.2:
+
+1. A density-matrix run of a terminal circuit under `ShotMemory::Exact`, with
+   `max_parallel_shots` not set, is refused only after every gate has run, and
+   leaves a failed-run record.
+   `V11321DmShots.ExactWithoutATeamIsRefusedBeforeATerminalCircuitRuns`.
+2. The Clifford simulator accepts a negative `max_parallel_shots` for 0 shots of a
+   terminal circuit.
+   `V11321CliffordShots.ANegativeTeamIsRefusedForNoShotsOfATerminalCircuit`.
+3. `threading_costs` with figures but no `team_sizes` is ignored without a word, on
+   every simulator. `V11321ThreadingCosts.FiguresWithoutTeamSizesAreRefused`.
+4. A run of 0 shots on a circuit measured midway reports one shot thread on the
+   density-matrix and Clifford simulators, where none walked a shot.
+   `V11321ExecutionReportOf/DensityMatrix.ARunOfNoShotsWalkedNone` and
+   `V11321ExecutionReportOf/Clifford.ARunOfNoShotsWalkedNone`.
+5. When a placed team leaves more workers over than there are spare processors, one
+   of them can run on the team's own processors.
+   `V11321Placement.MoreLeftoverWorkersThanSpareProcessorsStayOutOfTheTeamsWay`.
+6. A worker bound while the caller's processor mask was narrow keeps that mask after
+   the caller widens it.
+   `V11321Placement.AWidenedMaskReachesTheWorkersAtTheNextCall`.
+7. `apply_mcp` gives other last bits on other thread counts in GCC 14 builds for
+   x86-64-v3, so a final state there depends on the team.
+   `V11321SvKernels.ManyControlsAndPermutationsAreTheirMatrix`, red in that build
+   only.
+8. Builds with `LINDBLAD_MPS_THETA_HARVEST` (off by default) record from several shot
+   threads without a lock: they lose counts, crash, or never end. Setting
+   `max_parallel_shots` to 1 avoids it.
+   `V11321Process.ShotThreadsAreAllCountedInTheHarvest`, red in those builds only.
+   In such a build any MPS run on a shot team can crash, so another MPS test may
+   take the binary down.
+
+### Known gaps
+
+No test reaches the paths behind a failed allocation or a thread that cannot start.
+The new tests have been run on Linux x86-64 only, on one machine with two L3
+domains.
+
+### Results
+
+Six configurations of `lindblad_tests`, every leg failing exactly the tests listed
+under Known red and nothing else (CachyOS Linux, Ryzen 9 7900X, native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4087 | 4070 | 10 | 7 | 63.7 s |
+| Clang 23.1.7 | native | harvest | 4087 | 4077 | 3 | 7 | 62.9 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4087 | 4077 | 3 | 7 | 62.3 s |
+| GCC 14.3.1 | native | harvest | 4087 | 4073 | 7 | 7 | 113.5 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4087 | 4072 | 7 | 8 | 118.7 s |
+| Clang 20.1.8 | native | harvest | 4087 | 4077 | 3 | 7 | 62.7 s |
+
+4087 tests across 411 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+four threading tests.
+
+`lindblad_process_tests` adds 107 tests across 24 suites. The documented build passes
+all four of its CTest entries. In the five harvest builds only the harvest test is
+red. On GCC 14 native the first run crashed in an earlier MPS test through that same
+defect, and the figure is from a second run, which completed.
+
+The Python tool suites pass: 90 tests (5 skipped) and the 5 histogram tests.
+
 ## [1.1.32.0] - 2026-12-24
 
 A run with no settings now picks its own threads, thread placement, gate fusion

@@ -336,7 +336,7 @@ Typical runtime flow for an algorithm run:
 The top-level CMake project produces:
 
 - `lindblad_core` static library (always)
-- `lindblad_tests` executable (always)
+- `lindblad_tests` and `lindblad_process_tests` executables (always)
 - `bench_*` executables (when benchmarks are enabled)
 - `lindblad` Python extension module (when Python bindings are enabled; they
   are unmaintained, and no CI leg or test builds them)
