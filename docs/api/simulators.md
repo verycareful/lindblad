@@ -71,10 +71,10 @@ record is left.
 - The physical checks below, under their own policy.
 - Where a run's shots go across threads, a shot team that cannot be had:
   `ShotMemory::Exact` with no team named, with more threads than the call may
-  start, or from inside a parallel region, and a named team whose states do not
-  fit `max_memory_mb` under `Exact` or `FixedShare`. The MPS simulator can make
-  only part of the memory check this early (see `shot_memory` under
-  [MPSSimulator](#mpssimulator)).
+  start, or for a team of two or more from inside a parallel region, and a named
+  team whose states do not fit `max_memory_mb` under `Exact` or `FixedShare`.
+  The MPS simulator can make only part of the memory check this early (see
+  `shot_memory` under [MPSSimulator](#mpssimulator)).
 - The run plan: anchors, labels, observers and the starting state, an MPS chain
   supplied with no norm included (see
   [Observation and the run harness](observation.md)).
@@ -2221,12 +2221,12 @@ simulators' `run(circuit, shots, seed)`.
   can be smaller than the run could have held. A sampling thread holds three
   vectors of the bond dimension and its register. A team that cannot be had is
   refused with `InvalidArgument`. Before the first gate: `Exact` with no team
-  named, over the threads the call may start or inside a parallel region, and an
-  `Exact` or `FixedShare` trajectory team that does not fit even when the chain
-  its shots start from is counted as empty. Later, leaving a failed-run record:
-  an `Exact` or `FixedShare` team that only the size of an evolved chain rules
-  out, since that size is not known until its gates have run. For trajectories
-  it is the chain that `prefix_reuse` evolves up to the first MEASURE, RESET or
+  named, over the threads the call may start, or for a team of two or more
+  inside a parallel region, and an `Exact` or `FixedShare` trajectory team that
+  does not fit even when the chain its shots start from is counted as empty.
+  Later, leaving a failed-run record: an `Exact` or `FixedShare` team that only
+  the size of an evolved chain rules out, since that size is not known until its
+  gates have run. For trajectories it is the chain that `prefix_reuse` evolves up to the first MEASURE, RESET or
   conditioned instruction, and with `Off`, one shot or an observed run there is
   none, so the whole check comes before the first gate. For terminal
   measurements it is the final chain, which the sampling threads share

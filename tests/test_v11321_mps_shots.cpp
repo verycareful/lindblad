@@ -265,7 +265,9 @@ TEST(V11321MpsShots, ACapTooShortForTwoChainsIsAnsweredBeforeTheSharedPrefix) {
 
 // The size the shared prefix's chain reaches is known only once it has run. The
 // cap leaves less beside two threads and an empty prefix than the entangled
-// prefix fills and more than the short one does.
+// prefix fills and more than the short one does. Guards the check made after the
+// prefix: the entangled run is refused there, with a record, and the short one
+// runs.
 TEST(V11321MpsShots, OnlyAPrefixThatGrowsTooLargeIsRefusedAfterItRan) {
     if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
     constexpr int kQubits = 16;
@@ -312,7 +314,8 @@ TEST(V11321MpsShots, OnlyAPrefixThatGrowsTooLargeIsRefusedAfterItRan) {
 }
 
 // Gates of the shared prefix run on no shot thread, so a dense fallback there is
-// no part of what a thread is sized for.
+// no part of what a thread is sized for. Guards against counting the prefix's
+// gates in a thread's bound, which would refuse a team that fits.
 TEST(V11321MpsShots, AGateThroughTheDenseStateInTheSharedPrefixIsNoThreadsMemory) {
     if (v11321::available() < 2) GTEST_SKIP() << "needs two threads";
     constexpr int kQubits = 16;
