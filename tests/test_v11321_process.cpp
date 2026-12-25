@@ -24,6 +24,7 @@
 
 #include "lindblad/circuit.hpp"
 #include "lindblad/detail/hw_reach.hpp"
+#include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/detail/threading_model.hpp"
 #include "lindblad/failed_run.hpp"
 #include "lindblad/gates.hpp"
@@ -525,6 +526,16 @@ TEST(V11321Child, CountsItsMaskCalls) {
     EXPECT_EQ(reads(qudit_run), 1);
     EXPECT_EQ(reads(statevector_run), 1);
     EXPECT_EQ(reads(shot_run), 1);
+    // The team that starts decides, not the one the grain asks for: under a
+    // grain of 1 every state is worth a team, and one of a few groups or of
+    // less than a block still runs on one thread.
+    const detail::ScopedParallelGrain grain(1);
+    for (const auto& [qubits, expected] : {std::pair{3, 0}, std::pair{10, 1}}) {
+        SCOPED_TRACE(std::to_string(qubits) + " qubits");
+        Statevector state(qubits);
+        EXPECT_EQ(reads([&] { gates::apply_ry(state, 0, 0.3); }), expected);
+        EXPECT_EQ(reads([&] { gates::apply_mcp(state, {0, 1}, 0.3); }), expected);
+    }
     // The worker is released by now, and the mask has not changed.
     (void)placed_team(TeamLayout::Unplaced, 2);
     const int released = g_mask_changes.load();
