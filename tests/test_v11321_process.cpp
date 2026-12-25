@@ -37,6 +37,7 @@
 #include "lindblad/types.hpp"
 #include "v11311_helpers.hpp"
 #include "v11321_helpers.hpp"
+#include "v11321_placement.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -508,6 +509,28 @@ TEST(V11321Bound, ADomainOffersItsPlacesNotTheCallersOwn) {
         ASSERT_LT(static_cast<std::size_t>(id), allowed.size());
         EXPECT_TRUE(allowed[static_cast<std::size_t>(id)]) << "processor " << id;
     }
+#else
+    GTEST_SKIP() << "no OpenMP with places in this build";
+#endif
+}
+
+TEST(V11321Bound, TheCallersBindingIsKept) {
+    if (!environment_is("OMP_PLACES", "cores") || !environment_is("OMP_PROC_BIND", "close"))
+        GTEST_SKIP() << "OMP_PLACES=cores and OMP_PROC_BIND=close are not set";
+#if defined(__linux__) && defined(_OPENMP) && _OPENMP >= 201511
+    if (omp_get_proc_bind() == omp_proc_bind_false) GTEST_SKIP() << "this runtime binds nothing here";
+    const int all = omp_get_max_threads();
+    const std::vector<v11321::Processors> before = v11321::callers_team(all);
+    const QuantumCircuit qc = v11321::terminal(14);
+    StatevectorSimulator sv;
+    const ExecutionReport s = sv.run(qc, 100, 7).execution;
+    EXPECT_EQ(v11321::name_of(s.placement), "CallerBinding");
+    EXPECT_FALSE(s.placement_per_core);
+    for (const KernelTeamUse& use : s.kernel_teams) EXPECT_EQ(use.packed + use.spread, 0u);
+    DensityMatrixSimulator dm;
+    EXPECT_EQ(v11321::name_of(dm.run(v11321::terminal(6), NoiseModel{}, 100, 7).execution.placement),
+              "CallerBinding");
+    EXPECT_EQ(v11321::callers_team(all), before) << "a thread was moved off its place";
 #else
     GTEST_SKIP() << "no OpenMP with places in this build";
 #endif

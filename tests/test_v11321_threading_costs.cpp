@@ -243,28 +243,9 @@ std::vector<int> documented_sizes() {
     return out;
 }
 
-#if defined(_OPENMP) && defined(KMP_VERSION_MAJOR)
-// The calling thread's block time for the length of a scope. A measurement is kept
-// for one block time, and libomp's own drops to 0 once the process has more
-// threads than processors, unless it was set.
-class ScopedBlockTime {
-public:
-    explicit ScopedBlockTime(int ms) : previous_(kmp_get_blocktime()) { kmp_set_blocktime(ms); }
-    ~ScopedBlockTime() { kmp_set_blocktime(previous_); }
-    ScopedBlockTime(const ScopedBlockTime&) = delete;
-    ScopedBlockTime& operator=(const ScopedBlockTime&) = delete;
-
-private:
-    int previous_;
-};
-#else
-// This runtime reports no block time, so there is none to hold.
-class ScopedBlockTime {
-public:
-    explicit ScopedBlockTime(int) {}
-    ~ScopedBlockTime() {}
-};
-#endif
+// A measurement is kept for one block time, so a test that compares two holds
+// it.
+using v11321::ScopedBlockTime;
 
 }  // namespace
 

@@ -242,6 +242,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_phase_times.cpp
     test_v11321_settle_rules.cpp
     test_v11321_sampling_settle.cpp
+    test_v11321_placement.cpp
     v11321_helpers.cpp
 )
 

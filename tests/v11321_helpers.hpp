@@ -29,6 +29,10 @@
 #include <memory>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 namespace v11321 {
 
 // =============================================================================
@@ -105,5 +109,30 @@ private:
     std::unique_ptr<Mask> old_;
     bool ok_ = false;
 };
+
+// =============================================================================
+// ScopedBlockTime - how long the calling thread's workers spin, for a scope
+// =============================================================================
+// LLVM's OpenMP runtime reports a block time of 0 once the process has more
+// threads than processors, unless the calling thread set one. Where the runtime
+// reports none (GCC's), there is none to hold and this does nothing.
+#if defined(_OPENMP) && defined(KMP_VERSION_MAJOR)
+class ScopedBlockTime {
+public:
+    explicit ScopedBlockTime(int ms) : previous_(kmp_get_blocktime()) { kmp_set_blocktime(ms); }
+    ~ScopedBlockTime() { kmp_set_blocktime(previous_); }
+    ScopedBlockTime(const ScopedBlockTime&) = delete;
+    ScopedBlockTime& operator=(const ScopedBlockTime&) = delete;
+
+private:
+    int previous_;
+};
+#else
+class ScopedBlockTime {
+public:
+    explicit ScopedBlockTime(int) {}
+    ~ScopedBlockTime() {}
+};
+#endif
 
 }  // namespace v11321
