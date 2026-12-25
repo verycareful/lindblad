@@ -354,12 +354,21 @@ SplitShape ask_for_shape(const SplitQuery& q) {
     return detail::split_shape(q);
 }
 
+// A thread that gave way is bound again only when it opens a region, once its
+// wait is over. A run's gates open them; a question opens none. A team of one
+// leaves no workers spinning on the processors the shapes are timed on.
+void open_a_region() {
+    const detail::ScopedPlacement placement(ThreadPlacement::Auto);
+    const detail::RegionPlacement region = detail::region_placement(detail::TeamLayout::Packed);
+#pragma omp parallel num_threads(1)
+    detail::enter_region(region);
+}
+
 // Asks until the shapes could be timed, which other work can put off.
 std::vector<SplitShape> contenders_of(const SplitQuery& q) {
     const auto t0 = Clock::now();
     std::vector<SplitShape> out;
-    while ((out = ask(q)).empty() && Clock::now() - t0 < kPatience) {
-    }
+    while ((out = ask(q)).empty() && Clock::now() - t0 < kPatience) open_a_region();
     return out;
 }
 
@@ -452,7 +461,7 @@ TEST_F(V11321ShotSplit, TheShapesAreTimedOnceTheRunsHavePaidForIt) {
     }
     const auto t0 = Clock::now();
     std::vector<SplitShape> shapes;
-    while (shapes.empty() && Clock::now() - t0 < kPatience) shapes = ask(q);
+    while ((shapes = ask(q)).empty() && Clock::now() - t0 < kPatience) open_a_region();
     ASSERT_FALSE(shapes.empty());
     // Kept for the process: asked again, nothing is timed.
     const int timed = sweeps.load();
