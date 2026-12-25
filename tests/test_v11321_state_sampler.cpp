@@ -30,13 +30,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
 #include <random>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 using namespace lindblad;
 using detail::ScopedParallelGrain;
@@ -381,6 +387,38 @@ TEST(V11321StateSampler, LiveStatesShareNoMemory) {
         }
         for (int k = 0; k < 6; ++k) EXPECT_TRUE(holds(live[static_cast<std::size_t>(k)], k + 1.0)) << k;
     }
+}
+
+TEST(V11321StateSampler, FreedStatesHoldNoMoreThanTheCachesTogether) {
+#if defined(__linux__) && defined(__GLIBC__)
+    const std::uint64_t caches = std::uint64_t{hw::llc_bytes()} * hw::llc_instances();
+    // Several of the largest arrays the pool takes, and one far too large for it.
+    // What the pool held before the test is at most the caches once more.
+    const std::uint64_t largest = std::bit_floor(caches);
+    constexpr std::uint64_t kSlack = std::uint64_t{16} << 20;  // what else the process may touch
+    if (largest <= kSlack) GTEST_SKIP() << "no L3 size, or one too small to tell apart";
+    if (hw::available_memory_bytes() < 32 * largest) GTEST_SKIP() << "too little memory";
+    const auto resident = [] {
+        ::malloc_trim(0);  // the allocator's own leftovers are not the pool's
+        std::uint64_t size = 0, pages = 0;
+        std::ifstream("/proc/self/statm") >> size >> pages;
+        return pages * hw::page_bytes();
+    };
+    for (const auto& [bytes, count] : {std::pair{largest, 4}, std::pair{4 * largest, 1}}) {
+        SCOPED_TRACE(std::to_string(bytes >> 20) + " MiB an array");
+        const int n = std::countr_zero(bytes / sizeof(double));
+        const std::uint64_t before = resident();
+        {
+            std::vector<Statevector> states;
+            for (int k = 0; k < count; ++k) states.emplace_back(n);
+            for (Statevector& s : states) fill(s, 1.0);
+            ASSERT_GT(resident(), before + 2 * caches) << "the states take more than may be kept";
+        }
+        EXPECT_LE(resident(), before + caches + kSlack);
+    }
+#else
+    GTEST_SKIP() << "the memory a process holds is read on Linux with glibc only";
+#endif
 }
 
 TEST(V11321StateSampler, AStateFreedOnAnotherThreadLeavesNoTrace) {
