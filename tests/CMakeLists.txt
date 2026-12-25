@@ -243,6 +243,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_settle_rules.cpp
     test_v11321_sampling_settle.cpp
     test_v11321_placement.cpp
+    test_v11321_give_way.cpp
     v11321_helpers.cpp
 )
 
@@ -330,6 +331,7 @@ add_executable(lindblad_process_tests
     test_v11321_settle_runs.cpp
     test_v11321_sampling_runs.cpp
     test_v11321_shot_split.cpp
+    test_v11321_busy_machine.cpp
     v11311_failed_run_env.cpp
     v11321_helpers.cpp
     $<TARGET_OBJECTS:lindblad_banner_obj>
