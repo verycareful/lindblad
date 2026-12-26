@@ -43,14 +43,15 @@ namespace lindblad {
 // Results
 // -----------------------------------------------------------------------------
 
-// The coordinates of the interaction exp(i(kx·XX + ky·YY + kz·ZZ)), in radians,
+// The coordinates of the interaction exp(-i(kx·XX + ky·YY + kz·ZZ)), in radians,
 // reduced so that each class of locally equivalent gates has one point:
 //
 //     π/4 >= kx >= ky >= |kz|
 //
 // CX and CZ are (π/4, 0, 0), iSWAP is (π/4, π/4, 0), SWAP is (π/4, π/4, π/4).
-// The rotation gates have the opposite sign and half the angle: RXX(θ) is
-// exp(-i(θ/2)·XX).
+// The sign is that of the rotation gates, which take twice the coordinate: the
+// interaction is RXX(2kx)·RYY(2ky)·RZZ(2kz). With exp(+i(...)) instead, the same
+// class has kz of the opposite sign.
 //
 // At kx = π/4 the points with kz and -kz are the same class, and the one with
 // kz >= 0 is returned (see KakOptions::boundary_atol).
@@ -58,7 +59,7 @@ struct WeylCoordinates {
     double kx = 0.0, ky = 0.0, kz = 0.0;
 };
 
-// U = e^(i·phase) · (V1 ⊗ V0) · exp(i(kx·XX + ky·YY + kz·ZZ)) · (W1 ⊗ W0)
+// U = e^(i·phase) · (V1 ⊗ V0) · exp(-i(kx·XX + ky·YY + kz·ZZ)) · (W1 ⊗ W0)
 //
 // Factor 0 acts on qubit 0 and factor 1 on qubit 1. The W factors act first.
 // Each is a 2 x 2 unitary, row-major. phase is in [-π, π]. The coordinates are
@@ -126,8 +127,8 @@ WeylCoordinates weyl_coordinates(const Operator& op, const KakOptions& options =
 //     g1 = tr²(m) / (16·det U)        g2 = Re[(tr²(m) - tr(m²)) / (4·det U)]
 //
 // The sign of Im g1 separates a gate from its inverse where they differ: it is
-// -1/4 for √SWAP, at (π/8, π/8, -π/8), and +1/4 for its inverse. In general it
-// is sin(4kx)·sin(4ky)·sin(4kz)/4.
+// -1/4 for √SWAP, at (π/8, π/8, π/8), and +1/4 for its inverse. In general it
+// is -sin(4kx)·sin(4ky)·sin(4kz)/4.
 //
 // Computed from the matrix alone, without the decomposition. RuntimeFailure when
 // det U is zero or too small to divide by, which a policy other than Throw can

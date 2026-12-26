@@ -27,7 +27,7 @@ namespace detail {
 //
 // Factor 0 acts on qubit 0 and every factor is 2 x 2, row-major and unitary.
 // The sign in the exponent is that of the rotation gates, so the interaction is
-// RXX(2k₀)·RYY(2k₁)·RZZ(2k₂). The public functions use exp(+i(...)).
+// RXX(2k₀)·RYY(2k₁)·RZZ(2k₂).
 //
 // π/4 >= k₀ >= k₁ >= |k₂|, where each comparison between coordinates holds to
 // within the call's order_atol. At k₀ = π/4 the points with k₂

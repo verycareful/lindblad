@@ -81,7 +81,7 @@ const Matrix kX = {{0}, {1}, {1}, {0}};
 const Matrix kY = {{0}, {0, -1}, {0, 1}, {0}};
 const Matrix kZ = {{1}, {0}, {0}, {-1}};
 
-// exp(i(kx·XX + ky·YY + kz·ZZ)), as the product of its three commuting factors.
+// exp(-i(kx·XX + ky·YY + kz·ZZ)), as the product of its three commuting factors.
 Matrix interaction(const std::array<double, 3>& k) {
     const Matrix paulis[] = {kX, kY, kZ};
     Matrix out = kron(kI, kI);
@@ -89,7 +89,7 @@ Matrix interaction(const std::array<double, 3>& k) {
         Matrix factor = kron(paulis[p], paulis[p]);
         const Real c = std::cos(static_cast<Real>(k[p]));
         const Real s = std::sin(static_cast<Real>(k[p]));
-        for (Cx& z : factor) z = Cx{0, s} * z;
+        for (Cx& z : factor) z = Cx{0, -s} * z;
         for (int i = 0; i < 4; ++i) factor[i * 5] = factor[i * 5] + Cx{c, 0};
         out = mul(out, factor);
     }
@@ -236,8 +236,8 @@ std::vector<Named> known_gates() {
         {"CZ", from_gates([](auto& q) { q.cz(0, 1); }), {PI_4, 0.0, 0.0}, {0.0, 0.0}, 1.0},
         {"iSWAP", from_gates([](auto& q) { q.iswap(0, 1); }), {PI_4, PI_4, 0.0}, {0.0, 0.0}, -1.0},
         {"SWAP", from_gates([](auto& q) { q.swap(0, 1); }), {PI_4, PI_4, PI_4}, {-1.0, 0.0}, -3.0},
-        {"sqrt(SWAP)", sqrt_swap(false), {PI_4 / 2, PI_4 / 2, -PI_4 / 2}, {0.0, -0.25}, 0.0},
-        {"sqrt(SWAP) inverse", sqrt_swap(true), {PI_4 / 2, PI_4 / 2, PI_4 / 2}, {0.0, 0.25}, 0.0},
+        {"sqrt(SWAP)", sqrt_swap(false), {PI_4 / 2, PI_4 / 2, PI_4 / 2}, {0.0, -0.25}, 0.0},
+        {"sqrt(SWAP) inverse", sqrt_swap(true), {PI_4 / 2, PI_4 / 2, -PI_4 / 2}, {0.0, 0.25}, 0.0},
     };
 }
 
@@ -301,16 +301,15 @@ TEST(V11330WeylCoordinates, KnownGates) {
     }
 }
 
-// The rotation gates carry the opposite sign: RXX(2a)·RYY(2b)·RZZ(2c) is the
-// point (-a, -b, -c), which reduces to (a, b, -c).
-TEST(V11330WeylCoordinates, RotationGatesHaveTheOppositeSign) {
+// RXX(2a)·RYY(2b)·RZZ(2c) is the point (a, b, c), its sign included.
+TEST(V11330WeylCoordinates, RotationGatesTakeTwiceTheCoordinate) {
     constexpr double a = 0.5, b = 0.3, c = 0.1;
     const Operator op = from_gates([](auto& q) {
         q.rxx(2 * a, 0, 1);
         q.ryy(2 * b, 0, 1);
         q.rzz(2 * c, 0, 1);
     });
-    expect_coordinates(QuantumInfo::weyl_coordinates(op), {a, b, -c}, kCoordinateBound, "");
+    expect_coordinates(QuantumInfo::weyl_coordinates(op), {a, b, c}, kCoordinateBound, "");
 }
 
 TEST(V11330Kak, RandomGatesAreRebuiltWithTheirPhase) {
@@ -493,7 +492,7 @@ TEST(V11330Makhlin, AgreeWithTheCoordinates) {
             sin_double *= std::sin(4 * x);
         }
         EXPECT_NEAR(m.g1.real, cos_sq - sin_sq, kCoordinateBound) << what;
-        EXPECT_NEAR(m.g1.imag, sin_double / 4, kCoordinateBound) << what;
+        EXPECT_NEAR(m.g1.imag, -sin_double / 4, kCoordinateBound) << what;
         EXPECT_NEAR(m.g2, 4 * cos_sq - 4 * sin_sq - cos_double, 8 * kCoordinateBound) << what;
     };
     for (int trial = 0; trial < 1000; ++trial) {

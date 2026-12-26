@@ -65,9 +65,6 @@ Mat2 times_x(const Mat2& m) {
 Mat2 times_z(const Mat2& m) {
     return {{{m.a[0][0], -1.0 * m.a[0][1]}, {m.a[1][0], -1.0 * m.a[1][1]}}};
 }
-Mat2 z_times(const Mat2& m) {
-    return {{{m.a[0][0], m.a[0][1]}, {-1.0 * m.a[1][0], -1.0 * m.a[1][1]}}};
-}
 Mat2 y_times(const Mat2& m) {
     constexpr Cx minus_i{0.0, -1.0}, i{0.0, 1.0};
     return {{{minus_i * m.a[1][0], minus_i * m.a[1][1]}, {i * m.a[0][0], i * m.a[0][1]}}};
@@ -101,29 +98,22 @@ KakDecomposition decompose(const Operator& op, const KakOptions& options,
     Mat2 W1 = detail::strict::load<2>(core->W1.data());
     Mat2 V0 = detail::strict::load<2>(core->V0.data());
     Mat2 V1 = detail::strict::load<2>(core->V1.data());
-    double phase = core->phase;
 
-    // The core's exponent is negative. Z on qubit 1 anticommutes with XX and YY
-    // and commutes with ZZ:
-    //     exp(-i(a·XX + b·YY + c·ZZ)) = Z₁·exp(i(a·XX + b·YY - c·ZZ))·Z₁
-    // The subtraction from 0 keeps a zero kz positive.
-    WeylCoordinates k{core->k[0], core->k[1], 0.0 - core->k[2]};
-    V1 = times_z(V1);
-    W1 = z_times(W1);
+    // Adding 0 makes a negative zero positive.
+    WeylCoordinates k{core->k[0], core->k[1], core->k[2] + 0.0};
 
-    // exp(i·kx·XX) = i·XX·exp(i(kx - π/2)·XX), and conjugating by Y on qubit 1
-    // negates the coefficients of XX and ZZ. XY = iZ on qubit 1, so the phase
-    // moves by π in all.
+    // exp(-i·kx·XX) = -i·XX·exp(-i(kx - π/2)·XX), and conjugating by Y on qubit
+    // 1 negates the coefficients of XX and ZZ. XY = iZ on qubit 1, which cancels
+    // the -i, so the phase stays.
     if (k.kz < 0.0 && k.kx >= PI_4 - options.boundary_atol) {
         k = {PI_2 - k.kx, k.ky, -k.kz};
         V0 = times_x(V0);
         V1 = times_z(V1);
         W1 = y_times(W1);
-        phase += PI;
     }
 
     KakDecomposition out;
-    out.phase = std::remainder(phase, TWO_PI);
+    out.phase = std::remainder(core->phase, TWO_PI);
     out.k = k;
     out.W0 = detail::strict::store(W0);
     out.W1 = detail::strict::store(W1);
