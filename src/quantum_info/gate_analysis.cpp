@@ -18,12 +18,14 @@
 
 #include "lindblad/constants.hpp"
 #include "lindblad/detail/memory_budget.hpp"
+#include "lindblad/detail/optimizer.hpp"
 #include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 #include "lindblad/hw_info.hpp"
+#include "lindblad/linalg.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -31,7 +33,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lindblad {
@@ -213,6 +217,55 @@ void check_memory(std::uint64_t need, std::uint64_t max_memory_mb, const char* c
                      detail::memory_cap_source(cap, max_memory_mb));
 }
 
+// The rows of a random gate that takes `copies` matrices of its size to make.
+std::size_t random_gate_rows(int n_qubits, std::uint64_t copies, const char* ctx) {
+    if (n_qubits < 1)
+        detail::throw_structure(ctx, "n_qubits must be at least 1, got " +
+                                         std::to_string(n_qubits));
+    const std::size_t rows = detail::matrix_rows(n_qubits, ctx);
+    const std::uint64_t entries = std::uint64_t{rows} * rows;
+    check_memory(detail::saturating_mul(copies, detail::complex_bytes(entries)), 0, ctx);
+    return rows;
+}
+
+// Uniform in [0, 1), a multiple of 2^-53.
+double next_unit(std::mt19937_64& rng) {
+    return static_cast<double>(rng() >> 11) * 0x1p-53;
+}
+
+// Standard normal, by Box-Muller. The logarithm's argument is in (0, 1].
+double next_gaussian(std::mt19937_64& rng) {
+    const double u1 = 1.0 - next_unit(rng);
+    const double u2 = next_unit(rng);
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(TWO_PI * u2);
+}
+
+// A Haar unitary: the Q of a Gaussian matrix, with column i multiplied by the
+// phase of R_ii. Q alone is not Haar: its phases follow the QR's own convention
+// for the diagonal of R.
+std::vector<Complex128> haar_unitary(std::size_t rows, std::mt19937_64& rng) {
+    std::vector<Complex128> gaussian(rows * rows);
+    for (Complex128& z : gaussian) {
+        z.real = next_gaussian(rng);
+        z.imag = next_gaussian(rng);
+    }
+    linalg::Qr qr = linalg::qr(gaussian, static_cast<int>(rows), static_cast<int>(rows));
+    for (std::size_t j = 0; j < rows; ++j) {
+        const Cx diagonal{qr.R[j * rows + j].real, qr.R[j * rows + j].imag};
+        const double size = std::sqrt(detail::strict::norm_sq(diagonal));
+        // A zero has no phase, and probability zero.
+        if (size == 0.0) continue;
+        const Cx phase{diagonal.re / size, diagonal.im / size};
+        for (std::size_t i = 0; i < rows; ++i) {
+            Complex128& z = qr.Q[i * rows + j];
+            const Cx turned = Cx{z.real, z.imag} * phase;
+            z.real = turned.re;
+            z.imag = turned.im;
+        }
+    }
+    return std::move(qr.Q);
+}
+
 }  // namespace
 
 KakDecomposition kak_decomposition(const Operator& op, const KakOptions& options) {
@@ -331,6 +384,42 @@ PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
         }
     }
     return out;
+}
+
+Operator random_unitary(int n_qubits, std::uint64_t seed) {
+    // The Gaussian matrix, Q and R in both storage orders, and the copy the QR
+    // works on.
+    constexpr std::uint64_t kCopies = 6;
+    const std::size_t rows =
+        random_gate_rows(n_qubits, kCopies, "QuantumInfo::random_unitary");
+    std::mt19937_64 rng = detail::seeded_rng(seed);
+    return Operator(haar_unitary(rows, rng), n_qubits);
+}
+
+Operator random_local_unitary(int n_qubits, std::uint64_t seed) {
+    // The product so far and the next one, a quarter and all of the result.
+    constexpr std::uint64_t kCopies = 2;
+    random_gate_rows(n_qubits, kCopies, "QuantumInfo::random_local_unitary");
+    std::mt19937_64 rng = detail::seeded_rng(seed);
+
+    std::vector<Complex128> gate{Complex128(1.0, 0.0)};
+    std::size_t rows = 1;
+    for (int q = 0; q < n_qubits; ++q) {
+        const std::vector<Complex128> factor = haar_unitary(2, rng);
+        std::vector<Complex128> wider(4 * rows * rows);
+        for (std::size_t i = 0; i < 2 * rows; ++i) {
+            for (std::size_t j = 0; j < 2 * rows; ++j) {
+                const Complex128& high = factor[(i / rows) * 2 + j / rows];
+                const Complex128& low = gate[(i % rows) * rows + j % rows];
+                const Cx product = Cx{high.real, high.imag} * Cx{low.real, low.imag};
+                wider[i * 2 * rows + j].real = product.re;
+                wider[i * 2 * rows + j].imag = product.im;
+            }
+        }
+        gate = std::move(wider);
+        rows *= 2;
+    }
+    return Operator(std::move(gate), n_qubits);
 }
 
 }  // namespace QuantumInfo

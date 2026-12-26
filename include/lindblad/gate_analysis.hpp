@@ -22,9 +22,9 @@
 // gate_analysis - what a gate does
 // =============================================================================
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
-// invariants. For a gate on any number of qubits: its Pauli transfer matrix. All
-// of it is computed under strict floating point with no contraction, so the error
-// bounds below hold in every build.
+// invariants. For a gate on any number of qubits: its Pauli transfer matrix. And
+// random gates to try them on. All of it is computed under strict floating point
+// with no contraction, so the error bounds below hold in every build.
 //
 // A local gate is a one-qubit gate on each qubit. Two gates that differ only by
 // local gates before and after, and by a global phase, have the same Weyl
@@ -205,6 +205,27 @@ MakhlinInvariants makhlin_invariants(const Operator& op,
 // to rounding, each entry is within 64·eps of the true one.
 PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
                                           const TransferMatrixOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// random_unitary, random_local_unitary
+// -----------------------------------------------------------------------------
+//   n_qubits = at least 1
+//   seed     = the same seed gives the same gate; 0 draws one from
+//              std::random_device
+//
+// random_unitary draws from the Haar measure, under which no gate is preferred
+// over any other: multiplying the draw by a fixed unitary does not change its
+// distribution. random_local_unitary puts an independent Haar draw on each qubit,
+// so the gate entangles nothing.
+//
+// Refused with InvalidArgument: fewer than one qubit, and a matrix that, with the
+// working copies it takes, does not fit in the memory this machine reports
+// available. The time of random_unitary grows as 8^n.
+//
+// Tested up to 6 qubits: max|U†U - I| <= 64·2^n·eps. Across compilers and math
+// libraries a seed gives the same gate to rounding, not to the bit.
+Operator random_unitary(int n_qubits, std::uint64_t seed = 0);
+Operator random_local_unitary(int n_qubits, std::uint64_t seed = 0);
 
 }  // namespace QuantumInfo
 }  // namespace lindblad
