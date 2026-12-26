@@ -278,7 +278,13 @@ Result eigh_of(const std::vector<Scalar>& a, int n, const ValidationOptions& val
     out.values.resize(n);
     if (!detail::eigh(backend(a), n, MatrixOrder::RowMajor, out.values.data(), backend(W)))
         detail::raise<RuntimeFailure>(ctx, "the eigenvalue iteration did not converge");
+    for (const double value : out.values)
+        if (!finite(value))
+            detail::raise<RuntimeFailure>(ctx, "an eigenvalue is not finite");
     out.vectors = to_row_major(W, n, n);
+    for (const Scalar& x : out.vectors)
+        if (!finite(x))
+            detail::raise<RuntimeFailure>(ctx, "an entry of an eigenvector is not finite");
     return out;
 }
 

@@ -174,7 +174,8 @@ RealQr qr(const std::vector<double>& a, int rows, int cols);
 // Tested: ‖A - W·diag(values)·W†‖ <= 64·n·eps·‖A‖, W†W is the identity to
 // 64·n·eps in every entry, and each value is within 64·n·eps·‖A‖ of the true
 // one. The bound is absolute: a value far below the largest may have no correct
-// digit.
+// digit. RuntimeFailure when a value or an entry of W is not finite, as when a
+// true value is too large for a double.
 Eigh eigh(const std::vector<Complex128>& a, int n, ValidationOptions validation = {});
 RealEigh eigh(const std::vector<double>& a, int n, ValidationOptions validation = {});
 

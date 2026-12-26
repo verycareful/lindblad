@@ -585,6 +585,15 @@ TYPED_TEST(V11331LinalgSweeps, EighFailsWhenAValueIsPastTheRange) {
     }
 }
 
+// Entries (m, ±m) off a zero diagonal: the eigenvalues are ±√2·m, past the range for the
+// largest double. The arithmetic can meet ∞ - ∞ on the way, so the value may be a NaN.
+TEST(V11331LinalgOverloads, EighFailsWhenAnEntryHasNoModulus) {
+    const double m = std::numeric_limits<double>::max();
+    const std::vector<Complex128> a = {{0.0, 0.0}, {m, -m}, {m, m}, {0.0, 0.0}};
+    const auto f = unless_it_fails([&] { return linalg::eigh(a, 2); });
+    EXPECT_FALSE(f.has_value()) << "returned " << ::testing::PrintToString(f->values);
+}
+
 TYPED_TEST(V11331LinalgSweeps, AShapeWithoutEntriesIsRefused) {
     const std::vector<TypeParam> none;
     const auto expect_refused = [](const std::string& reason, const auto& call) {
