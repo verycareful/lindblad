@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(lindblad VERSION 1.1.32.3 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.32.3.1")
+set(LINDBLAD_VERSION_LABEL "1.1.32.3.2")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -185,11 +185,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
     # svd_verify.cpp holds the reconstruction residual that decides whether a
     # factorisation is accepted. Releasing either would remove the instrument
     # rather than the thing being measured.
-    set_source_files_properties(
-        src/eigen_backend.cpp
-        src/svd_verify.cpp
-        PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
-
+    #
+    # Contraction is off in the first as well: a factorisation on a degenerate
+    # spectrum then does not depend on whether the target has FMA, as for the
+    # autonne kernels below.
+    set_source_files_properties(src/eigen_backend.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+    set_source_files_properties(src/svd_verify.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math")
 
     # Strict FP for the Class C residuals, same reasoning one level down: these
     # are measurements rather than kernels. Each evaluates a near-cancellation

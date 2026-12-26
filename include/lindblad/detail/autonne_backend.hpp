@@ -19,10 +19,11 @@
 //
 // It is its own translation unit, not a branch inside eigen_backend.cpp. One
 // decomposition provider per translation unit is what lets a floating-point
-// flag mean anything: eigen_backend.cpp is compiled strict because Eigen's
-// entry guards die under -ffast-math, while autonne's kernels are verified
-// under both models by their own suite and take the project flags as they are.
-// The two providers do not have to agree about how they were built.
+// flag mean anything. eigen_backend.cpp is compiled strict because Eigen's
+// entry guards die under -ffast-math. autonne's kernels are a separate library:
+// it builds itself with -fno-fast-math, and the top-level CMakeLists.txt adds
+// -ffp-contract=off. This adapter does no arithmetic, so it takes the project
+// flags.
 //
 // The signature mirrors detail::svd_thin, method parameter included, because
 // autonne exposes one algorithm per entry point (svd_thin, svd_thin_bdc) rather
@@ -49,6 +50,15 @@ bool autonne_svd_thin(const std::complex<double>* data, int rows, int cols,
                       MatrixOrder order, SVDMethod method,
                       std::complex<double>* U_out, double* S_out,
                       std::complex<double>* V_out);
+
+// The same for a real matrix. autonne takes complex input only, so the matrix
+// is widened with zero imaginary parts. Every operation of its two kernels maps
+// reals to reals, phases included, so the factors come back with imaginary
+// parts that are exactly zero. That is checked, not assumed: a nonzero one
+// throws InternalError rather than being dropped.
+bool autonne_svd_thin(const double* data, int rows, int cols, MatrixOrder order,
+                      SVDMethod method, double* U_out, double* S_out,
+                      double* V_out);
 
 } // namespace detail
 } // namespace lindblad

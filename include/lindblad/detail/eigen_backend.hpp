@@ -78,6 +78,10 @@ bool svd_thin(const std::complex<double>* data, int rows, int cols,
               std::complex<double>* U_out, double* S_out,
               std::complex<double>* V_out);
 
+// The same for a real matrix, with real factors. Every method takes it.
+bool svd_thin(const double* data, int rows, int cols, MatrixOrder order,
+              SVDMethod method, double* U_out, double* S_out, double* V_out);
+
 // -----------------------------------------------------------------------------
 // eigh
 // -----------------------------------------------------------------------------
@@ -92,6 +96,10 @@ bool svd_thin(const std::complex<double>* data, int rows, int cols,
 // is visible where it happens.
 bool eigh(const std::complex<double>* data, int n, MatrixOrder order,
           double* evals_out, std::complex<double>* evecs_out);
+
+// The same for a real symmetric matrix, with real eigenvectors.
+bool eigh(const double* data, int n, MatrixOrder order, double* evals_out,
+          double* evecs_out);
 
 // -----------------------------------------------------------------------------
 // qr_thin
@@ -121,6 +129,10 @@ bool eigh(const std::complex<double>* data, int n, MatrixOrder order,
 bool qr_thin(const std::complex<double>* data, int rows, int cols,
              MatrixOrder order, std::complex<double>* Q_out,
              std::complex<double>* R_out);
+
+// The same for a real matrix, with real factors.
+bool qr_thin(const double* data, int rows, int cols, MatrixOrder order,
+             double* Q_out, double* R_out);
 
 }  // namespace detail
 }  // namespace lindblad
