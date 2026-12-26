@@ -18,9 +18,10 @@ namespace lindblad {
 
 namespace {
 
-// The rows of the channel's operators, once each is known to hold rows x rows
-// entries.
+// The rows of the channel's operators, once there is one and each is known to
+// hold rows x rows entries.
 size_t checked_rows(const KrausChannel& channel, const char* ctx) {
+    detail::check_kraus_nonempty(channel.operators.size(), ctx);
     const size_t rows = detail::matrix_rows(channel.n_qubits, ctx);
     for (const auto& K : channel.operators)
         detail::check_matrix_dim(K.size(), rows, ctx, "Kraus operator");

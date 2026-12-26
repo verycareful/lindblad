@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "lindblad/detail/validate.hpp"
 #include "lindblad/errors.hpp"
 #include "lindblad/noise.hpp"
 #include "lindblad/operators.hpp"
@@ -114,8 +115,8 @@ TEST(V11330OperandSizes, ProcessFidelityRefusesAWrongSizeAndUnequalWidths) {
                    [&] { QuantumInfo::average_gate_fidelity(two_qubits, good); });
 }
 
-// The wrong operator comes after a right one, and a channel with no operators
-// has only its width to refuse.
+// The wrong operator comes after a right one. A channel with no operators is no
+// channel at any width.
 TEST(V11330OperandSizes, KrausChannelRefusesAWrongSize) {
     for (const Case& c : wrong_sizes()) {
         SCOPED_TRACE(c.name);
@@ -128,9 +129,13 @@ TEST(V11330OperandSizes, KrausChannelRefusesAWrongSize) {
                        [&] { channel.trace_preserving_error(); });
     }
     KrausChannel no_operators;
-    EXPECT_FALSE(no_operators.is_valid());
-    no_operators.n_qubits = -1;
-    expect_refused("KrausChannel::is_valid", [&] { no_operators.is_valid(); });
+    for (const int n : {-1, 0, 1, 2, detail::MAX_MATRIX_QUBITS}) {
+        SCOPED_TRACE(n);
+        no_operators.n_qubits = n;
+        expect_refused("KrausChannel::is_valid", [&] { no_operators.is_valid(); });
+        expect_refused("KrausChannel::trace_preserving_error",
+                       [&] { no_operators.trace_preserving_error(); });
+    }
 }
 
 TEST(V11330OperandSizes, DensityMatrixIsValidRefusesAWrongSize) {

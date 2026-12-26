@@ -24,14 +24,14 @@ Helpers:
   same condition on every call under its `ValidationOptions`, at the same
   default tolerance (see [validation.md](validation.md)). A channel with an entry that
   is not finite is not valid at any tolerance
-- A channel with no operators is rejected by `apply_kraus` before any of this,
-  as a malformed argument rather than as invalid physics. Sum over no operators
-  is the zero matrix, so an empty set would fuse to an all-zero superoperator
-  and drive the trace to zero. The rejection does not consult
+- A channel with no operators is rejected by `apply_kraus`, `is_valid` and
+  `trace_preserving_error` before anything else, as a malformed argument rather
+  than as invalid physics. Sum over no operators is the zero matrix, so an empty
+  set would fuse to an all-zero superoperator and drive the trace to zero. The rejection does not consult
   `ValidationOptions` and cannot be suppressed by `Validation::Ignore`
 - `trace_preserving_error()`: Frobenius norm of the trace-preserving error
-- `is_valid` and `trace_preserving_error` throw `lindblad::InvalidArgument` when an
-  operator does not hold $4^n$ entries for $n$ = `n_qubits`
+- `is_valid` and `trace_preserving_error` throw `lindblad::InvalidArgument` when the
+  channel has no operators, or when an operator does not hold $4^n$ entries for $n$ = `n_qubits`
 
 ## `NoiseChannels`
 
