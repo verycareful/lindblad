@@ -165,9 +165,12 @@ namespace QuantumInfo {
 // from unitary has no such decomposition.
 //
 // Tested: for a gate that is unitary to rounding, each coordinate is within
-// 1024·eps of the true one. The exception is a point within boundary_atol of
-// kx = π/4 whose kz is zero to rounding: the rounding decides which of the two
-// equivalent points is returned, so kx can be off by up to 2·boundary_atol more.
+// 1024·eps of the true one, or of the equivalent point (π/2 - kx, ky, -kz) in the
+// two cases where rounding decides which of them is returned:
+//   - kx is within boundary_atol of π/4 and kz is zero to rounding. The two points
+//     then differ by at most 2·boundary_atol, in kx.
+//   - π/4 - kx equals boundary_atol to rounding, whatever kz is. The two points
+//     then have kz of opposite signs.
 KakDecomposition kak_decomposition(const Operator& op, const KakOptions& options = {});
 
 // The coordinates of kak_decomposition(op, options), with the same refusals.

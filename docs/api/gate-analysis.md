@@ -147,7 +147,9 @@ before it is returned.
 
 The coordinates of `kak_decomposition(op, options)`. The tests hold each one to
 1024 ε of the true value for a gate that is unitary to rounding, where ε is 2^-52. The
-exception is `kx` within `boundary_atol` of π/4, described above.
+exceptions are at the boundary, where rounding decides which of the two equivalent
+points is returned: `kx` within `boundary_atol` of π/4 with a `kz` that is zero to
+rounding, and π/4 - `kx` equal to `boundary_atol` to rounding with any `kz`.
 
 ### `makhlin_invariants(op, validation = {})`
 
