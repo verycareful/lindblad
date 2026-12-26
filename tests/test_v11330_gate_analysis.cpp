@@ -104,25 +104,6 @@ std::vector<Named> known_gates() {
     };
 }
 
-// The chamber is the tetrahedron on these four points. A point of the face,
-// edge or vertex spanned by a subset is their mean by unequal weights.
-constexpr std::array<std::array<double, 3>, 4> kVertices = {{
-    {0.0, 0.0, 0.0}, {PI_4, 0.0, 0.0}, {PI_4, PI_4, PI_4}, {PI_4, PI_4, -PI_4}}};
-constexpr std::array<double, 4> kWeights = {5.0, 4.0, 3.0, 2.0};
-
-std::array<double, 3> chamber_point(int subset) {
-    std::array<double, 3> sum{};
-    double total = 0.0;
-    for (int v = 0; v < 4; ++v) {
-        if (!((subset >> v) & 1)) continue;
-        total += kWeights[v];
-        for (int i = 0; i < 3; ++i) sum[i] += kWeights[v] * kVertices[v][i];
-    }
-    for (double& x : sum) x /= total;
-    return sum;
-}
-constexpr int kInterior = 0b1111;
-
 // `delta` = the size of the change to each entry, relative to 1
 Matrix perturbed(Matrix m, double delta, std::mt19937_64& rng) {
     for (Cx& z : m) {

@@ -19,9 +19,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <random>
@@ -58,7 +60,7 @@ inline int sweep_seeds(int regular) {
 }
 
 // =============================================================================
-// Two-qubit gates in long double
+// Gates in long double
 // =============================================================================
 
 // The gates are built and the results checked in long double, so that what is
@@ -78,7 +80,9 @@ inline Cx unit(Real t) { return {std::cos(t), std::sin(t)}; }
 
 using Matrix = std::vector<Cx>;  // n x n, row-major
 
-inline int side(const Matrix& m) { return m.size() == 4 ? 2 : 4; }
+inline int side(const Matrix& m) {
+    return static_cast<int>(std::lround(std::sqrt(static_cast<double>(m.size()))));
+}
 
 inline Matrix mul(const Matrix& x, const Matrix& y) {
     const int n = side(x);
@@ -162,7 +166,8 @@ inline lindblad::Operator to_operator(const Matrix& m) {
     std::vector<lindblad::Complex128> data;
     for (const Cx& z : m)
         data.emplace_back(static_cast<double>(z.re), static_cast<double>(z.im));
-    return lindblad::Operator(std::move(data), side(m) == 2 ? 1 : 2);
+    const auto rows = static_cast<unsigned>(side(m));
+    return lindblad::Operator(std::move(data), std::countr_zero(rows));
 }
 
 template <typename Entries>
@@ -198,6 +203,69 @@ inline double deviation(const Matrix& m) {
         }
     }
     return static_cast<double>(worst);
+}
+
+// =============================================================================
+// Points of the Weyl chamber
+// =============================================================================
+
+// The chamber is the tetrahedron on these four points. A point of the face,
+// edge or vertex spanned by a subset is their mean by unequal weights.
+inline constexpr std::array<std::array<double, 3>, 4> kVertices = {{
+    {0.0, 0.0, 0.0},
+    {lindblad::PI_4, 0.0, 0.0},
+    {lindblad::PI_4, lindblad::PI_4, lindblad::PI_4},
+    {lindblad::PI_4, lindblad::PI_4, -lindblad::PI_4}}};
+inline constexpr std::array<double, 4> kWeights = {5.0, 4.0, 3.0, 2.0};
+inline constexpr int kInterior = 0b1111;  // the subset of all four
+
+inline std::array<double, 3> chamber_point(int subset) {
+    std::array<double, 3> sum{};
+    double total = 0.0;
+    for (int v = 0; v < 4; ++v) {
+        if (!((subset >> v) & 1)) continue;
+        total += kWeights[v];
+        for (int i = 0; i < 3; ++i) sum[i] += kWeights[v] * kVertices[v][i];
+    }
+    for (double& x : sum) x /= total;
+    return sum;
+}
+
+struct WallGate {
+    std::array<double, 3> point;  // may lie just outside the chamber
+    lindblad::Operator op;
+    std::string name;
+};
+
+// For every subset of the vertices, a gate at each distance 1e-16, 1e-15, ..., 1e-6
+// from its point, in a random direction, between random local gates and with a
+// random phase.
+inline std::vector<WallGate> gates_near_the_walls(std::uint64_t seed) {
+    constexpr int kNearest = -16, kFarthest = -6;  // powers of ten
+    std::mt19937_64 rng(seed);
+    std::vector<WallGate> out;
+    for (int subset = 1; subset <= kInterior; ++subset) {
+        for (int power = kNearest; power <= kFarthest; ++power) {
+            std::array<double, 3> direction;
+            double norm = 0.0;
+            for (double& x : direction) {
+                x = 2.0 * next_unit(rng) - 1.0;
+                norm = std::hypot(norm, x);
+            }
+            std::array<double, 3> k = chamber_point(subset);
+            for (int i = 0; i < 3; ++i)
+                k[i] += std::pow(10.0, power) * direction[i] / norm;
+            const Matrix before = random_local(rng), after = random_local(rng);
+            Matrix gate = mul(after, mul(interaction(k), before));
+            const Cx phase = unit(lindblad::TWO_PI * next_unit(rng));
+            for (Cx& z : gate) z = phase * z;
+            out.push_back({k, to_operator(gate),
+                           "seed " + std::to_string(seed) + ", vertices " +
+                               std::to_string(subset) + ", distance 1e" +
+                               std::to_string(power)});
+        }
+    }
+    return out;
 }
 
 }  // namespace v11331
