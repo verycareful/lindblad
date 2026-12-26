@@ -13,6 +13,8 @@
 
 #include <gtest/gtest.h>
 
+#include "lindblad/detail/autonne_backend.hpp"
+#include "lindblad/detail/eigen_backend.hpp"
 #include "lindblad/errors.hpp"
 #include "lindblad/linalg.hpp"
 #include "lindblad/types.hpp"
@@ -21,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -577,6 +580,50 @@ TYPED_TEST(V11331LinalgSweeps, EighFailsWhenAValueIsPastTheRange) {
             EXPECT_LE(r.error, bound(n, n) * r.norm);
         }
     }
+}
+
+TYPED_TEST(V11331LinalgSweeps, AShapeWithoutEntriesIsRefused) {
+    const std::vector<TypeParam> none;
+    const auto expect_refused = [](const std::string& reason, const auto& call) {
+        try {
+            (void)call();
+            ADD_FAILURE() << "accepted; expected: " << reason;
+        } catch (const InvalidArgument& e) {
+            EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+        }
+    };
+    for (const auto& [rows, cols] : {std::pair{0, 0}, {0, 3}, {3, 0}, {-1, 3}, {3, -1}, {-2, -2}}) {
+        const int m = rows, n = cols;
+        const std::string reason =
+            "at least 1 x 1, got " + std::to_string(m) + " x " + std::to_string(n);
+        for (const SVDMethod method : kMethods)
+            expect_refused(reason, [&] { return linalg::svd(none, m, n, method); });
+        expect_refused(reason, [&] { return linalg::qr(none, m, n); });
+        if (m == n) expect_refused(reason, [&] { return linalg::eigh(none, n); });
+    }
+}
+
+// =============================================================================
+// The backends, called directly
+// =============================================================================
+
+// linalg refuses these shapes first. The MPS layers call the backends themselves.
+TYPED_TEST(V11331LinalgSweeps, TheBackendsReportAnEmptyShape) {
+    using Entry = std::conditional_t<kIsReal<TypeParam>, double, std::complex<double>>;
+    using detail::MatrixOrder;
+    Entry x{};
+    double s = 0.0;
+    for (const auto& [rows, cols] : {std::pair{0, 0}, {0, 1}, {1, 0}, {-1, 1}, {1, -1}}) {
+        SCOPED_TRACE(shape(rows, cols));
+        for (const SVDMethod method : kMethods)
+            EXPECT_FALSE(detail::svd_thin(&x, rows, cols, MatrixOrder::RowMajor, method, &x, &s, &x));
+        for (const SVDMethod method : {SVDMethod::Jacobi, SVDMethod::BDC})
+            EXPECT_FALSE(detail::autonne_svd_thin(&x, rows, cols, MatrixOrder::RowMajor, method, &x,
+                                                  &s, &x));
+        EXPECT_FALSE(detail::qr_thin(&x, rows, cols, MatrixOrder::RowMajor, &x, &x));
+    }
+    for (const int n : {0, -1})
+        EXPECT_FALSE(detail::eigh(&x, n, MatrixOrder::RowMajor, &s, &x));
 }
 
 // =============================================================================

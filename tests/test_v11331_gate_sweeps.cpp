@@ -169,6 +169,41 @@ TEST(V11331GateSweeps, TheThreeAnswersAgree) {
 // Options
 // =============================================================================
 
+// Matrices whose |det U|² is an ordinary number, with one part of the invariants past the
+// range and the parts before it inside: the real part of g1, its imaginary part, and g2.
+TEST(V11331GateSweeps, AnInvariantPastTheRangeIsRefused) {
+    // diag(a, b, b, a), for which g1 is a²/(4b²) up to a term that rounds away.
+    const auto diagonal = [](Real a, Real a_phase, Real b, Real b_phase) {
+        Matrix m(16);
+        m[0] = m[15] = Cx{a, 0} * unit(a_phase);
+        m[5] = m[10] = Cx{b, 0} * unit(b_phase);
+        return to_operator(m);
+    };
+    // a times a quarter turn between |00⟩ and |11⟩, b times one between |01⟩ and |10⟩:
+    // g1 is 0 and g2 is a²/(2b²).
+    const auto quarter_turns = [](Real a, Real b) {
+        const Real h = std::sqrt(Real(0.5));
+        Matrix m(16);
+        m[0] = m[15] = {h * a, 0};
+        m[3] = m[12] = {0, -h * a};
+        m[5] = m[10] = {h * b, 0};
+        m[6] = m[9] = {0, -h * b};
+        return to_operator(m);
+    };
+    // With these two sizes 4a²/b², which is 16·g1, is 2.5e308, and 4·g2 is half of that.
+    // The second pair of phases turns g1 to the imaginary axis.
+    const Real a = 6e76L, b = std::sqrt(4 * a * a / 2.5e308L);
+    const std::pair<const char*, Operator> cases[] = {
+        {"the real part of g1", diagonal(a, 0, b, 0)},
+        {"the imaginary part of g1", diagonal(a, PI / 16, b, -3 * PI / 16)},
+        {"g2", quarter_turns(1e77L, 1e-78L)}};
+    for (const auto& entry : cases) {
+        SCOPED_TRACE(entry.first);
+        EXPECT_THROW((void)QuantumInfo::makhlin_invariants(entry.second, {Validation::Ignore}),
+                     RuntimeFailure);
+    }
+}
+
 // A gate 1e-9 inside the wall kx = π/4 with kz < 0, so that boundary_atol decides
 // which of its two points is returned.
 TEST(V11331GateSweeps, OptionsInCombination) {
