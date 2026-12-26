@@ -4,6 +4,104 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.33.0] - 2026-12-26
+
+The library can now say what a gate does: decompose a two-qubit gate, place it in the
+Weyl chamber, and show how a gate moves the Pauli strings. The SVD, QR and Hermitian
+eigensolver behind it are public, with stated error bounds. Closes #166 and #173.
+
+### Added
+
+- **`lindblad/gate_analysis.hpp`, in `lindblad::QuantumInfo`:**
+  - `kak_decomposition` and `weyl_coordinates` of a two-qubit gate. The gate is rebuilt
+    and compared before a result is returned, and each class of locally equivalent gates
+    has one point. The interaction is exp(-i(kx XX + ky YY + kz ZZ)), the sign of the
+    rotation gates, and the documentation converts it to the chamber of Zhang et al.
+  - `makhlin_invariants`, computed without the decomposition.
+  - `pauli_transfer_matrix`, for up to 6 qubits, or 8 with `QubitLimit::Lift`. At six
+    qubits it takes 85 ms on one thread and 22 ms on 24. `TransferMatrixOptions` sets the
+    threads, the work each must get and the memory cap, and the bits do not depend on the
+    threads.
+  - `random_unitary` and `random_local_unitary`, drawn from the Haar measure by seed.
+- **`lindblad/linalg.hpp`:** `svd`, `qr` and `eigh` of a real or complex matrix. `svd`
+  defaults to `SVDMethod::BDC`, as the MPS simulators do, and checks every result.
+  `SvdOptions` says what a failure gets, with the simulators' names and defaults:
+  `Fix` retries with `Jacobi`, `Throw` stops, `Ignore` returns the factors marked
+  unverified. The result names the method that produced it.
+
+### Changed
+
+- **A matrix whose size does not match its width throws `InvalidArgument`** in every
+  `Operator` method that reads it, `KrausChannel::is_valid` and `trace_preserving_error`,
+  `DensityMatrix::is_valid`, `process_fidelity` and `average_gate_fidelity`. A
+  default-constructed `Operator` has no entries and is refused as well.
+- **`ConsolidateBlocks` leaves a block alone when the two-qubit count would not drop.** It
+  used to accept a tie that was shorter in total, which could only move angles around.
+- The transpiler and the QASM exporters take their KAK decomposition from the strict unit
+  the public functions use. Circuits have the same two-qubit counts, and their angles can
+  differ in the last digits.
+
+### Fixed
+
+- **The checks above read out of bounds** when the matrix was smaller than its width
+  asks for, and the verdict depended on what was in memory (#173).
+- The KAK decomposition lost digits when two of its phases nearly coincided. In a
+  replay of the method the error reached 4e-10, against 2e-15 now. The transpiler's own
+  check, at 1e-6, could not see it.
+
+### Documentation
+
+- New pages: `docs/api/gate-analysis.md` and `docs/api/linalg.md`.
+- `docs/api/transpiler.md` said that a second `ConsolidateBlocks` pass changes nothing. It
+  can: a block that cancels brings the gates around it together.
+- `docs/api/simulators.md` says how the autonne kernels are compiled.
+
+### Known issues
+
+- Every function that reads a `DensityMatrix`, except `is_valid`, reads out of bounds when
+  `data` was assigned a matrix of the wrong size (#175).
+- The last digits of `qr`, `eigh` and the two Eigen SVD methods can differ between builds.
+  `SVDMethod::EigenBDC` can miss its bound on a matrix with many equal or zero singular
+  values; `svd` detects that and repairs it by default.
+- With GCC on x86-64-v3, automatic gate fusion can merge gates where that makes a run
+  slower. Results are right. `fusion_enable = false` avoids it (#150).
+
+### Tests
+
+- 66 new tests: the decompositions against their bounds, on known spectra, extreme scales
+  and rank-deficient matrices; the KAK decomposition on every face, edge and vertex of the
+  chamber and beside them; the coordinates and the invariants against each other; the
+  transfer matrix against its definition in `long double`; the moments of the random
+  gates; and every refusal.
+
+### Results
+
+Six configurations of `lindblad_tests`, no failures (CachyOS Linux, Ryzen 9 7900X,
+native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4191 | 4181 | 10 | 0 | 58.7 s |
+| Clang 23.1.7 | native | harvest | 4191 | 4188 | 3 | 0 | 58.9 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4191 | 4188 | 3 | 0 | 59.2 s |
+| GCC 14.3.1 | native | harvest | 4191 | 4183 | 8 | 0 | 98.8 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4191 | 4184 | 7 | 0 | 115.5 s |
+| Clang 20.1.8 | native | harvest | 4191 | 4188 | 3 | 0 | 58.0 s |
+
+4191 tests across 427 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+four or five threading tests.
+
+Each time is for the suite in five parts, four of them run side by side.
+
+`lindblad_process_tests` adds 115 tests across 24 suites. All four of its CTest
+configurations run without a failure on all six legs, since the transfer matrix adds
+threaded code. 9 or 10 of the 115 are skipped in the plain configuration, and the
+passive and endless ones, which test Clang's OpenMP runtime, skip on GCC.
+
+The Python tool suites pass: 90 tests (5 skipped) and the 5 histogram tests.
+
 ## [1.1.32.3] - 2026-12-26
 
 The validity predicates now give the verdict of the entry points and refuse matrices
