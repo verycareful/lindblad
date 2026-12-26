@@ -679,8 +679,14 @@ TEST_F(V11321Placement, AChangedMaskReachesTheWorkersOfEveryKindOfCall) {
     };
     const std::vector<std::pair<Processors, Processors>> changes = {
         {two, kStartingMask}, {kStartingMask, two}, {two, one_domain}};
-    for (const auto& [kind, call] : kinds) {
-        for (const auto& [before, after] : changes) {
+    for (const auto& entry : kinds) {
+        // Named references, not a structured binding: clang 18 refuses a lambda
+        // capture of a structured binding in any file compiled with -fopenmp.
+        const auto& kind = entry.first;
+        const auto& call = entry.second;
+        for (const auto& change : changes) {
+            const Processors& before = change.first;
+            const Processors& after = change.second;
             // A worker still bound when the mask changes, and one released.
             for (const bool released : {false, true}) {
                 SCOPED_TRACE(std::string(kind) + ", " + std::to_string(before.size()) + " to " +

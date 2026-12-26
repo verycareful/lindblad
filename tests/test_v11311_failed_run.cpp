@@ -458,7 +458,11 @@ TEST(V11311FailedRun, TheRecordHoldsTheNewOptionsValues) {
                                  failing_plan(dir.path(), RunPlan::Options::SaveFailedRuns::DoNotSave));
         Values expected = shared;
         expected.insert(expected.end(), own.begin(), own.end());
-        for (const auto& [option, value] : expected) {
+        for (const auto& entry : expected) {
+            // Named references, not a structured binding: clang 18 refuses a lambda
+            // capture of a structured binding in any file compiled with -fopenmp.
+            const auto& option = entry.first;
+            const auto& value = entry.second;
             const auto at = std::find_if(r.options.begin(), r.options.end(),
                                          [&](const auto& o) { return o.first == option; });
             ASSERT_NE(at, r.options.end()) << option << " is not in the record";

@@ -77,8 +77,12 @@ TEST(V11330OperandSizes, EveryOperatorMethodRefusesAWrongSize) {
     };
     for (const Case& c : wrong_sizes()) {
         SCOPED_TRACE(c.name);
-        for (const auto& [entry_point, call] : calls)
-            expect_refused(entry_point, [&] { call(Operator(c.data, c.n_qubits)); });
+        for (const auto& entry : calls) {
+            // Named references, not a structured binding: clang 18 refuses a lambda
+            // capture of a structured binding in any file compiled with -fopenmp.
+            const auto& call = entry.second;
+            expect_refused(entry.first, [&] { call(Operator(c.data, c.n_qubits)); });
+        }
     }
 }
 
