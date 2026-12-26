@@ -144,6 +144,19 @@ inline size_t matrix_rows(int n_qubits, const char* ctx) {
     return size_t{1} << n_qubits;
 }
 
+// The members of a DensityMatrix must describe one matrix: `dim` = 2^n_qubits rows
+// and dim * dim entries. All three are public, so every call that reads one asks
+// this first.
+inline void check_density_matrix(int n_qubits, size_t dim, size_t entries,
+                                 const char* ctx) {
+    const size_t rows = matrix_rows(n_qubits, ctx);
+    if (dim != rows)
+        throw_structure(ctx, "a density matrix on " + std::to_string(n_qubits) +
+                                 " qubits must have dim " + std::to_string(rows) +
+                                 ", got " + std::to_string(dim));
+    check_matrix_dim(entries, rows, ctx, "density matrix");
+}
+
 // A supplied vector/list must hold exactly `expected` entries.
 inline void check_size(size_t got, size_t expected, const char* ctx,
                        const char* what) {

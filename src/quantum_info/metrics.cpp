@@ -35,7 +35,9 @@ namespace QuantumInfo {
 // Internal helpers: convert lindblad DensityMatrix to Eigen Hermitian matrix
 // =============================================================================
 
-static Eigen::MatrixXcd to_eigen(const DensityMatrix& rho) {
+// ctx = the public function the matrix was handed to, named if it is refused
+static Eigen::MatrixXcd to_eigen(const DensityMatrix& rho, const char* ctx) {
+    detail::check_density_matrix(rho.n_qubits, rho.dim, rho.data.size(), ctx);
     int d = static_cast<int>(rho.dim);
     Eigen::MatrixXcd M(d, d);
     for (int i = 0; i < d; ++i)
@@ -86,13 +88,13 @@ double state_fidelity(const Statevector& sv1, const Statevector& sv2) {
 // Mixed-state fidelity: Uhlmann-Jozsa formula
 // F(ρ, σ) = (Tr √(√ρ σ √ρ))²
 double state_fidelity(const DensityMatrix& rho1, const DensityMatrix& rho2) {
+    constexpr const char* ctx = "QuantumInfo::state_fidelity";
+    auto M1 = to_eigen(rho1, ctx);
+    auto M2 = to_eigen(rho2, ctx);
     if (rho1.dim != rho2.dim)
-        throw std::invalid_argument("Density matrix dimension mismatch");
-
-    // Special case: if rho1 is a pure state |ψ⟩⟨ψ|, fidelity = ⟨ψ|rho2|ψ⟩
-    // Check purity quickly
-    auto M1 = to_eigen(rho1);
-    auto M2 = to_eigen(rho2);
+        detail::raise<InvalidArgument>(ctx, "the density matrices must have the same number of qubits (" +
+                                                std::to_string(rho1.n_qubits) + " and " +
+                                                std::to_string(rho2.n_qubits) + ")");
 
     // sqrt_rho1 = sqrt(rho1)
     Eigen::MatrixXcd sqrt_rho1 = matrix_sqrt(M1);
@@ -148,7 +150,7 @@ double average_gate_fidelity(const Operator& channel, const Operator& target) {
 // =============================================================================
 
 double entropy(const DensityMatrix& rho, double base) {
-    auto M = to_eigen(rho);
+    auto M = to_eigen(rho, "QuantumInfo::entropy");
     const int n = static_cast<int>(M.rows());
     Eigen::VectorXd vals(n);
     if (!detail::eigh(M.data(), n, detail::MatrixOrder::ColMajor, vals.data(),
@@ -185,10 +187,12 @@ double entanglement_entropy(const Statevector& sv, const std::vector<int>& subsy
 // =============================================================================
 
 double concurrence(const DensityMatrix& rho) {
+    constexpr const char* ctx = "QuantumInfo::concurrence";
     if (rho.n_qubits != 2)
-        throw std::invalid_argument("Concurrence requires a 2-qubit density matrix");
+        detail::raise<InvalidArgument>(ctx, "the density matrix must be on 2 qubits, got " +
+                                                std::to_string(rho.n_qubits));
 
-    auto M = to_eigen(rho);
+    auto M = to_eigen(rho, ctx);
 
     // Build σ_y ⊗ σ_y (4x4 real-valued anti-symmetric)
     // σ_y = [[0,-i],[i,0]] → σ_y ⊗ σ_y = [[0,0,0,-1],[0,0,1,0],[0,1,0,0],[-1,0,0,0]]
@@ -232,6 +236,7 @@ double concurrence(const DensityMatrix& rho) {
 // =============================================================================
 
 DensityMatrix partial_trace(const DensityMatrix& rho, const std::vector<int>& trace_out_qubits) {
+    detail::check_density_matrix(rho.n_qubits, rho.dim, rho.data.size(), "QuantumInfo::partial_trace");
     int nq = rho.n_qubits;
     int nt = static_cast<int>(trace_out_qubits.size());
     int nk = nq - nt;

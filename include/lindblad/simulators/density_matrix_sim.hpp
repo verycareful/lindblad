@@ -29,6 +29,11 @@ class SparsePauliOp;
 // DensityMatrix — density operator ρ for mixed states
 // =============================================================================
 
+// The members are public, so a matrix can be assigned to `data`. Every method, and
+// every function that takes a DensityMatrix, throws InvalidArgument before reading
+// an entry when n_qubits is outside [0, 31], dim is not 2^n_qubits or data does not
+// have dim * dim entries. Element access with operator() is the exception: it does
+// not check.
 class DensityMatrix {
 public:
     int n_qubits;
@@ -56,8 +61,9 @@ public:
     // two cases where the division produces garbage rather than a state.
     void normalize();
 
-    // True when Tr(rho) is 1 to within atol. A predicate: it answers, it does not
-    // repair and it does not throw, and a non-finite matrix answers false.
+    // True when Tr(rho) is 1 to within atol. A predicate: it answers and does not
+    // repair, and a non-finite matrix answers false. It throws only for a matrix of
+    // the wrong size, as every method does.
     bool is_normalized(double atol = DEFAULT_PHYSICAL_ATOL) const;
 
     // Judge this matrix's normalization under a validation policy.

@@ -856,17 +856,21 @@ class DensityMatrix {
 - `trace()` returns $\text{Tr}(\rho)$, `purity()` returns $\text{Tr}(\rho^2)$
 - `is_valid(atol)` checks trace and Hermiticity, at the framework tolerance. An
   imaginary part on the diagonal counts against Hermiticity, and a matrix with an
-  entry that is not finite is not valid at any tolerance. It throws
-  `lindblad::InvalidArgument` when `data` does not hold `dim * dim` entries.
+  entry that is not finite is not valid at any tolerance.
   Positive semi-definiteness is NOT verified: a full check needs an
   eigendecomposition and is $O(4^n)$
 - `normalize()` divides every entry by the trace. It throws when there is no
   trace to divide out, a zero or non-finite matrix, rather than returning the
   matrix unchanged
 - `is_normalized(atol)` is a predicate over $\text{Tr}(\rho) = 1$ alone: it
-  answers, and neither repairs nor throws
+  answers false for a matrix with bad values and does not repair it
 - `check_normalized(validation)` applies a validation policy, with
   `Repair::Attempt` renormalizing in place
+- The fields are public, so a mixed state is supplied by assigning `data`. Every
+  method, every `QuantumInfo` function that takes a `DensityMatrix` and a run that
+  starts from one throw `lindblad::InvalidArgument` when `n_qubits` is outside
+  [0, 31], `dim` is not `2^n_qubits` or `data` does not hold `dim * dim` entries.
+  Access to one entry, `rho(i, j)`, does not check
 
 ### Density Matrix Initialization
 

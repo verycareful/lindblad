@@ -66,6 +66,7 @@ DensityMatrix::DensityMatrix(int n_qubits)
 }
 
 void DensityMatrix::initialize() {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::initialize");
     std::fill(data.begin(), data.end(), Complex128(0.0, 0.0));
     data[0] = Complex128(1.0, 0.0);  // |0...0><0...0|
 }
@@ -83,12 +84,14 @@ DensityMatrix DensityMatrix::from_statevector(const Statevector& sv) {
 }
 
 double DensityMatrix::trace() const {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::trace");
     double tr = 0.0;
     for (size_t i = 0; i < dim; ++i) tr += data[i * dim + i].real;
     return tr;
 }
 
 void DensityMatrix::normalize() {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::normalize");
     const double tr = trace();
     // Refuses rather than returning quietly: a caller who asked for
     // normalization and received an unnormalized matrix has been told nothing.
@@ -106,15 +109,17 @@ void DensityMatrix::normalize() {
 }
 
 bool DensityMatrix::is_normalized(double atol) const {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::is_normalized");
     return std::abs(detail::density_trace_real(data.data(), dim) - 1.0) <= atol;
 }
 
 void DensityMatrix::check_normalized(ValidationOptions validation) {
+    const char* ctx = "DensityMatrix::check_normalized";
+    detail::check_density_matrix(n_qubits, dim, data.size(), ctx);
     // Returns before measuring when nothing would consume the residual:
     // reading the diagonal is O(dim), and opting out of a check should cost a
     // branch rather than a pass.
     if (detail::measurement_unused(validation)) return;
-    const char* ctx = "DensityMatrix::check_normalized";
     const double tr = detail::density_trace_real(data.data(), dim);
     if (detail::check_trace_normalized(tr, validation, ctx) &&
         detail::normalization_repairable(tr, validation, ctx,
@@ -124,6 +129,7 @@ void DensityMatrix::check_normalized(ValidationOptions validation) {
 }
 
 double DensityMatrix::purity() const {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::purity");
     // Tr(rho^2)
     double pur = 0.0;
     for (size_t i = 0; i < dim; ++i)
@@ -133,7 +139,7 @@ double DensityMatrix::purity() const {
 }
 
 bool DensityMatrix::is_valid(double atol) const {
-    detail::check_matrix_dim(data.size(), dim, "DensityMatrix::is_valid", "density matrix");
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::is_valid");
     const double trace_deviation =
         std::abs(detail::density_trace_real(data.data(), dim) - 1.0);
     return detail::residual_within(trace_deviation, atol) &&
@@ -381,6 +387,7 @@ using detail::dm_superop_apply_inplace;
 void DensityMatrix::apply_gate(const std::vector<Complex128>& U_in,
                                 const std::vector<int>& qubits,
                                 ValidationOptions validation) {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::apply_gate");
     detail::check_qubits(qubits, n_qubits, "DensityMatrix::apply_gate");
     detail::check_all_distinct(qubits, "DensityMatrix::apply_gate");
     const int k = static_cast<int>(qubits.size());
@@ -466,6 +473,7 @@ void DensityMatrix::apply_kraus(
     const std::vector<int>& qubits,
     ValidationOptions validation
 ) {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::apply_kraus");
     // The whole channel is fused into one superoperator and applied in a
     // SINGLE pass over rho. A ket sweep + bra sweep + accumulate per Kraus
     // operator, with two dim² scratch buffers per call, would instead cost a
@@ -497,6 +505,7 @@ void DensityMatrix::apply_channel_superop(
     const std::vector<int>& qubits,
     ValidationOptions validation
 ) {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::apply_channel_superop");
     // Public contract (external convention, matching KrausChannel and
     // apply_unitary): S is (4^k × 4^k) row-major with
     //   S[(r_out·2^k + c_out)·4^k + (r_in·2^k + c_in)],
@@ -550,6 +559,7 @@ void DensityMatrix::apply_channel_superop(
 }
 
 void DensityMatrix::apply_permutation(const std::vector<int>& full_perm) {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::apply_permutation");
     // full_perm indexes the whole 2^n basis on both axes; a wrong length or an
     // out-of-range image would read/write out of `out` (UB), a repeat would
     // silently drop rows/cols. Require a genuine bijection of [0, dim).
@@ -590,6 +600,7 @@ void DensityMatrix::apply_permutation(const std::vector<int>& full_perm) {
 }
 
 void DensityMatrix::apply_mcp_phase(size_t mask, double lambda) {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::apply_mcp_phase");
     // phase(a) = e^{i*lambda} iff (a & mask) == mask, else 1.
     // new_rho[a,b] = phase(a) * conj(phase(b)) * rho[a,b]. Only entries where
     // exactly one of a,b satisfies the mask acquire a net +-lambda phase.
@@ -618,6 +629,7 @@ void DensityMatrix::apply_mcp_phase(size_t mask, double lambda) {
 }
 
 std::vector<double> DensityMatrix::probabilities() const {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::probabilities");
     std::vector<double> probs(dim);
     for (size_t i = 0; i < dim; ++i)
         probs[i] = std::max(0.0, data[i * dim + i].real);
@@ -625,6 +637,7 @@ std::vector<double> DensityMatrix::probabilities() const {
 }
 
 double DensityMatrix::expectation_value(const std::vector<Complex128>& hermitian_op) const {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::expectation_value");
     // Tr(rho * O). The loop reads dim * dim entries of the operator, and it
     // returns only the real part, which is the whole trace exactly when O is
     // Hermitian; both are checked first, at the same O(dim^2) cost as the
@@ -657,6 +670,7 @@ double DensityMatrix::expectation_value(const std::vector<Complex128>& hermitian
 }
 
 double DensityMatrix::expectation_value_sparse(const SparsePauliOp& hamiltonian) const {
+    detail::check_density_matrix(n_qubits, dim, data.size(), "DensityMatrix::expectation_value_sparse");
     // Every term, not only the first: the loop below reads term.pauli[q] for
     // q < n_qubits, which runs past a shorter term's string.
     detail::check_observable(hamiltonian, n_qubits,

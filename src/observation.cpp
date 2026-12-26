@@ -14,6 +14,7 @@
 #include "lindblad/validation.hpp"
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/validate.hpp"
 #include "lindblad/simulators/clifford_sim.hpp"
 #include "lindblad/simulators/density_matrix_sim.hpp"
 #include "lindblad/simulators/mps_sim.hpp"
@@ -850,6 +851,11 @@ void apply_initial_state(const RunPlan& plan, DensityMatrix& dm, std::string_vie
     }
 
     const StateView view(initial.form(), initial.state(), dm.n_qubits);
+    if (initial.form() == StateForm::DensityMatrix) {
+        const DensityMatrix& supplied = view.density_matrix();
+        detail::check_density_matrix(supplied.n_qubits, supplied.dim, supplied.data.size(),
+                                     std::string(entry_point).c_str());
+    }
     // 4^n either way: that is what this backend IS, so producing it from a pure
     // state is the run's own footprint rather than an addition to it.
     auto produced = produce_initial_state(view, StateForm::DensityMatrix, plan.options,
