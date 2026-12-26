@@ -239,7 +239,7 @@ Responsibilities:
 - Operators, Pauli objects, and metrics used by primitives/algorithms
 - Matrix decompositions with stated error bounds, over `detail::eigen_backend`
 - The KAK decomposition, Weyl coordinates and Makhlin invariants of a two-qubit
-  gate
+  gate, the Pauli transfer matrix of any gate, and Haar-random gates
 
 ### 5. Transpiler
 

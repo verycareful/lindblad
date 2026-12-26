@@ -214,3 +214,4 @@ Relevant tests live in:
 ## Related Pages
 
 - [docs/APIOverview.md](../APIOverview.md)
+- [gate-analysis.md](gate-analysis.md): what a gate does, and random gates

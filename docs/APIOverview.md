@@ -232,6 +232,18 @@ bound.
 
 Deep dive: [docs/api/linalg.md](api/linalg.md)
 
+## Gate Analysis
+
+Header: `include/lindblad/gate_analysis.hpp`
+
+Functions in `lindblad::QuantumInfo`:
+
+- `kak_decomposition`, `weyl_coordinates` and `makhlin_invariants` of a two-qubit gate
+- `pauli_transfer_matrix`: how a gate moves the Pauli strings
+- `random_unitary` and `random_local_unitary`: Haar draws, seeded
+
+Deep dive: [docs/api/gate-analysis.md](api/gate-analysis.md)
+
 ## Transpiler
 
 Header: `include/lindblad/transpiler.hpp`

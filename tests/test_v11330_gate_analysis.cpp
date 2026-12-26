@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <random>
 #include <string>
@@ -368,6 +369,27 @@ TEST(V11330WeylCoordinates, BoundaryHasOneRepresentative) {
         EXPECT_NEAR(kz_of(1e-6, 0.1, wide), 0.1, kCoordinateBound);
         EXPECT_NEAR(kz_of(1e-6, -0.1, wide), 0.1, kCoordinateBound);
         if (HasFailure()) return;
+    }
+}
+
+// The conversion to exp((i/2)(c1·XX + c2·YY + c3·ZZ)) with π - c2 >= c1 >= c2 >= c3
+// >= 0, the chamber of Zhang et al., as the documentation gives it.
+TEST(V11330WeylCoordinates, ConvertToTheChamberOfZhangEtAl) {
+    std::mt19937_64 rng(kSeed + 90);
+    for (int i = 0; i < 2000; ++i) {
+        std::array<double, 3> u = {next_unit(rng), next_unit(rng), next_unit(rng)};
+        std::sort(u.begin(), u.end(), std::greater<>());
+        const double sign = i % 2 ? 1.0 : -1.0;
+        const std::array<double, 3> k = {PI_4 * u[0], PI_4 * u[1], sign * PI_4 * u[2]};
+        const std::array<double, 3> c =
+            k[2] <= 0.0 ? std::array<double, 3>{2 * k[0], 2 * k[1], -2 * k[2]}
+                        : std::array<double, 3>{PI - 2 * k[0], 2 * k[1], 2 * k[2]};
+        EXPECT_GE(PI - c[1], c[0]);
+        EXPECT_GE(c[0], c[1]);
+        EXPECT_GE(c[1], c[2]);
+        EXPECT_GE(c[2], 0.0);
+        const Operator theirs = to_operator(interaction({-c[0] / 2, -c[1] / 2, -c[2] / 2}));
+        expect_coordinates(QuantumInfo::weyl_coordinates(theirs), k, kCoordinateBound, show(k));
     }
 }
 

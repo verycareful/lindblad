@@ -243,6 +243,8 @@ Unitarity of a caller-supplied matrix:
 - `QuditStatevector::apply_1qudit`, `apply_2qudit`, `apply_kqudit`
 - `QuditMPS::apply_1qudit`, `apply_2qudit_adjacent`, `apply_2qudit`
 - `QuditDensityMatrix::apply_1qudit`, `apply_2qudit`
+- `QuantumInfo::kak_decomposition`, `weyl_coordinates`, `makhlin_invariants`,
+  `pauli_transfer_matrix`
 
 Trace preservation of a caller-supplied channel:
 
