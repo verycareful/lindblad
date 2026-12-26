@@ -21,6 +21,7 @@
 #include "lindblad/types.hpp"
 
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -84,6 +85,22 @@ TEST(V11330OperandSizes, EveryOperatorMethodRefusesAWrongSize) {
             const auto& call = entry.second;
             expect_refused(entry.first, [&] { call(Operator(c.data, c.n_qubits)); });
         }
+    }
+}
+
+// Widths whose sum no int holds. A guard in an ordinary build, where the sum is only
+// undefined; UBSan reports it when it is taken before the operands are checked. A sum
+// past MAX_MATRIX_QUBITS of two right operands has no test: the smallest pair, 16 and
+// 16 qubits, takes 137 GB.
+TEST(V11330OperandSizes, TensorChecksItsOperandsBeforeAddingTheirWidths) {
+    const int most = std::numeric_limits<int>::max(), least = std::numeric_limits<int>::min();
+    const Operator good(kIdentity1, 1);
+    for (const int n : {most, least}) {
+        SCOPED_TRACE(n);
+        const Operator bad(kIdentity1, n);
+        expect_refused("Operator::tensor", [&] { bad.tensor(bad); });
+        expect_refused("Operator::tensor", [&] { bad.tensor(good); });
+        expect_refused("Operator::tensor", [&] { good.tensor(bad); });
     }
 }
 

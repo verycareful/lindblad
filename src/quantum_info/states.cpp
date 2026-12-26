@@ -105,10 +105,11 @@ Operator Operator::compose(const Operator& other) const {
 }
 
 Operator Operator::tensor(const Operator& other) const {
-    int new_nq = n_qubits + other.n_qubits;
+    // The operands first: only widths in range can be added without overflow.
     size_t d1 = checked_rows(*this, "Operator::tensor");
     size_t d2 = checked_rows(other, "Operator::tensor");
-    size_t d = d1 * d2;
+    const int new_nq = n_qubits + other.n_qubits;
+    size_t d = detail::matrix_rows(new_nq, "Operator::tensor");
     std::vector<Complex128> result(d * d, Complex128(0.0, 0.0));
 
     // `this` holds the low bits of both indices, so the result is other ⊗ this.

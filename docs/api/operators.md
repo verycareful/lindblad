@@ -146,7 +146,8 @@ Key API:
 - `compose(other)`: matrix multiplication (throws on mismatched qubit counts)
 - `tensor(other)`: Kronecker product with `this` on the low qubits of the
   result and `other` on the high qubits, the order `SparsePauliOp::tensor` uses.
-  As a matrix, `a.tensor(b)` is $b \otimes a$, the reverse of `np.kron(a, b)`
+  As a matrix, `a.tensor(b)` is $b \otimes a$, the reverse of `np.kron(a, b)`.
+  Throws `lindblad::InvalidArgument` when the result would be wider than 31 qubits
 - `adjoint()`: conjugate transpose
 - `power(n)`: repeated composition (`n == 0` returns identity)
 - `is_unitary(atol)` / `is_hermitian(atol)`: whether the worst entry of
