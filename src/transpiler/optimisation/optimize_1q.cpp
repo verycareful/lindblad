@@ -24,11 +24,10 @@
 // concern (SRP).
 
 #include "lindblad/transpiler.hpp"
-#include "lindblad/detail/eigen_backend.hpp"
 #include "lindblad/gates.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 
-#include "../../quantum_info/joint_diagonalise.hpp"
+#include "../../quantum_info/kak.hpp"
 #include "../two_qubit_decompose.hpp"
 
 #include <Eigen/Dense>
@@ -444,41 +443,6 @@ static bool matrices_equal_up_to_phase(const Eigen::Matrix4cd& A,
     return (A - phase * B).norm() < tol;
 }
 
-// The unitary nearest to a 2x2, U·V† of its SVD. Returns false when the
-// factorisation fails, which a non-finite entry makes it do.
-static bool nearest_unitary_2x2(const Eigen::Matrix2cd& A, Eigen::Matrix2cd& out) {
-    Eigen::Matrix2cd U, V;
-    double S[2];
-    if (!detail::svd_thin(A.data(), 2, 2, detail::MatrixOrder::ColMajor,
-                          SVDMethod::EigenJacobi, U.data(), S, V.data()))
-        return false;
-    out = U * V.adjoint();
-    return true;
-}
-
-// Tensor-product split: W (4x4) = W1 ⊗ W0  (W1 = qubit-1/MSB, W0 = qubit-0/LSB)
-// W is promised to be a tensor product (up to numerical error). Returns false
-// when a factor could not be computed.
-static bool tensor_factor(const Eigen::Matrix4cd& W,
-                          Eigen::Matrix2cd& W0, Eigen::Matrix2cd& W1) {
-    double norms[4] = {
-        W.block<2,2>(0,0).norm(), W.block<2,2>(0,2).norm(),
-        W.block<2,2>(2,0).norm(), W.block<2,2>(2,2).norm()
-    };
-    int best = (int)(std::max_element(norms, norms + 4) - norms);
-    int ri = (best >= 2) ? 2 : 0, ci = (best % 2) ? 2 : 0;
-
-    if (!nearest_unitary_2x2(W.block<2,2>(ri, ci), W0)) return false;
-
-    Eigen::Matrix2cd W0inv = W0.adjoint();
-    Eigen::Matrix2cd scaled;
-    for (int i = 0; i < 2; ++i)
-        for (int j = 0; j < 2; ++j)
-            scaled(i, j) = (W0inv * W.block<2,2>(2 * i, 2 * j)).trace() / 2.0;
-
-    return nearest_unitary_2x2(scaled, W1);
-}
-
 // Emit a single-qubit U3 gate, or nothing if the matrix is identity.
 static void emit_1q(QuantumCircuit& circ, const Eigen::Matrix2cd& U2, int q) {
     if (is_identity_2x2(U2, 1e-10)) return;
@@ -493,313 +457,48 @@ static void emit_1q(QuantumCircuit& circ, const Eigen::Matrix2cd& U2, int q) {
     circ.instructions.push_back(u3);
 }
 
-// Takagi factorisation of a complex symmetric UNITARY S: a real orthogonal O
-// with O^T S O diagonal.
-//
-// Write S = A + iB with A, B real symmetric. S is unitary here (S = Ud^T Ud
-// with Ud unitary, and S* S = Ud* Ud^T = (Ud Ud*)* = I), and expanding
-// S* S = I gives A B = B A. Commuting real symmetric matrices share a real
-// orthonormal eigenbasis, so ONE real orthogonal matrix diagonalises S, and
-// joint_diagonalise_4x4 finds it from both parts at once.
-//
-// O^T O = I holds by construction. That is the point: it removes the
-// distinct-eigenvalue precondition that reading Takagi vectors off a Schur
-// decomposition carries, and every common two-qubit gate violates that
-// precondition (CZ and CNOT, iSWAP, SWAP and the identity all repeat a Weyl
-// coordinate; only a generic unitary has three distinct ones).
-static Eigen::Matrix4d takagi_real_orthogonal(const Eigen::Matrix4cd& S) {
-    using RowMajor4d = Eigen::Matrix<double, 4, 4, Eigen::RowMajor>;
-    const RowMajor4d A = S.real();
-    const RowMajor4d B = S.imag();
-    RowMajor4d O;
-    detail::joint_diagonalise_4x4(A.data(), B.data(), O.data());
-    return O;
+static Eigen::Matrix2cd to_eigen(const std::array<Complex128, 4>& m) {
+    Eigen::Matrix2cd out;
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            out(i, j) = std::complex<double>(m[i * 2 + j].real, m[i * 2 + j].imag);
+    return out;
 }
 
-// Weyl chamber reduction. Many (kx, ky, kz) describe the same operator up to
-// local gates, and they do not all cost the same: a point with a zero
-// coordinate needs one fewer interaction rotation, so reducing into the
-// canonical chamber saves a two-qubit gate rather than merely tidying numbers.
-// iSWAP is the case that shows it, canonical at (pi/4, pi/4, 0) for two
-// rotations while the square-root search reaches it at (pi/2, 3pi/4, 3pi/4),
-// needing three.
-//
-// Three generators, each absorbed entirely into the local factors:
-//   SHIFT   exp(-i(pi/2)·P⊗P) = -i(P⊗P), so moving one coordinate by pi/2
-//           costs a local P on each wire, plus a global phase nobody observes.
-//   NEGATE  conjugating by P⊗I flips the two coordinates whose Pauli
-//           anticommutes with P and leaves the third alone.
-//   SWAP    conjugating by a local Clifford transposes two coordinates.
-static void canonicalise_weyl(std::array<double, 3>& k,
-                              Eigen::Matrix2cd& W0, Eigen::Matrix2cd& W1,
-                              Eigen::Matrix2cd& V0, Eigen::Matrix2cd& V1) {
-    const std::complex<double> img(0.0, 1.0);
-
-    std::array<Eigen::Matrix2cd, 3> P;
-    P[0] <<   0,    1,     1,   0;   // X, paired with the kx coordinate
-    P[1] <<   0, -img,   img,   0;   // Y, with ky
-    P[2] <<   1,    0,     0,  -1;   // Z, with kz
-
-    Eigen::Matrix2cd Sg;
-    Sg << 1, 0, 0, img;
-    Eigen::Matrix2cd Hg;
-    Hg << 1, 1, 1, -1;
-    Hg *= INV_SQRT2;
-
-    const auto shift = [&](int i) {
-        k[i] -= PI_2;
-        V0 = V0 * P[i];
-        V1 = V1 * P[i];
-    };
-    const auto negate_other_two = [&](int i) {
-        for (int j = 0; j < 3; ++j)
-            if (j != i) k[j] = -k[j];
-        V1 = V1 * P[i];
-        W1 = P[i] * W1;
-    };
-    const auto swap_coords = [&](int i, int j) {
-        const int a = std::min(i, j), b = std::max(i, j);
-        const Eigen::Matrix2cd C =
-            (a == 0 && b == 1) ? Sg : (a == 0 && b == 2) ? Hg : (Sg * Hg * Sg);
-        std::swap(k[i], k[j]);
-        V0 = V0 * C.adjoint();
-        V1 = V1 * C.adjoint();
-        W0 = C * W0;
-        W1 = C * W1;
-    };
-
-    // Fold each coordinate into (-pi/4, pi/4]. Four shifts return the local
-    // factors to where they started while subtracting 2pi, and a 2pi change in
-    // a coordinate is physically nothing (P⊗P has eigenvalues ±1, so
-    // exp(-2·pi·i·P⊗P) = I). Only n mod 4 shifts need applying; the rest comes
-    // off the number without touching a matrix.
-    for (int i = 0; i < 3; ++i) {
-        const int n = static_cast<int>(std::floor((k[i] + PI_4) / PI_2));
-        const int reps = ((n % 4) + 4) % 4;
-        for (int r = 0; r < reps; ++r) shift(i);
-        k[i] -= static_cast<double>(n - reps) * PI_2;
-    }
-
-    // Order by descending magnitude, then drive the two leading coordinates
-    // non-negative. Negations arrive in pairs, so the trailing coordinate is
-    // the one allowed to stay negative.
+// The KAK decomposition of U4 as a circuit on [q0, q1], q0 the qubit of the
+// least significant bit: (W1⊗W0), then the interaction, then (V1⊗V0). The
+// global phase is dropped. nullopt when U4 has no decomposition that rebuilds
+// it to within kRebuildTol.
+static std::optional<QuantumCircuit> kak_decompose(const Eigen::Matrix4cd& U4,
+                                                   int q0, int q1) {
+    constexpr double kRebuildTol = 1e-6;
     constexpr double kOrderTol = 1e-12;
-    for (int pass = 0; pass < 3; ++pass)
-        for (int i = 0; i < 2; ++i)
-            if (std::abs(k[i]) < std::abs(k[i + 1]) - kOrderTol)
-                swap_coords(i, i + 1);
+    std::array<Complex128, 16> u;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            u[i * 4 + j] = Complex128(U4(i, j).real(), U4(i, j).imag());
+    const auto kak = detail::kak_core(u.data(), kRebuildTol, kOrderTol);
+    if (!kak) return std::nullopt;
 
-    if (k[0] < 0.0 && k[1] < 0.0)       negate_other_two(2);
-    else if (k[0] < 0.0 && k[2] < 0.0)  negate_other_two(1);
-    else if (k[1] < 0.0 && k[2] < 0.0)  negate_other_two(0);
-    else if (k[0] < 0.0)                negate_other_two(1);
-    else if (k[1] < 0.0)                negate_other_two(0);
-}
-
-// KAK decomposition. Decomposes U4 into local gates + exp(i*H_interaction).
-// U = (V1⊗V0) · exp(i*(kx·XX + ky·YY + kz·ZZ)) · (W1⊗W0)
-// Returns the full gate sequence as a QuantumCircuit on qubits [0,1].
-static QuantumCircuit kak_decompose(const Eigen::Matrix4cd& U4, int q0, int q1) {
-    // Magic basis transform: M = 1/sqrt(2) * [[1,0,0,i],[0,i,1,0],[0,i,-1,0],[1,0,0,-i]]
-    // In magic basis: U_M = M† U M — this separates local from entangling parts.
-    //
-    // The interaction is characterized by the matrix M† U M = D ⊗ ... (Schmidt form)
-    // Extract kx, ky, kz via the "canonical coordinates" in the Weyl chamber.
-    //
-    // Full algorithm (Shende 2004 / Cirq approach):
-    // 1. Compute U_d = M† * U * M  (in magic basis)
-    // 2. Compute UD = U_d^T * U_d  (symmetric matrix whose eigenvalues give Weyl coordinates)
-    // 3. Get canonical coordinates (kx, ky, kz) from eigenvalues.
-    // 4. Reconstruct the entangling part and solve for local corrections.
-
-    const std::complex<double> img(0, 1);
-    constexpr double inv_sqrt2 = INV_SQRT2;
-
-    // Magic basis matrix
-    Eigen::Matrix4cd M;
-    M <<  1,  0,  0,  img,
-          0,  img, 1, 0,
-          0,  img,-1, 0,
-          1,  0,  0, -img;
-    M *= inv_sqrt2;
-
-    // The magic-basis correspondence SU(2)⊗SU(2) <-> SO(4) requires U in
-    // SU(4); a product of gate unitaries is only in U(4). The phase removed
-    // here is global and unobservable, and the caller compares up to exactly
-    // that phase.
-    const std::complex<double> det4 = U4.determinant();
-    const Eigen::Matrix4cd Usu = U4 / std::pow(det4, 0.25);
-
-    // U in magic basis
-    Eigen::Matrix4cd Ud = M.adjoint() * Usu * M;
-
-    // Ud is real orthogonal exactly when U4 is local, so the decomposition is
-    // a hunt for two real orthogonal factors, Ud = O_V · D · O_W with D diagonal
-    // unitary. Squaring isolates O_W:
-    //     S := Ud^T Ud = O_W^T D² O_W
-    // so a Takagi factorisation S = O Λ O^T with O real orthogonal delivers
-    // O_W = O^T and D² = Λ.
-    Eigen::Matrix4cd S = Ud.transpose() * Ud;
-
-    const Eigen::Matrix4d O = takagi_real_orthogonal(S);
-    const Eigen::Matrix4cd Ocx = O.cast<std::complex<double>>();
-    const Eigen::Vector4cd lambda = (Ocx.transpose() * S * Ocx).diagonal();
-
-    Eigen::Vector4d base;
-    for (int j = 0; j < 4; ++j) base(j) = std::arg(lambda(j)) / 2.0;
-
-    // D is a SQUARE ROOT of Λ, so each diagonal entry carries an independent
-    // sign, and O's columns carry an arbitrary order. Only one family of
-    // (order, sign) choices puts D in the canonical magic-basis positions,
-    //     d0 = -kx + ky - kz        d2 =  kx + ky + kz
-    //     d1 = -kx - ky + kz        d3 =  kx - ky - kz
-    // which invert to kx = (d2+d3)/2, ky = (d0+d2)/2, kz = (d1+d2)/2. Only in
-    // that arrangement is M D M† the interaction that the emitted
-    // RXX/RYY/RZZ reproduce.
-    //
-    // Substituting the inverse back into the forward map leaves a residual of
-    // +-(sum d)/2 on every entry, so the whole consistency requirement
-    // collapses to one scalar condition: sum(d) = 0 (mod 4pi). A permutation
-    // cannot change a sum, so it constrains only HOW MANY entries are
-    // sign-flipped, never which ones. This is strictly stronger than
-    // det(D) = +1 (sum(d) = 0 mod 2pi); requiring only the weaker condition
-    // strands every operand whose phase sum is pi, iSWAP among them.
-    constexpr double kFourPi = 2.0 * TWO_PI;
-    // Slack on a whole-turn count, not on a physical quantity: the sum is a
-    // few additions of values already accurate to a handful of ulps.
-    constexpr double kTurnTol = 1e-9;
-    const double sum_base = base.sum();
-
-    std::array<int, 16> valid_masks{};
-    int n_masks = 0;
-    for (int mask = 0; mask < 16; ++mask) {
-        int flips = 0;
-        for (int b = 0; b < 4; ++b) flips += (mask >> b) & 1;
-        const double turns = (sum_base + PI * flips) / kFourPi;
-        if (std::abs(turns - std::round(turns)) < kTurnTol) valid_masks[n_masks++] = mask;
-    }
-
-    // Every surviving candidate is a CORRECT decomposition; they differ only in
-    // how many interaction rotations they cost. Rank by that, because reducing
-    // gate count is the purpose of the pass and a coordinate outside the Weyl
-    // chamber can need three rotations where two would do.
-    constexpr double kAtol = 1e-10;
-    std::array<int, 4> perm = {0, 1, 2, 3};
-    std::array<int, 4> best_perm = {0, 1, 2, 3};
-    Eigen::Vector4d best_d = Eigen::Vector4d::Zero();
-    double kx = 0.0, ky = 0.0, kz = 0.0;
-    int best_nonzero = 4;
-    double best_magnitude = 0.0;
-    bool found = false;
-
-    do {
-        for (int mi = 0; mi < n_masks; ++mi) {
-            const int mask = valid_masks[mi];
-            Eigen::Vector4d d;
-            for (int j = 0; j < 4; ++j)
-                d(j) = base(perm[j]) + (((mask >> j) & 1) ? PI : 0.0);
-
-            const double tkx = (d(2) + d(3)) / 2.0;
-            const double tky = (d(0) + d(2)) / 2.0;
-            const double tkz = (d(1) + d(2)) / 2.0;
-
-            int nonzero = 0;
-            double magnitude = 0.0;
-            for (const double v : {tkx, tky, tkz}) {
-                if (std::abs(v) > kAtol) ++nonzero;
-                magnitude += std::abs(v);
-            }
-
-            if (!found || nonzero < best_nonzero ||
-                (nonzero == best_nonzero && magnitude < best_magnitude - kAtol)) {
-                found = true;
-                best_nonzero = nonzero;
-                best_magnitude = magnitude;
-                best_perm = perm;
-                best_d = d;
-                kx = tkx;
-                ky = tky;
-                kz = tkz;
-            }
-        }
-    } while (std::next_permutation(perm.begin(), perm.end()));
-
-    // Leaving the operand undecomposed beats guessing at it: the caller's
-    // verification net then keeps the original block.
-    if (!found) return QuantumCircuit(2);
-
-    Eigen::Matrix4d Ow = Eigen::Matrix4d::Zero();
-    for (int j = 0; j < 4; ++j) Ow.col(j) = O.col(best_perm[j]);
-
-    // Both local factors must be SPECIAL orthogonal, since SU(2)⊗SU(2)
-    // corresponds to SO(4) rather than O(4). det(O_V)*det(O_W) is pinned at
-    // det(Ud)/det(D) = 1, so the two determinants always share a sign and one
-    // column flip corrects both at once. The flip is free: it leaves
-    // S = O Λ O^T intact.
-    if (Ow.determinant() < 0.0) Ow.col(0) = -Ow.col(0);
-
-    Eigen::Vector4cd ad_inv_diag;
-    for (int j = 0; j < 4; ++j)
-        ad_inv_diag(j) = std::exp(std::complex<double>(0.0, -best_d(j)));
-
-    const Eigen::Matrix4cd Owc = Ow.cast<std::complex<double>>();
-
-    // O_V = Ud · O · D⁻¹ needs no realness check. G := Ud O satisfies
-    // G^T G = O^T S O = Λ = D², so O_V^T O_V = I, and O_V is unitary too,
-    // being a product of unitaries. Complex-orthogonal AND unitary forces
-    // O_V^T = O_V†, hence O_V = conj(O_V): real.
-    const Eigen::Matrix4cd L_M = Owc.transpose();                      // O_W
-    const Eigen::Matrix4cd K_M = Ud * Owc * ad_inv_diag.asDiagonal();  // O_V
-
-    // Convert to physical basis
-    Eigen::Matrix4cd W_phys = M * L_M * M.adjoint();  // W1 ⊗ W0 (pre-rotation)
-    Eigen::Matrix4cd V_phys = M * K_M * M.adjoint();  // V1 ⊗ V0 (post-rotation)
-
-    Eigen::Matrix2cd W0, W1, V0, V1;
-    if (!tensor_factor(W_phys, W0, W1) || !tensor_factor(V_phys, V0, V1))
-        return QuantumCircuit(2);
-
-    // The rotation-count ranking above picks the cheapest point the
-    // square-root search can reach, which is not always the cheapest point
-    // that exists. Reducing into the Weyl chamber closes that gap, moving the
-    // cost into local factors that are emitted either way.
-    std::array<double, 3> weyl = {kx, ky, kz};
-    canonicalise_weyl(weyl, W0, W1, V0, V1);
-    kx = weyl[0];
-    ky = weyl[1];
-    kz = weyl[2];
-
-    // Build result circuit: (W1⊗W0) → interaction → (V1⊗V0)
     QuantumCircuit result(2);
+    // The angle below which a rotation is left out.
     constexpr double atol = 1e-10;
+    const auto emit_interaction = [&](Instruction::GateType type, double k) {
+        if (std::abs(k) <= atol) return;
+        Instruction rotation;
+        rotation.type = type;
+        rotation.qubits = {0, 1};
+        rotation.params = {2.0 * k};
+        result.instructions.push_back(rotation);
+    };
 
-    emit_1q(result, W0, 0);
-    emit_1q(result, W1, 1);
-
-    if (std::abs(kz) > atol) {
-        Instruction rzz;
-        rzz.type = Instruction::GateType::RZZ;
-        rzz.qubits = {0, 1};
-        rzz.params = {2.0 * kz};
-        result.instructions.push_back(rzz);
-    }
-    if (std::abs(ky) > atol) {
-        Instruction ryy;
-        ryy.type = Instruction::GateType::RYY;
-        ryy.qubits = {0, 1};
-        ryy.params = {2.0 * ky};
-        result.instructions.push_back(ryy);
-    }
-    if (std::abs(kx) > atol) {
-        Instruction rxx;
-        rxx.type = Instruction::GateType::RXX;
-        rxx.qubits = {0, 1};
-        rxx.params = {2.0 * kx};
-        result.instructions.push_back(rxx);
-    }
-
-    emit_1q(result, V0, 0);
-    emit_1q(result, V1, 1);
+    emit_1q(result, to_eigen(kak->W0), 0);
+    emit_1q(result, to_eigen(kak->W1), 1);
+    emit_interaction(Instruction::GateType::RZZ, kak->k[2]);
+    emit_interaction(Instruction::GateType::RYY, kak->k[1]);
+    emit_interaction(Instruction::GateType::RXX, kak->k[0]);
+    emit_1q(result, to_eigen(kak->V0), 0);
+    emit_1q(result, to_eigen(kak->V1), 1);
 
     // Remap qubits from [0,1] to actual [q0,q1]
     for (auto& inst : result.instructions)
@@ -827,8 +526,9 @@ std::optional<Lowered> lower_2q_unitary(const Instruction& inst) {
     // Both the 4x4 above and the circuit below live on qubits [0, 1]; the
     // operand order of `inst` is applied at the end, so the two never disagree
     // about which wire is which.
-    const QuantumCircuit kak = kak_decompose(*u4, 0, 1);
-    const Eigen::Matrix4cd rebuilt = circuit_to_4x4(kak);
+    const auto kak = kak_decompose(*u4, 0, 1);
+    if (!kak) return std::nullopt;
+    const Eigen::Matrix4cd rebuilt = circuit_to_4x4(*kak);
     if (!matrices_equal_up_to_phase(rebuilt, *u4)) return std::nullopt;
 
     // Recover the phase the emitted sequence dropped. The comparison is taken
@@ -850,7 +550,7 @@ std::optional<Lowered> lower_2q_unitary(const Instruction& inst) {
     Lowered out;
     out.global_phase =
         (best > 1e-12) ? std::arg((*u4)(bi, bj) / rebuilt(bi, bj)) : 0.0;
-    out.instructions = kak.instructions;
+    out.instructions = kak->instructions;
     for (auto& emitted : out.instructions) {
         for (auto& q : emitted.qubits) q = (q == 0) ? inst.qubits[0] : inst.qubits[1];
         emitted.copy_condition(inst);
@@ -939,7 +639,11 @@ DAGCircuit ConsolidateBlocks::run(const DAGCircuit& dag, const TranspilationCont
         if (block_count == 1) {
             optimized.instructions.push_back(inst);
         } else {
-            QuantumCircuit kak_circ = kak_decompose(accum, qa, qb);
+            const auto kak_circ = kak_decompose(accum, qa, qb);
+            if (!kak_circ) {
+                for (const auto& bi : block_insts) optimized.instructions.push_back(bi);
+                continue;
+            }
 
             // Two independent gates decide whether the decomposition is used,
             // and both are load-bearing. The verification net answers "is this
@@ -948,7 +652,7 @@ DAGCircuit ConsolidateBlocks::run(const DAGCircuit& dag, const TranspilationCont
             // it WORTH keeping". Folding the two together would let a
             // numerical failure hide behind a size comparison.
             QuantumCircuit local(2);
-            for (auto ki : kak_circ.instructions) {
+            for (auto ki : kak_circ->instructions) {
                 for (auto& q : ki.qubits) q = (q == qa) ? 0 : 1;
                 local.instructions.push_back(std::move(ki));
             }
@@ -974,12 +678,12 @@ DAGCircuit ConsolidateBlocks::run(const DAGCircuit& dag, const TranspilationCont
                     if (in.qubits.size() == 2) ++n;
                 return n;
             };
-            const int kak_2q = count_2q(kak_circ.instructions);
+            const int kak_2q = count_2q(kak_circ->instructions);
             const int block_2q = count_2q(block_insts);
             const bool cheaper = kak_2q < block_2q;
 
             if (exact && cheaper) {
-                for (const auto& ki : kak_circ.instructions) {
+                for (const auto& ki : kak_circ->instructions) {
                     optimized.instructions.push_back(ki);
                 }
             } else {
