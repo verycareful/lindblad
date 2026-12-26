@@ -70,11 +70,14 @@ CLAUDE.md
 # Fourth exception: bench_ab.py compares two builds of a benchmark binary and
 # docs/BuildAndTest.md documents it, so a clone without it lacks a documented
 # tool.
+# Fifth exception: gen_reference_values.py writes a committed test header, so a
+# clone without it cannot regenerate or check that header.
 /tools/*
 !/tools/bench_report.py
 !/tools/check_line_endings.py
 !/tools/changelog_section.py
 !/tools/bench_ab.py
+!/tools/gen_reference_values.py
 
 # Comparison-benchmark working outputs (repo root during a run; archive to
 # local/outputs/ with a date prefix afterwards)

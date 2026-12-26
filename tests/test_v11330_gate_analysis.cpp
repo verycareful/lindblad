@@ -16,6 +16,7 @@
 #include "lindblad/constants.hpp"
 #include "lindblad/errors.hpp"
 #include "lindblad/gate_analysis.hpp"
+#include "v11331_helpers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,155 +29,16 @@
 #include <vector>
 
 using namespace lindblad;
+using namespace v11331;
 
 namespace {
 
-constexpr double kEps = std::numeric_limits<double>::epsilon();
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr std::uint64_t kSeed = 0x5EED1330ULL;
 // What the header states: for a coordinate, and for a rebuilt entry.
 constexpr double kCoordinateBound = 1024.0 * kEps;
 constexpr double kRebuildBound = 256.0 * kEps;
-
-// The gates are built and the results checked in long double, so that what is
-// measured is the rounding of the library and not that of the test.
-using Real = long double;
-struct Cx {
-    Real re = 0, im = 0;
-};
-Cx operator+(Cx a, Cx b) { return {a.re + b.re, a.im + b.im}; }
-Cx operator-(Cx a, Cx b) { return {a.re - b.re, a.im - b.im}; }
-Cx operator*(Cx a, Cx b) {
-    return {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re};
-}
-Cx conj(Cx a) { return {a.re, -a.im}; }
-Real size(Cx a) { return std::sqrt(a.re * a.re + a.im * a.im); }
-Cx unit(Real t) { return {std::cos(t), std::sin(t)}; }
-
-using Matrix = std::vector<Cx>;  // n x n, row-major
-
-int side(const Matrix& m) { return m.size() == 4 ? 2 : 4; }
-
-Matrix mul(const Matrix& x, const Matrix& y) {
-    const int n = side(x);
-    Matrix out(x.size());
-    for (int i = 0; i < n; ++i)
-        for (int j = 0; j < n; ++j)
-            for (int k = 0; k < n; ++k)
-                out[i * n + j] = out[i * n + j] + x[i * n + k] * y[k * n + j];
-    return out;
-}
-
-// high on qubit 1, low on qubit 0
-Matrix kron(const Matrix& high, const Matrix& low) {
-    Matrix out(16);
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j)
-            out[i * 4 + j] = high[(i / 2) * 2 + j / 2] * low[(i % 2) * 2 + j % 2];
-    return out;
-}
-
-const Matrix kI = {{1}, {0}, {0}, {1}};
-const Matrix kX = {{0}, {1}, {1}, {0}};
-const Matrix kY = {{0}, {0, -1}, {0, 1}, {0}};
-const Matrix kZ = {{1}, {0}, {0}, {-1}};
-
-// exp(-i(kx·XX + ky·YY + kz·ZZ)), as the product of its three commuting factors.
-Matrix interaction(const std::array<double, 3>& k) {
-    const Matrix paulis[] = {kX, kY, kZ};
-    Matrix out = kron(kI, kI);
-    for (int p = 0; p < 3; ++p) {
-        Matrix factor = kron(paulis[p], paulis[p]);
-        const Real c = std::cos(static_cast<Real>(k[p]));
-        const Real s = std::sin(static_cast<Real>(k[p]));
-        for (Cx& z : factor) z = Cx{0, -s} * z;
-        for (int i = 0; i < 4; ++i) factor[i * 5] = factor[i * 5] + Cx{c, 0};
-        out = mul(out, factor);
-    }
-    return out;
-}
-
-double next_unit(std::mt19937_64& rng) {
-    return static_cast<double>(rng() >> 11) * (kEps / 2.0);
-}
-
-// Haar, by Gram-Schmidt run twice on Gaussian columns.
-Matrix haar(int n, std::mt19937_64& rng) {
-    Matrix m(static_cast<std::size_t>(n) * n);
-    for (Cx& z : m) {
-        const Real r = std::sqrt(-2.0 * std::log(1.0 - next_unit(rng)));
-        const Cx direction = unit(TWO_PI * next_unit(rng));
-        z = {r * direction.re, r * direction.im};
-    }
-    for (int j = 0; j < n; ++j) {
-        for (int pass = 0; pass < 2; ++pass) {
-            for (int p = 0; p < j; ++p) {
-                Cx dot;
-                for (int i = 0; i < n; ++i) dot = dot + conj(m[i * n + p]) * m[i * n + j];
-                for (int i = 0; i < n; ++i)
-                    m[i * n + j] = m[i * n + j] - dot * m[i * n + p];
-            }
-        }
-        Real norm = 0;
-        for (int i = 0; i < n; ++i) {
-            const Real s = size(m[i * n + j]);
-            norm += s * s;
-        }
-        for (int i = 0; i < n; ++i) {
-            m[i * n + j].re /= std::sqrt(norm);
-            m[i * n + j].im /= std::sqrt(norm);
-        }
-    }
-    return m;
-}
-
-Matrix random_local(std::mt19937_64& rng) {
-    const Matrix high = haar(2, rng);
-    return kron(high, haar(2, rng));
-}
-
-Operator to_operator(const Matrix& m) {
-    std::vector<Complex128> data;
-    for (const Cx& z : m)
-        data.emplace_back(static_cast<double>(z.re), static_cast<double>(z.im));
-    return Operator(std::move(data), side(m) == 2 ? 1 : 2);
-}
-
-template <typename Entries>
-Matrix to_matrix(const Entries& data) {
-    Matrix m;
-    for (const Complex128& z : data) m.push_back({z.real, z.imag});
-    return m;
-}
-
-Matrix rebuild(const KakDecomposition& d) {
-    Matrix out = mul(kron(to_matrix(d.V1), to_matrix(d.V0)),
-                     mul(interaction({d.k.kx, d.k.ky, d.k.kz}),
-                         kron(to_matrix(d.W1), to_matrix(d.W0))));
-    for (Cx& z : out) z = unit(d.phase) * z;
-    return out;
-}
-
-double worst_difference(const Matrix& x, const Matrix& y) {
-    Real worst = 0;
-    for (std::size_t i = 0; i < x.size(); ++i) worst = std::max(worst, size(x[i] - y[i]));
-    return static_cast<double>(worst);
-}
-
-// max |M†M - I|
-double deviation(const Matrix& m) {
-    const int n = side(m);
-    Real worst = 0;
-    for (int i = 0; i < n; ++i) {
-        for (int j = 0; j < n; ++j) {
-            Cx sum{i == j ? Real(-1) : Real(0), 0};
-            for (int k = 0; k < n; ++k) sum = sum + conj(m[k * n + i]) * m[k * n + j];
-            worst = std::max(worst, size(sum));
-        }
-    }
-    return static_cast<double>(worst);
-}
 
 std::string show(const std::array<double, 3>& k) {
     return ::testing::PrintToString(k);

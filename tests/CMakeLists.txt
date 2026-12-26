@@ -252,6 +252,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11330_transfer_matrix.cpp
     test_v11330_random_unitary.cpp
     test_v11330_linalg.cpp
+    test_v11331_references.cpp
     v11321_helpers.cpp
 )
 
