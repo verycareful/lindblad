@@ -228,12 +228,15 @@ Responsibilities:
 - `src/noise/*.cpp`
 - `include/lindblad/operators.hpp`
 - `src/quantum_info/*.cpp`
+- `include/lindblad/linalg.hpp`
+- `src/linalg.cpp`
 
 Responsibilities:
 
 - Kraus channels and predefined error channel families
 - Noise model registration and lookup
 - Operators, Pauli objects, and metrics used by primitives/algorithms
+- Matrix decompositions with stated error bounds, over `detail::eigen_backend`
 
 ### 5. Transpiler
 

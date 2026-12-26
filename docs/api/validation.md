@@ -136,8 +136,9 @@ A `run()` repairs at its pre-flight, into a copy of the circuit that only that
 run executes. The circuit the caller holds is unchanged, so a second run repairs
 again and reports again.
 
-Trace preservation has no cheap canonical repair, so `Repair::Attempt` throws
-`std::invalid_argument` naming the property it cannot repair. That throw does
+Trace preservation has no cheap canonical repair, and Hermiticity has none
+defined, so for these `Repair::Attempt` throws `std::invalid_argument` naming the
+property it cannot repair. That throw does
 not consult the response knob, because the response governs an operand that is
 still invalid and this is a mistake in the calling code: it asked for something
 that does not exist. A repair that quietly did nothing would be worse, returning
@@ -249,6 +250,10 @@ Trace preservation of a caller-supplied channel:
 - `DensityMatrix::apply_channel_superop`, in the superoperator form of the same
   condition: `Σ_ro S[(ro,ro),(ri,ci)] = δ_ri,ci`
 - `QuditDensityMatrix::apply_kraus_1qudit`, `apply_kraus_2qudit`
+
+Hermiticity of a caller-supplied matrix, `max |A - A†|`:
+
+- `linalg::eigh`
 
 A channel with no operators is NOT on this list, deliberately. It is rejected
 before any residual is measured, as a malformed argument rather than as invalid

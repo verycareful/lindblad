@@ -221,6 +221,17 @@ Includes:
 
 Deep dive: [docs/api/operators.md](api/operators.md)
 
+## Matrix Decompositions
+
+Namespace: `lindblad::linalg`
+
+Header: `include/lindblad/linalg.hpp`
+
+`svd`, `qr` and `eigh` of a dense real or complex matrix, each with a stated error
+bound.
+
+Deep dive: [docs/api/linalg.md](api/linalg.md)
+
 ## Transpiler
 
 Header: `include/lindblad/transpiler.hpp`

@@ -8,20 +8,27 @@
 // Commercial License Agreement with the Author.
 
 // 1.1.33.0 - decompositions of real and complex matrices: the real overloads of
-// the backend, in both storage orders.
+// the backend, in both storage orders, and the public lindblad::linalg functions
+// against the bounds their header states.
 
 #include <gtest/gtest.h>
 
 #include "lindblad/detail/eigen_backend.hpp"
+#include "lindblad/errors.hpp"
+#include "lindblad/linalg.hpp"
 #include "lindblad/types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <complex>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace lindblad;
@@ -124,4 +131,357 @@ TEST(V11330RealBackend, AnEmptyShapeIsReported) {
         EXPECT_FALSE(detail::svd_thin(&x, 0, 1, MatrixOrder::RowMajor, method, &x, &x, &x));
     EXPECT_FALSE(detail::qr_thin(&x, 1, 0, MatrixOrder::RowMajor, &x, &x));
     EXPECT_FALSE(detail::eigh(&x, 0, MatrixOrder::RowMajor, &x, &x));
+}
+
+// =============================================================================
+// lindblad::linalg
+// =============================================================================
+
+namespace {
+
+using Cplx = std::complex<double>;
+
+Cplx value(const Complex128& z) { return {z.real, z.imag}; }
+Cplx value(double x) { return {x, 0.0}; }
+
+// A phase of modulus 1 whose products are exact: 1, i, -1, -i for a complex
+// matrix and 1, -1 for a real one.
+template <typename Scalar>
+Scalar unit(int n) {
+    if constexpr (std::is_same_v<Scalar, double>) {
+        return n % 2 ? -1.0 : 1.0;
+    } else {
+        constexpr double re[] = {1, 0, -1, 0}, im[] = {0, 1, 0, -1};
+        return {re[n % 4], im[n % 4]};
+    }
+}
+
+template <typename Scalar>
+std::vector<Scalar> random_matrix(int rows, int cols, std::mt19937_64& rng) {
+    std::vector<Scalar> a(static_cast<std::size_t>(rows) * cols);
+    for (Scalar& x : a) {
+        if constexpr (std::is_same_v<Scalar, double>) {
+            x = next_symmetric(rng);
+        } else {
+            const double re = next_symmetric(rng);
+            const double im = next_symmetric(rng);
+            x = {re, im};
+        }
+    }
+    return a;
+}
+
+template <typename Scalar>
+std::vector<Scalar> random_hermitian(int n, std::mt19937_64& rng) {
+    std::vector<Scalar> a = random_matrix<Scalar>(n, n, rng);
+    for (int i = 0; i < n; ++i) {
+        if constexpr (!std::is_same_v<Scalar, double>) a[i * n + i].imag = 0.0;
+        for (int j = i + 1; j < n; ++j) {
+            if constexpr (std::is_same_v<Scalar, double>)
+                a[j * n + i] = a[i * n + j];
+            else
+                a[j * n + i] = a[i * n + j].conj();
+        }
+    }
+    return a;
+}
+
+template <typename Scalar>
+double frobenius(const std::vector<Scalar>& a) {
+    double sum = 0.0;
+    for (const Scalar& x : a) sum += std::norm(value(x));
+    return std::sqrt(sum);
+}
+
+// ‖A - X·diag(d)·Y†‖, all row-major: X is rows x k and Y is cols x k.
+template <typename Scalar>
+double residual(const std::vector<Scalar>& a, int rows, int cols,
+                const std::vector<Scalar>& x, const std::vector<double>& d,
+                const std::vector<Scalar>& y) {
+    const int k = static_cast<int>(d.size());
+    double sum = 0.0;
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < cols; ++j) {
+            Cplx e = value(a[i * cols + j]);
+            for (int l = 0; l < k; ++l)
+                e -= value(x[i * k + l]) * d[l] * std::conj(value(y[j * k + l]));
+            sum += std::norm(e);
+        }
+    }
+    return std::sqrt(sum);
+}
+
+// max |X†X - I| of an n x k row-major X.
+template <typename Scalar>
+double overlap_error(const std::vector<Scalar>& x, int n, int k) {
+    double worst = 0.0;
+    for (int p = 0; p < k; ++p) {
+        for (int q = 0; q < k; ++q) {
+            Cplx sum = (p == q) ? -1.0 : 0.0;
+            for (int i = 0; i < n; ++i)
+                sum += std::conj(value(x[i * k + p])) * value(x[i * k + q]);
+            worst = std::max(worst, std::abs(sum));
+        }
+    }
+    return worst;
+}
+
+const int kShapes[][2] = {{1, 1}, {4, 4}, {9, 27}, {27, 9}, {64, 64}};
+
+double bound(int rows, int cols) { return 64.0 * std::max(rows, cols) * kEps; }
+
+// 4 x 4 with orthonormal columns, every entry ±1/2: sums and products with it
+// are exact, so a matrix built from it has the spectrum it was given exactly.
+constexpr double kHalf[4][4] = {{0.5, 0.5, 0.5, 0.5},
+                                {0.5, -0.5, 0.5, -0.5},
+                                {0.5, 0.5, -0.5, -0.5},
+                                {0.5, -0.5, -0.5, 0.5}};
+
+// L·diag(d)·R†, with L and R the matrix above, their rows multiplied by exact
+// phases. With `same`, R = L and the result is Hermitian.
+template <typename Scalar>
+std::vector<Scalar> with_spectrum(const std::array<double, 4>& d, bool same) {
+    std::vector<Scalar> a(16);
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            double sum = 0.0;
+            for (int l = 0; l < 4; ++l) sum += kHalf[i][l] * d[l] * kHalf[j][l];
+            // The phase of row i of L times the conjugate of that of row j of R.
+            a[i * 4 + j] = unit<Scalar>(same ? i + 3 * j : i + 2 * j) * sum;
+        }
+    }
+    return a;
+}
+
+template <typename Scalar>
+class V11330Linalg : public ::testing::Test {};
+using Scalars = ::testing::Types<double, Complex128>;
+TYPED_TEST_SUITE(V11330Linalg, Scalars);
+
+// `call` throws InvalidArgument, and the message starts with `entry_point` and
+// contains `reason`.
+void expect_refused(const std::string& entry_point, const std::string& reason,
+                    const std::function<void()>& call) {
+    try {
+        call();
+        ADD_FAILURE() << entry_point << " accepted the operand";
+    } catch (const InvalidArgument& e) {
+        const std::string what = e.what();
+        EXPECT_EQ(what.rfind(entry_point, 0), 0u) << what;
+        EXPECT_NE(what.find(reason), std::string::npos) << what;
+    } catch (const std::exception& e) {
+        ADD_FAILURE() << entry_point << " threw another type: " << e.what();
+    }
+}
+
+}  // namespace
+
+TYPED_TEST(V11330Linalg, SvdHoldsItsBounds) {
+    std::mt19937_64 rng(kSeed);
+    for (const auto& [m, n] : kShapes) {
+        const auto a = random_matrix<TypeParam>(m, n, rng);
+        for (const SVDMethod method : kMethods) {
+            SCOPED_TRACE(std::string(to_string(method)) + " " + std::to_string(m) + "x" +
+                         std::to_string(n));
+            const auto f = linalg::svd(a, m, n, method);
+            const std::size_t k = std::min(m, n);
+            ASSERT_EQ(f.k, std::min(m, n));
+            ASSERT_EQ(f.U.size(), m * k);
+            ASSERT_EQ(f.S.size(), k);
+            ASSERT_EQ(f.V.size(), n * k);
+            EXPECT_LE(residual(a, m, n, f.U, f.S, f.V), bound(m, n) * frobenius(a));
+            EXPECT_LE(overlap_error(f.U, m, f.k), bound(m, n));
+            EXPECT_LE(overlap_error(f.V, n, f.k), bound(m, n));
+            EXPECT_TRUE(std::is_sorted(f.S.rbegin(), f.S.rend()));
+            EXPECT_GE(f.S.back(), 0.0);
+        }
+    }
+}
+
+TYPED_TEST(V11330Linalg, QrHoldsItsBounds) {
+    std::mt19937_64 rng(kSeed);
+    for (const auto& [m, n] : kShapes) {
+        SCOPED_TRACE(std::to_string(m) + "x" + std::to_string(n));
+        const auto a = random_matrix<TypeParam>(m, n, rng);
+        const auto f = linalg::qr(a, m, n);
+        const int k = std::min(m, n);
+        ASSERT_EQ(f.k, k);
+        ASSERT_EQ(f.Q.size(), static_cast<std::size_t>(m) * k);
+        ASSERT_EQ(f.R.size(), static_cast<std::size_t>(k) * n);
+        double sum = 0.0;
+        for (int i = 0; i < m; ++i) {
+            for (int j = 0; j < n; ++j) {
+                Cplx e = value(a[i * n + j]);
+                for (int l = 0; l < k; ++l) e -= value(f.Q[i * k + l]) * value(f.R[l * n + j]);
+                sum += std::norm(e);
+            }
+        }
+        EXPECT_LE(std::sqrt(sum), bound(m, n) * frobenius(a));
+        EXPECT_LE(overlap_error(f.Q, m, k), bound(m, n));
+        for (int i = 0; i < k; ++i)
+            for (int j = 0; j < i; ++j)
+                EXPECT_EQ(value(f.R[i * n + j]), Cplx(0.0)) << "R(" << i << ", " << j << ")";
+    }
+}
+
+TYPED_TEST(V11330Linalg, EighHoldsItsBounds) {
+    std::mt19937_64 rng(kSeed);
+    for (const int n : {1, 4, 27, 64}) {
+        SCOPED_TRACE(n);
+        const auto a = random_hermitian<TypeParam>(n, rng);
+        const auto f = linalg::eigh(a, n);
+        ASSERT_EQ(f.values.size(), static_cast<std::size_t>(n));
+        ASSERT_EQ(f.vectors.size(), static_cast<std::size_t>(n) * n);
+        EXPECT_LE(residual(a, n, n, f.vectors, f.values, f.vectors), bound(n, n) * frobenius(a));
+        EXPECT_LE(overlap_error(f.vectors, n, n), bound(n, n));
+        EXPECT_TRUE(std::is_sorted(f.values.begin(), f.values.end()));
+    }
+}
+
+// Two values that differ in the fourteenth digit, a zero, and a repeated value.
+TYPED_TEST(V11330Linalg, KnownSpectraComeBack) {
+    const double close = 1.0 - std::ldexp(1.0, -40);
+    for (const std::array<double, 4>& d : {std::array<double, 4>{1.0, close, 0.5, 0.0},
+                                           std::array<double, 4>{1.0, 1.0, 0.5, 0.5},
+                                           std::array<double, 4>{1.0, 1.0, 1.0, 1.0}}) {
+        const auto general = with_spectrum<TypeParam>(d, false);
+        for (const SVDMethod method : kMethods) {
+            const auto f = linalg::svd(general, 4, 4, method);
+            for (int i = 0; i < 4; ++i)
+                EXPECT_NEAR(f.S[i], d[i], bound(4, 4) * d[0]) << to_string(method) << " " << i;
+            EXPECT_LE(overlap_error(f.U, 4, 4), bound(4, 4)) << to_string(method);
+            EXPECT_LE(overlap_error(f.V, 4, 4), bound(4, 4)) << to_string(method);
+        }
+
+        // One negative value, so that the order is by value and not by size.
+        std::array<double, 4> signed_d = d;
+        signed_d[0] = -d[0];
+        const auto hermitian = with_spectrum<TypeParam>(signed_d, true);
+        const auto e = linalg::eigh(hermitian, 4);
+        std::sort(signed_d.begin(), signed_d.end());
+        for (int i = 0; i < 4; ++i)
+            EXPECT_NEAR(e.values[i], signed_d[i], bound(4, 4) * frobenius(hermitian)) << i;
+        EXPECT_LE(overlap_error(e.vectors, 4, 4), bound(4, 4));
+    }
+}
+
+// Orthonormal columns scaled by d have the singular values d, and rounding the
+// product moves each by a relative rounding only. Only SVDMethod::Jacobi
+// promises to return them that well. The scales are out of order because a
+// bidiagonalisation started on a small column mixes the large ones into it: with
+// them sorted, every method passes.
+TYPED_TEST(V11330Linalg, JacobiResolvesAGradedSpectrum) {
+    constexpr int n = 7;
+    const std::array<double, n> d = {1e-20, 1.0, 1e-30, 1e-5, 1e-25, 1e-10, 1e-15};
+    std::array<double, n> sorted = d;
+    std::sort(sorted.rbegin(), sorted.rend());
+
+    // Orthonormal to rounding, by Gram-Schmidt run twice in long double.
+    std::mt19937_64 rng(kSeed);
+    std::array<std::array<long double, n>, n> q;
+    for (auto& row : q)
+        for (auto& x : row) x = next_symmetric(rng);
+    for (int j = 0; j < n; ++j) {
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int p = 0; p < j; ++p) {
+                long double dot = 0;
+                for (int i = 0; i < n; ++i) dot += q[i][p] * q[i][j];
+                for (int i = 0; i < n; ++i) q[i][j] -= dot * q[i][p];
+            }
+        }
+        long double norm = 0;
+        for (int i = 0; i < n; ++i) norm += q[i][j] * q[i][j];
+        for (int i = 0; i < n; ++i) q[i][j] /= std::sqrt(norm);
+    }
+
+    for (const bool columns : {true, false}) {
+        std::vector<TypeParam> a(n * n);
+        for (int i = 0; i < n; ++i)
+            for (int l = 0; l < n; ++l)
+                a[columns ? i * n + l : l * n + i] =
+                    unit<TypeParam>(i) * static_cast<double>(q[i][l] * d[l]);
+        const auto f = linalg::svd(a, n, n, SVDMethod::Jacobi);
+        for (int i = 0; i < n; ++i)
+            EXPECT_NEAR(f.S[i], sorted[i], bound(n, n) * sorted[i])
+                << (columns ? "columns" : "rows") << " scaled, value " << i;
+    }
+}
+
+TYPED_TEST(V11330Linalg, AMatrixThatIsNotItsShapeIsRefused) {
+    const std::vector<TypeParam> six(6, TypeParam(1.0));
+    struct Shape { int rows, cols; const char* reason; };
+    for (const Shape& s : {Shape{2, 2, "4 entries"}, Shape{3, 3, "9 entries"},
+                           Shape{0, 6, "at least 1 x 1"}, Shape{-2, -3, "at least 1 x 1"}}) {
+        for (const SVDMethod method : kMethods)
+            expect_refused("linalg::svd", s.reason,
+                           [&] { (void)linalg::svd(six, s.rows, s.cols, method); });
+        expect_refused("linalg::qr", s.reason, [&] { (void)linalg::qr(six, s.rows, s.cols); });
+        if (s.rows == s.cols)
+            expect_refused("linalg::eigh", s.reason, [&] { (void)linalg::eigh(six, s.rows); });
+    }
+    expect_refused("linalg::eigh", "at least 1 x 1",
+                   [] { (void)linalg::eigh(std::vector<TypeParam>{}, 0); });
+}
+
+// Refused by position and before the validation options are read.
+TYPED_TEST(V11330Linalg, ANonFiniteEntryIsRefused) {
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity()}) {
+        std::vector<std::function<void(TypeParam&)>> places;
+        if constexpr (std::is_same_v<TypeParam, double>) {
+            places = {[bad](double& x) { x = bad; }};
+        } else {
+            places = {[bad](Complex128& z) { z.real = bad; }, [bad](Complex128& z) { z.imag = bad; }};
+        }
+        for (const auto& place : places) {
+            std::vector<TypeParam> a(9, TypeParam(1.0));
+            place(a[5]);
+            for (const SVDMethod method : kMethods)
+                expect_refused("linalg::svd", "(1, 2)", [&] { (void)linalg::svd(a, 3, 3, method); });
+            expect_refused("linalg::qr", "(1, 2)", [&] { (void)linalg::qr(a, 3, 3); });
+            for (const Validation policy : {Validation::Throw, Validation::Warn, Validation::Ignore})
+                expect_refused("linalg::eigh", "(1, 2)",
+                               [&] { (void)linalg::eigh(a, 3, {policy}); });
+        }
+    }
+}
+
+TYPED_TEST(V11330Linalg, EighAppliesTheValidationOptions) {
+    // Hermitian except for one entry above the diagonal.
+    std::mt19937_64 rng(kSeed);
+    const auto good = random_hermitian<TypeParam>(3, rng);
+    auto bad = good;
+    bad[1] = bad[1] + TypeParam(1e-6);
+
+    expect_refused("linalg::eigh", "not Hermitian", [&] { (void)linalg::eigh(bad, 3); });
+    for (const Validation policy : {Validation::Throw, Validation::Warn, Validation::Ignore})
+        expect_refused("linalg::eigh", "no repair", [&] {
+            (void)linalg::eigh(bad, 3, {policy, DEFAULT_PHYSICAL_ATOL, Repair::Attempt});
+        });
+
+    // What was accepted is the lower triangle, which is that of `good`.
+    const auto expected = linalg::eigh(good, 3);
+    EXPECT_EQ(linalg::eigh(bad, 3, {Validation::Throw, 1e-5}).values, expected.values);
+    EXPECT_EQ(linalg::eigh(bad, 3, {Validation::Ignore}).values, expected.values);
+
+    std::vector<std::string> warnings;
+    set_warning_handler([&](const std::string& m) { warnings.push_back(m); });
+    const auto warned = linalg::eigh(bad, 3, {Validation::Warn});
+    set_warning_handler({});
+    EXPECT_EQ(warned.values, expected.values);
+    ASSERT_EQ(warnings.size(), 1u);
+    EXPECT_NE(warnings[0].find("not Hermitian"), std::string::npos) << warnings[0];
+}
+
+// The same rule on the diagonal, which only a complex matrix can break.
+TEST(V11330LinalgComplex, EighRefusesAnImaginaryDiagonal) {
+    std::mt19937_64 rng(kSeed);
+    const auto good = random_hermitian<Complex128>(3, rng);
+    auto bad = good;
+    bad[4].imag = 0.25;
+    expect_refused("linalg::eigh", "not Hermitian", [&] { (void)linalg::eigh(bad, 3); });
+    const auto f = linalg::eigh(bad, 3, {Validation::Ignore});
+    const auto expected = linalg::eigh(good, 3);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(f.values[i], expected.values[i], bound(3, 3) * frobenius(good));
 }
