@@ -24,9 +24,11 @@
 // concern (SRP).
 
 #include "lindblad/transpiler.hpp"
+#include "lindblad/detail/eigen_backend.hpp"
 #include "lindblad/gates.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
 
+#include "../../quantum_info/joint_diagonalise.hpp"
 #include "../two_qubit_decompose.hpp"
 
 #include <Eigen/Dense>
@@ -442,10 +444,23 @@ static bool matrices_equal_up_to_phase(const Eigen::Matrix4cd& A,
     return (A - phase * B).norm() < tol;
 }
 
+// The unitary nearest to a 2x2, U·V† of its SVD. Returns false when the
+// factorisation fails, which a non-finite entry makes it do.
+static bool nearest_unitary_2x2(const Eigen::Matrix2cd& A, Eigen::Matrix2cd& out) {
+    Eigen::Matrix2cd U, V;
+    double S[2];
+    if (!detail::svd_thin(A.data(), 2, 2, detail::MatrixOrder::ColMajor,
+                          SVDMethod::EigenJacobi, U.data(), S, V.data()))
+        return false;
+    out = U * V.adjoint();
+    return true;
+}
+
 // Tensor-product split: W (4x4) = W1 ⊗ W0  (W1 = qubit-1/MSB, W0 = qubit-0/LSB)
-// W is promised to be a tensor product (up to numerical error).
-static void tensor_factor(const Eigen::Matrix4cd& W,
-                           Eigen::Matrix2cd& W0, Eigen::Matrix2cd& W1) {
+// W is promised to be a tensor product (up to numerical error). Returns false
+// when a factor could not be computed.
+static bool tensor_factor(const Eigen::Matrix4cd& W,
+                          Eigen::Matrix2cd& W0, Eigen::Matrix2cd& W1) {
     double norms[4] = {
         W.block<2,2>(0,0).norm(), W.block<2,2>(0,2).norm(),
         W.block<2,2>(2,0).norm(), W.block<2,2>(2,2).norm()
@@ -453,17 +468,15 @@ static void tensor_factor(const Eigen::Matrix4cd& W,
     int best = (int)(std::max_element(norms, norms + 4) - norms);
     int ri = (best >= 2) ? 2 : 0, ci = (best % 2) ? 2 : 0;
 
-    Eigen::JacobiSVD<Eigen::Matrix2cd, Eigen::ComputeFullU | Eigen::ComputeFullV>
-        svd0(W.block<2,2>(ri, ci));
-    W0 = svd0.matrixU() * svd0.matrixV().adjoint();
+    if (!nearest_unitary_2x2(W.block<2,2>(ri, ci), W0)) return false;
 
     Eigen::Matrix2cd W0inv = W0.adjoint();
+    Eigen::Matrix2cd scaled;
     for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 2; ++j)
-            W1(i, j) = (W0inv * W.block<2,2>(2 * i, 2 * j)).trace() / 2.0;
+            scaled(i, j) = (W0inv * W.block<2,2>(2 * i, 2 * j)).trace() / 2.0;
 
-    Eigen::JacobiSVD<Eigen::Matrix2cd, Eigen::ComputeFullU | Eigen::ComputeFullV> svd1(W1);
-    W1 = svd1.matrixU() * svd1.matrixV().adjoint();
+    return nearest_unitary_2x2(scaled, W1);
 }
 
 // Emit a single-qubit U3 gate, or nothing if the matrix is identity.
@@ -486,11 +499,8 @@ static void emit_1q(QuantumCircuit& circ, const Eigen::Matrix2cd& U2, int q) {
 // Write S = A + iB with A, B real symmetric. S is unitary here (S = Ud^T Ud
 // with Ud unitary, and S* S = Ud* Ud^T = (Ud Ud*)* = I), and expanding
 // S* S = I gives A B = B A. Commuting real symmetric matrices share a real
-// orthonormal eigenbasis, so ONE real orthogonal matrix diagonalises S:
-// diagonalise A, then inside each degenerate eigenvalue cluster of A
-// diagonalise B restricted to that cluster. Where both are degenerate on a
-// cluster, S restricted to it is a multiple of the identity and any
-// orthonormal basis of the cluster serves, so two levels suffice at 4x4.
+// orthonormal eigenbasis, so ONE real orthogonal matrix diagonalises S, and
+// joint_diagonalise_4x4 finds it from both parts at once.
 //
 // O^T O = I holds by construction. That is the point: it removes the
 // distinct-eigenvalue precondition that reading Takagi vectors off a Schur
@@ -498,31 +508,11 @@ static void emit_1q(QuantumCircuit& circ, const Eigen::Matrix2cd& U2, int q) {
 // precondition (CZ and CNOT, iSWAP, SWAP and the identity all repeat a Weyl
 // coordinate; only a generic unitary has three distinct ones).
 static Eigen::Matrix4d takagi_real_orthogonal(const Eigen::Matrix4cd& S) {
-    const Eigen::Matrix4d A = S.real();
-    const Eigen::Matrix4d B = S.imag();
-
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> es(A);
-    Eigen::Matrix4d O = es.eigenvectors();
-    const Eigen::Vector4d w = es.eigenvalues();  // ascending
-
-    // S unitary puts the eigenvalues of A in [-1, 1], so an absolute cluster
-    // tolerance is meaningful without scaling by the matrix norm.
-    constexpr double kClusterTol = 1e-9;
-
-    int start = 0;
-    for (int k = 1; k <= 4; ++k) {
-        if (k == 4 || std::abs(w(k) - w(start)) > kClusterTol) {
-            const int dim = k - start;
-            if (dim > 1) {
-                const Eigen::MatrixXd basis = O.block(0, start, 4, dim);
-                Eigen::MatrixXd blk = basis.transpose() * B * basis;
-                blk = 0.5 * (blk + blk.transpose());  // shed asymmetric round-off
-                Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es2(blk);
-                O.block(0, start, 4, dim) = basis * es2.eigenvectors();
-            }
-            start = k;
-        }
-    }
+    using RowMajor4d = Eigen::Matrix<double, 4, 4, Eigen::RowMajor>;
+    const RowMajor4d A = S.real();
+    const RowMajor4d B = S.imag();
+    RowMajor4d O;
+    detail::joint_diagonalise_4x4(A.data(), B.data(), O.data());
     return O;
 }
 
@@ -734,7 +724,7 @@ static QuantumCircuit kak_decompose(const Eigen::Matrix4cd& U4, int q0, int q1) 
         }
     } while (std::next_permutation(perm.begin(), perm.end()));
 
-    // Leaving the operand undecomposed beats guessing at it: run()'s
+    // Leaving the operand undecomposed beats guessing at it: the caller's
     // verification net then keeps the original block.
     if (!found) return QuantumCircuit(2);
 
@@ -766,8 +756,8 @@ static QuantumCircuit kak_decompose(const Eigen::Matrix4cd& U4, int q0, int q1) 
     Eigen::Matrix4cd V_phys = M * K_M * M.adjoint();  // V1 ⊗ V0 (post-rotation)
 
     Eigen::Matrix2cd W0, W1, V0, V1;
-    tensor_factor(W_phys, W0, W1);
-    tensor_factor(V_phys, V0, V1);
+    if (!tensor_factor(W_phys, W0, W1) || !tensor_factor(V_phys, V0, V1))
+        return QuantumCircuit(2);
 
     // The rotation-count ranking above picks the cheapest point the
     // square-root search can reach, which is not always the cheapest point
@@ -972,8 +962,12 @@ DAGCircuit ConsolidateBlocks::run(const DAGCircuit& dag, const TranspilationCont
             // comparison taken here judges a circuit that no longer exists by
             // the time it runs. The two-qubit count is stable across that
             // sweep, since CXCancellation matches only CX pairs and this pass
-            // emits RXX/RYY/RZZ. Total count therefore breaks ties only, where
-            // it cannot invert the decision.
+            // emits RXX/RYY/RZZ.
+            //
+            // A tie is declined. The block holds two-qubit gates only, so a
+            // replacement with as many of them is at best the same length, and
+            // accepting one of the same length would rewrite this pass's own
+            // output, moving its angles by a rounding on every run.
             const auto count_2q = [](const std::vector<Instruction>& v) {
                 int n = 0;
                 for (const auto& in : v)
@@ -982,10 +976,7 @@ DAGCircuit ConsolidateBlocks::run(const DAGCircuit& dag, const TranspilationCont
             };
             const int kak_2q = count_2q(kak_circ.instructions);
             const int block_2q = count_2q(block_insts);
-            const bool cheaper =
-                kak_2q < block_2q ||
-                (kak_2q == block_2q &&
-                 kak_circ.instructions.size() <= block_insts.size());
+            const bool cheaper = kak_2q < block_2q;
 
             if (exact && cheaper) {
                 for (const auto& ki : kak_circ.instructions) {
