@@ -16,6 +16,7 @@
 
 #include "lindblad/detail/eigen_backend.hpp"
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/svd_truncate.hpp"
 #include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -88,21 +90,149 @@ std::vector<Scalar> to_row_major(const std::vector<Scalar>& col_major, int rows,
     return out;
 }
 
+// The exponent that brings the largest entry of `a` into [1/2, 1), or 0 for a
+// matrix of zeros.
+template <typename Scalar>
+int scale_of(const std::vector<Scalar>& a) {
+    double largest = 0.0;
+    for (const Scalar& x : a) largest = std::max(largest, largest_part(x));
+    int exponent = 0;
+    std::frexp(largest, &exponent);
+    return exponent;
+}
+
+// row -= u·s·conj(v), entry by entry. Written on the parts, since the operators of
+// Complex128 are inline and may be linked from a file built with fast-math.
+void subtract_term(Complex128* row, const Complex128& u, double s, const Complex128* v,
+                   int cols) {
+    const double re = u.real * s, im = u.imag * s;
+    for (int j = 0; j < cols; ++j) {
+        row[j].real -= re * v[j].real + im * v[j].imag;
+        row[j].imag -= im * v[j].real - re * v[j].imag;
+    }
+}
+void subtract_term(double* row, double u, double s, const double* v, int cols) {
+    const double c = u * s;
+    for (int j = 0; j < cols; ++j) row[j] -= c * v[j];
+}
+double size_sq(const Complex128& z) { return z.real * z.real + z.imag * z.imag; }
+double size_sq(double x) { return x * x; }
+
+// One factorisation, U and V column-major as the backend writes them.
+template <typename Scalar>
+struct Factors {
+    std::vector<Scalar> U, V;
+    std::vector<double> S;
+};
+
+// Why the factors cannot be trusted, or empty when they are finite and rebuild `a`
+// to within 64·N·eps·‖a‖. Both sides are scaled by the same power of two, so no
+// square overflows or vanishes.
+template <typename Scalar>
+std::string defect(const std::vector<Scalar>& a, int rows, int cols,
+                   const Factors<Scalar>& f) {
+    constexpr double kSlack = 64.0;
+    const int k = std::min(rows, cols);
+    for (const double s : f.S)
+        if (!finite(s)) return "a singular value is not finite";
+    for (const auto* factor : {&f.U, &f.V})
+        for (const Scalar& x : *factor)
+            if (!finite(x)) return "a singular vector is not finite";
+
+    const int exponent = -scale_of(a);
+    double error_sq = 0.0, norm_sq = 0.0;
+    std::vector<Scalar> row(cols);
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < cols; ++j) {
+            row[j] = times_power(a[count(i, cols) + j], exponent);
+            norm_sq += size_sq(row[j]);
+        }
+        for (int l = 0; l < k; ++l)
+            subtract_term(row.data(), f.U[count(l, rows) + i],
+                          std::ldexp(f.S[l], exponent), f.V.data() + count(l, cols), cols);
+        for (const Scalar& x : row) error_sq += size_sq(x);
+    }
+    const double allowed = kSlack * std::max(rows, cols) *
+                           std::numeric_limits<double>::epsilon() * std::sqrt(norm_sq);
+    const double error = std::sqrt(error_sq);
+    if (error <= allowed) return {};
+    return "the factors miss the matrix by " + detail::format_residual(error / std::sqrt(norm_sq)) +
+           " of its norm, over the allowed " +
+           detail::format_residual(allowed / std::sqrt(norm_sq));
+}
+
+// What a kernel made of the matrix.
+enum class Outcome { Verified, Rejected, Nothing };
+
+// `why` receives the reason for anything but Verified.
+template <typename Scalar>
+Outcome factorise(const std::vector<Scalar>& a, int rows, int cols, SVDMethod method,
+                  Factors<Scalar>& f, std::string& why) {
+    const int k = std::min(rows, cols);
+    f.U.assign(count(rows, k), Scalar{});
+    f.V.assign(count(cols, k), Scalar{});
+    f.S.assign(k, 0.0);
+    if (!detail::svd_thin(backend(a), rows, cols, MatrixOrder::RowMajor, method,
+                          backend(f.U), f.S.data(), backend(f.V))) {
+        why = " produced nothing (the kernel declined the matrix)";
+        return Outcome::Nothing;
+    }
+    const std::string reason = defect(a, rows, cols, f);
+    if (reason.empty()) return Outcome::Verified;
+    why = " failed verification (" + reason + ")";
+    return Outcome::Rejected;
+}
+
+// The ladder of the MPS bond split (detail/svd_truncate.hpp) without its Gram rung.
 template <typename Result, typename Scalar>
-Result svd_of(const std::vector<Scalar>& a, int rows, int cols, SVDMethod method) {
+Result svd_of(const std::vector<Scalar>& a, int rows, int cols, SVDMethod method,
+              const SvdOptions& options) {
     constexpr const char* ctx = "linalg::svd";
     check_operand(a, rows, cols, ctx);
-    const int k = std::min(rows, cols);
-    std::vector<Scalar> U(count(rows, k)), V(count(cols, k));
+    detail::note_nondefault_svd_method(detail::SvdLayer::Linalg, method);
+    detail::note_nondefault_svd_policy(
+        detail::SvdLayer::Linalg,
+        {options.svd_rejection, /*accept_gram=*/false, options.svd_report});
+
+    const bool ignore = options.svd_rejection == SvdRejection::Ignore;
+    const auto report = [&](const std::string& text) {
+        if (options.svd_report == SvdReport::Warn)
+            emit_warning(std::string(ctx) + ": " + text);
+    };
+    const char* const kUnverified = "; returned as it is, unverified, under SvdRejection::Ignore";
+
+    Factors<Scalar> f;
+    std::string why;
+    SVDMethod used = method;
+    Outcome got = factorise(a, rows, cols, method, f, why);
+    if (got != Outcome::Verified) {
+        std::string trail = std::string("the ") + to_string(method) + " factorisation of a " +
+                            std::to_string(rows) + "x" + std::to_string(cols) + " matrix" + why;
+        if (options.svd_rejection == SvdRejection::Throw)
+            detail::raise<RuntimeFailure>(ctx, trail + " and svd_rejection is SvdRejection::Throw");
+        if (got == Outcome::Rejected && ignore) {
+            report(trail + kUnverified);
+        } else {
+            if (method != SVDMethod::Jacobi) {
+                report(trail + "; retrying with SVDMethod::Jacobi");
+                used = SVDMethod::Jacobi;
+                got = factorise(a, rows, cols, used, f, why);
+                trail += "; the Jacobi rescue" + why;
+            }
+            if (got == Outcome::Rejected && ignore)
+                report(trail + kUnverified);
+            else if (got != Outcome::Verified)
+                detail::raise<RuntimeFailure>(ctx, trail + "; no kernel is left to try");
+        }
+    }
+
     Result out;
-    out.S.resize(k);
-    if (!detail::svd_thin(backend(a), rows, cols, MatrixOrder::RowMajor, method,
-                          backend(U), out.S.data(), backend(V)))
-        detail::raise<RuntimeFailure>(ctx, std::string("SVDMethod::") + to_string(method) +
-                                               " did not factorise the matrix");
-    out.U = to_row_major(U, rows, k);
-    out.V = to_row_major(V, cols, k);
-    out.k = k;
+    out.k = std::min(rows, cols);
+    out.U = to_row_major(f.U, rows, out.k);
+    out.S = std::move(f.S);
+    out.V = to_row_major(f.V, cols, out.k);
+    out.method = used;
+    out.verified = got == Outcome::Verified;
     return out;
 }
 
@@ -114,10 +244,7 @@ Result qr_of(const std::vector<Scalar>& a, int rows, int cols) {
 
     // The kernel squares the entries, so it works on a copy whose largest entry is
     // in [1/2, 1). A power of two leaves Q as it is and scales R exactly.
-    double largest = 0.0;
-    for (const Scalar& x : a) largest = std::max(largest, largest_part(x));
-    int exponent = 0;
-    std::frexp(largest, &exponent);
+    const int exponent = scale_of(a);
     std::vector<Scalar> scaled(a);
     for (Scalar& x : scaled) x = times_power(x, -exponent);
 
@@ -157,11 +284,13 @@ Result eigh_of(const std::vector<Scalar>& a, int n, const ValidationOptions& val
 
 }  // namespace
 
-Svd svd(const std::vector<Complex128>& a, int rows, int cols, SVDMethod method) {
-    return svd_of<Svd>(a, rows, cols, method);
+Svd svd(const std::vector<Complex128>& a, int rows, int cols, SVDMethod method,
+        const SvdOptions& options) {
+    return svd_of<Svd>(a, rows, cols, method, options);
 }
-RealSvd svd(const std::vector<double>& a, int rows, int cols, SVDMethod method) {
-    return svd_of<RealSvd>(a, rows, cols, method);
+RealSvd svd(const std::vector<double>& a, int rows, int cols, SVDMethod method,
+            const SvdOptions& options) {
+    return svd_of<RealSvd>(a, rows, cols, method, options);
 }
 
 Qr qr(const std::vector<Complex128>& a, int rows, int cols) {

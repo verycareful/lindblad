@@ -17,7 +17,6 @@
 #include <Eigen/Core>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -50,31 +49,6 @@ using RowMajorC = Eigen::Matrix<std::complex<double>, Eigen::Dynamic,
                                 Eigen::Dynamic, Eigen::RowMajor>;
 using ColMajorC = Eigen::Matrix<std::complex<double>, Eigen::Dynamic,
                                 Eigen::Dynamic, Eigen::ColMajor>;
-
-// One-time note when either Jacobi kernel is selected on the qudit MPS. The
-// latch is per layer, so this fires even when a qubit MPS in the same process
-// has already noted its own selection. The cost figures are the qubit layer's.
-static void warn_jacobi_slower_once_qudit(SVDMethod m) {
-    static std::atomic<bool> warned{false};
-    if (warned.exchange(true)) return;
-    emit_warning(
-        std::string("note: SVDMethod::") + to_string(m) +
-        " selected for the qudit MPS. BDC is the default (autonne divide and conquer) "
-        "and is faster as the block grows and the spectrum "
-        "decays: measured on a 128x128 decaying spectrum, 2.7x over Jacobi "
-        "and 19x over EigenJacobi. Jacobi resolves the tail of a "
-        "graded spectrum with relative accuracy, which is why it remains "
-        "selectable; select it for that, not for speed.");
-}
-
-// The one other kernel that is not the default; see the qubit layer's note.
-static void note_eigen_bdc_once_qudit() {
-    static std::atomic<bool> noted{false};
-    if (noted.exchange(true)) return;
-    emit_warning("note: SVDMethod::EigenBDC selected for the qudit MPS, not the "
-                 "default (BDC): Eigen's divide and conquer runs every bond split. "
-                 "Be alert to it.");
-}
 
 // =============================================================================
 // MPSSiteTensor
@@ -173,9 +147,7 @@ size_t QuditMPS::ipow(size_t base, int exp) noexcept {
 detail::SvdTruncation QuditMPS::truncate_block(const detail::DenseMatrix& M,
                                                const char* ctx,
                                                detail::FidelityLedger& ledger) {
-    if (svd_method == SVDMethod::Jacobi || svd_method == SVDMethod::EigenJacobi)
-        warn_jacobi_slower_once_qudit(svd_method);
-    if (svd_method == SVDMethod::EigenBDC) note_eigen_bdc_once_qudit();
+    detail::note_nondefault_svd_method(detail::SvdLayer::Qudit, svd_method);
     const detail::SvdPolicy policy{svd_rejection, svd_accept_gram, svd_report};
     detail::note_nondefault_svd_policy(detail::SvdLayer::Qudit, policy);
     // Bracketing the whole ladder, rescue included, as the qubit layer does.

@@ -2,8 +2,8 @@
 
 What a gate does, read from its matrix: how entangling a two-qubit gate is and how
 to build it from one-qubit gates and an interaction, how a gate on any number of
-qubits moves the Pauli strings, and random gates to try things on. Everything here
-is computed under strict floating point, and each function states the error it can
+qubits moves the Pauli strings, and random gates to try things on. The analysis is
+computed under strict floating point, and each function states the error it can
 carry.
 
 ## Header

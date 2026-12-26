@@ -520,28 +520,73 @@ SvdTruncation svd_truncate_verified(const Complex128* data, int rows, int cols,
     return run_ladder(mat, rows, cols, max_bond_dim, cutoff, method, policy, ctx);
 }
 
+namespace {
+
+constexpr int kSvdLayers = 3;
+
+const char* layer_name(SvdLayer layer) {
+    switch (layer) {
+        case SvdLayer::Qubit: return "the qubit MPS";
+        case SvdLayer::Qudit: return "the qudit MPS";
+        case SvdLayer::Linalg: break;
+    }
+    return "linalg::svd";
+}
+
+}  // namespace
+
+void note_nondefault_svd_method(SvdLayer layer, SVDMethod method) {
+    // One latch per layer, so a kernel selected in one is reported even when
+    // another layer of the same process has noted its own.
+    static std::atomic<bool> jacobi_noted[kSvdLayers] = {};
+    static std::atomic<bool> eigen_bdc_noted[kSvdLayers] = {};
+    const int l = static_cast<int>(layer);
+    const std::string selected = std::string("note: SVDMethod::") + to_string(method) +
+                                 " selected for " + layer_name(layer);
+    if (method == SVDMethod::Jacobi || method == SVDMethod::EigenJacobi) {
+        // Both are correct, and both are the slower algorithm as the block grows.
+        if (jacobi_noted[l].exchange(true)) return;
+        emit_warning(selected +
+                     ". BDC is the default (autonne divide and conquer) "
+                     "and is faster as the block grows and the spectrum "
+                     "decays: measured on a 128x128 decaying spectrum, 2.7x over Jacobi "
+                     "and 19x over EigenJacobi. Jacobi resolves the tail of a "
+                     "graded spectrum with relative accuracy, which is why it remains "
+                     "selectable; select it for that, not for speed.");
+    } else if (method == SVDMethod::EigenBDC) {
+        if (eigen_bdc_noted[l].exchange(true)) return;
+        emit_warning(selected + ", not the default (BDC): Eigen's divide and conquer " +
+                     (layer == SvdLayer::Linalg ? "factorises the matrix"
+                                                : "runs every bond split") +
+                     ". Be alert to it.");
+    }
+}
+
 void note_nondefault_svd_policy(SvdLayer layer, const SvdPolicy& policy) {
     // One flag per layer and per setting, so each note is emitted once in the
     // process whichever thread splits first.
     enum Setting { Throw, Ignore, AcceptGram, Silent, SettingCount };
-    static std::atomic<bool> noted[2][SettingCount] = {};
-    const int l = layer == SvdLayer::Qubit ? 0 : 1;
-    const char* name = layer == SvdLayer::Qubit ? "the qubit MPS" : "the qudit MPS";
-    const auto once = [&](Setting setting, const char* text) {
+    static std::atomic<bool> noted[kSvdLayers][SettingCount] = {};
+    const int l = static_cast<int>(layer);
+    const bool chain = layer != SvdLayer::Linalg;
+    const auto once = [&](Setting setting, const std::string& text) {
         if (!noted[l][setting].exchange(true)) {
-            emit_warning(std::string("note: ") + name + " has " + text);
+            emit_warning(std::string("note: ") + layer_name(layer) + " has " + text);
         }
     };
     if (policy.rejection == SvdRejection::Throw) {
-        once(Throw, "svd_rejection = SvdRejection::Throw, not the default (Fix): a "
-                    "factorisation that fails verification ends the run instead of "
-                    "being repaired. Be alert to it.");
+        once(Throw, std::string("svd_rejection = SvdRejection::Throw, not the default (Fix): a "
+                                "factorisation that fails verification ") +
+                        (chain ? "ends the run" : "throws") +
+                        " instead of being repaired. Be alert to it.");
     }
     if (policy.rejection == SvdRejection::Ignore) {
-        once(Ignore, "svd_rejection = SvdRejection::Ignore, not the default (Fix): a "
-                     "factorisation that fails verification is used as it is, so the "
-                     "state can be wrong with nothing further to say so. Be alert to "
-                     "the results.");
+        once(Ignore, std::string("svd_rejection = SvdRejection::Ignore, not the default (Fix): a "
+                                 "factorisation that fails verification is ") +
+                         (chain ? "used as it is, so the state can be wrong with nothing "
+                                  "further to say so"
+                                : "returned as it is, and only its `verified` field says so") +
+                         ". Be alert to the results.");
     }
     if (policy.accept_gram) {
         once(AcceptGram, "svd_accept_gram on, not the default: the ladder may end on "
@@ -549,9 +594,11 @@ void note_nondefault_svd_policy(SvdLayer layer, const SvdPolicy& policy) {
                          "validity floor. Be alert to floor_rejected_weight().");
     }
     if (policy.report == SvdReport::Silent) {
-        once(Silent, "svd_report = SvdReport::Silent, not the default (Warn): repaired "
-                     "and unverified factorisations are counted but not reported. Be "
-                     "alert to the counters.");
+        once(Silent, std::string("svd_report = SvdReport::Silent, not the default (Warn): repaired "
+                                 "and unverified factorisations are ") +
+                         (chain ? "counted but not reported. Be alert to the counters."
+                                : "not reported. Be alert to the result's `method` and "
+                                  "`verified` fields."));
     }
 }
 

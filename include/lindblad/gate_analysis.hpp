@@ -23,8 +23,9 @@
 // =============================================================================
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
 // invariants. For a gate on any number of qubits: its Pauli transfer matrix. And
-// random gates to try them on. All of it is computed under strict floating point
-// with no contraction, so the error bounds below hold in every build.
+// random gates to try them on. The analysis is computed under strict floating point
+// with no contraction, so the error bounds below hold in every build. The random
+// gates come from linalg::qr, whose last digits can differ between builds.
 //
 // A local gate is a one-qubit gate on each qubit. Two gates that differ only by
 // local gates before and after, and by a global phase, have the same Weyl

@@ -2,8 +2,7 @@
 
 Singular value, QR and Hermitian eigenvalue decompositions of a dense matrix you
 supply, real or complex. They run on the same kernels as the matrix product state
-simulators, compiled under strict floating point, and each one states the error
-it can carry.
+simulators, and each one states the error it can carry.
 
 ## Header
 
@@ -28,34 +27,69 @@ matrix gives real factors, in the `Real` result types.
 
 In all of them, `k` is min(rows, cols).
 
-`Svd` and `RealSvd`, with $A = U \, \mathrm{diag}(S) \, V^\dagger$:
+### `Svd` and `RealSvd`
+
+With $A = U \, \mathrm{diag}(S) \, V^\dagger$:
 
 - `U`: rows x k, orthonormal columns
 - `S`: k singular values, descending, none negative
 - `V`: cols x k, orthonormal columns. This is $V$ itself, not $V^\dagger$, which
   is what NumPy returns
 - `k`
+- `method`: the `SVDMethod` that produced the factors: the one you asked for, or
+  `Jacobi` after a repair
+- `verified`: false only under `SvdRejection::Ignore`, for factors that failed the
+  check
 
-`Qr` and `RealQr`, with $A = Q R$:
+### `Qr` and `RealQr`
+
+With $A = Q R$:
 
 - `Q`: rows x k, orthonormal columns
 - `R`: k x cols, exactly zero below the diagonal. The diagonal can be negative or
   zero
 - `k`
 
-`Eigh` and `RealEigh`, with $A = W \, \mathrm{diag}(\lambda) \, W^\dagger$:
+### `Eigh` and `RealEigh`
+
+With $A = W \, \mathrm{diag}(\lambda) \, W^\dagger$:
 
 - `values`: n eigenvalues, ascending
 - `vectors`: $W$, n x n. Column i belongs to `values[i]`
 
+## Options
+
+### `SvdOptions`
+
+What a factorisation that fails its check gets. The names, defaults and meaning are
+those of the MPS simulators (see [simulators.md](simulators.md)).
+
+- `svd_rejection` (default `SvdRejection::Fix`):
+  - `Fix` retries with autonne's `Jacobi` and checks the result. It throws
+    `RuntimeFailure` when that fails too, or when `Jacobi` was the method that
+    failed. The simulators' last resort, the Gram route, is not offered here,
+    because it loses small singular values
+  - `Throw` throws `RuntimeFailure` at the first failure
+  - `Ignore` returns the factors as they are, with `verified` false. A method that
+    produced nothing leaves nothing to return, so that case continues as `Fix` does
+- `svd_report` (default `SvdReport::Warn`): whether a repair, or a result returned
+  unverified, is reported on the warning channel. `Silent` reports neither, and
+  `method` and `verified` still tell
+
 ## Methods
 
-### `svd(a, rows, cols, method)`
+### `svd(a, rows, cols, method = SVDMethod::BDC, options = {})`
 
 - `a`: rows x cols entries
 - `rows`, `cols`: the shape, each at least 1
-- `method`: the `SVDMethod`, which has no default here because the methods differ
-  in what they get right
+- `method`: the `SVDMethod`. The default is that of the simulators
+- `options`: see `SvdOptions`
+
+Every result is checked before it is returned: the factors are finite and rebuild
+`a` to within 64 N ε times its Frobenius norm. The check adds about a fifth to the
+time of `BDC`.
+
+The methods differ in what they get right:
 
 | Method | Error of a singular value | Stated by |
 |---|---|---|
@@ -71,7 +105,14 @@ evidence and not a proof.
 
 Choose `Jacobi` when small singular values matter: on a spectrum from 1 to 1e-30
 it returns each one correctly, while under the other bounds everything below
-about 1e-14 can be noise. Choose `BDC` for a large matrix where they do not.
+about 1e-14 can be noise. `BDC` is the choice for a large matrix where they do not.
+
+`EigenBDC` can fail the check on a matrix with many equal or zero singular values. It
+did on 2 of 1060 such matrices, and the other three on none.
+
+`Jacobi`, `EigenJacobi` and `EigenBDC` are each noted on the warning channel when
+chosen, once per process, as are options other than the defaults. The two Jacobi
+methods share one note.
 
 For all four, the factors rebuild `a` to within 64 N ε times its Frobenius norm,
 and the columns of `U` and of `V` are orthonormal to 64 N ε.
@@ -112,11 +153,17 @@ absolute, so an eigenvalue far below the largest may have no correct digit.
   its row and column
 - in `eigh`, a matrix that is not Hermitian, under the default options
 
-`RuntimeFailure` if a kernel does not converge, or if an entry of `R` would be too large
+`RuntimeFailure` if no permitted SVD method passes its check, if `eigh` does not
+converge, or if an entry of `R` would be too large
 for a `double`.
 
 ## Things to know
 
+- The last digits of a result can differ between builds for the methods that run on
+  Eigen: `EigenBDC`, `EigenJacobi`, `qr` and `eigh`. They use fused multiply-add
+  where the processor has it, and can share code with parts of the library compiled
+  with fast-math. For `EigenBDC` on a complex matrix they can also depend on what else
+  the program links. `BDC` and `Jacobi` are compiled strictly and share nothing.
 - The vectors of a repeated singular value or eigenvalue are one orthonormal
   basis among many. Two methods return different ones, and both are right.
 - The sign or phase of each vector is not normalised.
@@ -134,7 +181,7 @@ int main() {
 
     // A real 2 x 3 matrix, row by row.
     const std::vector<double> a = {3, 1, 1, -1, 3, 1};
-    const linalg::RealSvd f = linalg::svd(a, 2, 3, SVDMethod::Jacobi);
+    const linalg::RealSvd f = linalg::svd(a, 2, 3);
     std::cout << f.S[0] << " " << f.S[1] << "\n";  // 3.4641 3.16228
 
     // The spectrum of Z on qubit 0 plus X on qubit 1.

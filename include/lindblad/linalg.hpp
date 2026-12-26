@@ -18,9 +18,15 @@
 // linalg - dense matrix decompositions
 // =============================================================================
 // Singular value, QR and Hermitian eigenvalue decompositions of a caller's own
-// matrix, real or complex. They run on the kernels the simulators use, compiled
-// under strict floating point with no contraction, so the error bounds below
-// hold in every build.
+// matrix, real or complex, on the kernels the simulators use.
+//
+// The autonne kernels (SVDMethod::BDC and Jacobi) are compiled under strict
+// floating point with no contraction. The Eigen ones (EigenBDC, EigenJacobi, qr and
+// eigh) are compiled strict too, but use fused multiply-add where the processor has
+// it, and the linker may take part of them from code compiled with fast-math. Their
+// last digits can therefore differ between builds, and for EigenBDC on a complex
+// matrix with what else the program links. Every svd is checked against its bound
+// before it is returned.
 //
 // Every matrix is row-major, input and output: entry (i, j) of an r x c matrix
 // is element i·c + j. A real matrix gives real factors.
@@ -29,7 +35,7 @@
 //   - a shape below 1 x 1
 //   - data whose size is not the product of its shape
 //   - an entry that is NaN or infinite, whatever the validation options say
-// RuntimeFailure when a kernel does not converge. No result is ever empty.
+// RuntimeFailure when a kernel fails and nothing repairs it. No result is ever empty.
 //
 // Bounds are written with N = max(rows, cols), eps = 2^-52 and ‖A‖ the Frobenius
 // norm. 'Promised' is a bound the kernel's own authors state. 'Tested' is one
@@ -49,12 +55,18 @@ struct Svd {
     std::vector<double> S;      // k values, descending, none negative
     std::vector<Complex128> V;  // cols x k, orthonormal columns
     int k = 0;
+    // The kernel that produced it: the one asked for, or Jacobi after a repair.
+    SVDMethod method = SVDMethod::BDC;
+    // false only under SvdRejection::Ignore, for factors that failed the check.
+    bool verified = true;
 };
 
 // A = U·diag(S)·Vᵀ, thin.
 struct RealSvd {
     std::vector<double> U, S, V;  // shaped as in Svd
     int k = 0;
+    SVDMethod method = SVDMethod::BDC;
+    bool verified = true;
 };
 
 // A = Q·R, thin.
@@ -80,12 +92,30 @@ struct RealEigh {
 };
 
 // -----------------------------------------------------------------------------
+// SvdOptions - what a factorisation that fails its check gets
+// -----------------------------------------------------------------------------
+// The settings of the MPS simulators, with the same names, defaults and meaning
+// (SvdRejection and SvdReport in types.hpp).
+//
+//   Fix     retries with autonne's Jacobi and checks that. RuntimeFailure when it
+//           fails too, or when Jacobi was the kernel that failed. There is no Gram
+//           route here, since it loses small singular values.
+//   Throw   RuntimeFailure at the first failure.
+//   Ignore  returns the factors as they are, with `verified` false. A kernel that
+//           produced nothing leaves nothing to return, so that case goes on to
+//           Jacobi as under Fix.
+struct SvdOptions {
+    SvdRejection svd_rejection = SvdRejection::Fix;
+    SvdReport svd_report = SvdReport::Warn;
+};
+
+// -----------------------------------------------------------------------------
 // svd
 // -----------------------------------------------------------------------------
 //   a          = rows x cols entries
 //   rows, cols = the shape, each at least 1
-//   method     = the kernel. It has no default, because the kernels differ in
-//                what they get right:
+//   method     = the kernel. The default is that of the simulators, BDC. The
+//                kernels differ in what they get right:
 //
 //   Jacobi       Promised: small singular values are as accurate, relatively,
 //                as large ones when the matrix is a well-conditioned one with
@@ -96,16 +126,25 @@ struct RealEigh {
 //                the largest may have no correct digit. The fastest on large
 //                matrices.
 //   EigenJacobi  Tested: |s - s_true| <= 64·N·eps·s_max. Nothing promised.
-//   EigenBDC     Tested: the same. Nothing promised.
+//   EigenBDC     Tested: the same, on matrices of full rank. Nothing promised, and
+//                it can fail the check below on a matrix with many equal or zero
+//                singular values.
 //
-// Tested for all four: ‖A - U·diag(S)·V†‖ <= 64·N·eps·‖A‖, and U†U and V†V are
-// the identity to 64·N·eps in every entry. For the first two it is promised as
-// well.
+//   options    = see SvdOptions
+//
+// Checked on every call: the factors are finite and
+// ‖A - U·diag(S)·V†‖ <= 64·N·eps·‖A‖. Tested as well: U†U and V†V are the identity
+// to 64·N·eps in every entry. For the first two kernels both are promised.
+//
+// A kernel other than BDC, and an option other than its default, is noted once per
+// process on the warning channel.
 //
 // The singular vectors of a repeated singular value are one orthonormal basis
 // of their space among many, and the methods choose different ones.
-Svd svd(const std::vector<Complex128>& a, int rows, int cols, SVDMethod method);
-RealSvd svd(const std::vector<double>& a, int rows, int cols, SVDMethod method);
+Svd svd(const std::vector<Complex128>& a, int rows, int cols,
+        SVDMethod method = SVDMethod::BDC, const SvdOptions& options = {});
+RealSvd svd(const std::vector<double>& a, int rows, int cols,
+            SVDMethod method = SVDMethod::BDC, const SvdOptions& options = {});
 
 // -----------------------------------------------------------------------------
 // qr

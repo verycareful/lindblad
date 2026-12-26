@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(lindblad VERSION 1.1.32.3 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.32.3.11")
+set(LINDBLAD_VERSION_LABEL "1.1.32.3.12")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -186,9 +186,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
     # factorisation is accepted. Releasing either would remove the instrument
     # rather than the thing being measured.
     #
-    # Contraction is off in the first as well: a factorisation on a degenerate
-    # spectrum then does not depend on whether the target has FMA, as for the
-    # autonne kernels below.
+    # Contraction is off in the first as well, as for the autonne kernels below.
+    # That covers what the compiler would fuse; Eigen's own vector code asks for
+    # FMA by intrinsic wherever the target has it.
     set_source_files_properties(src/eigen_backend.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
     set_source_files_properties(src/svd_verify.cpp PROPERTIES
