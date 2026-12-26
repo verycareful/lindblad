@@ -60,6 +60,13 @@ static Eigen::MatrixXcd to_eigen(const Operator& op, const char* ctx) {
     return M;
 }
 
+// The qubits to trace out must exist, and each be named once: the kept width is
+// n_qubits less their number, and every one is shifted by.
+static void check_traced_out(const std::vector<int>& qubits, int n_qubits, const char* ctx) {
+    detail::check_qubits(qubits, n_qubits, ctx);
+    detail::check_all_distinct(qubits, ctx);
+}
+
 // Matrix square root of a positive semidefinite Hermitian matrix via eigendecomposition
 // sqrt(A) = V * diag(sqrt(eigenvalues)) * V†
 static Eigen::MatrixXcd matrix_sqrt(const Eigen::MatrixXcd& A) {
@@ -175,6 +182,7 @@ double entropy(const DensityMatrix& rho, double base) {
 // =============================================================================
 
 double entanglement_entropy(const Statevector& sv, const std::vector<int>& subsystem) {
+    check_traced_out(subsystem, sv.n_qubits, "QuantumInfo::entanglement_entropy");
     auto rho_reduced = partial_trace(sv, subsystem);
     return entropy(rho_reduced, 2.0);
 }
@@ -236,7 +244,9 @@ double concurrence(const DensityMatrix& rho) {
 // =============================================================================
 
 DensityMatrix partial_trace(const DensityMatrix& rho, const std::vector<int>& trace_out_qubits) {
-    detail::check_density_matrix(rho.n_qubits, rho.dim, rho.data.size(), "QuantumInfo::partial_trace");
+    constexpr const char* ctx = "QuantumInfo::partial_trace";
+    detail::check_density_matrix(rho.n_qubits, rho.dim, rho.data.size(), ctx);
+    check_traced_out(trace_out_qubits, rho.n_qubits, ctx);
     int nq = rho.n_qubits;
     int nt = static_cast<int>(trace_out_qubits.size());
     int nk = nq - nt;
@@ -297,6 +307,7 @@ DensityMatrix partial_trace(const DensityMatrix& rho, const std::vector<int>& tr
 }
 
 DensityMatrix partial_trace(const Statevector& sv, const std::vector<int>& trace_out_qubits) {
+    check_traced_out(trace_out_qubits, sv.n_qubits, "QuantumInfo::partial_trace");
     // Accumulate the reduced matrix directly from the amplitudes:
     //   rho_red[i, j] = sum_t psi[full(i,t)] * conj(psi[full(j,t)])
     // O(4^nk * 2^nt) work with O(4^nk) memory, instead of materialising the

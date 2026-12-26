@@ -18,6 +18,8 @@
 #include "lindblad/observation.hpp"
 #include "lindblad/operators.hpp"
 #include "lindblad/simulators/density_matrix_sim.hpp"
+#include "lindblad/simulators/statevector_sim.hpp"
+#include "lindblad/statevector.hpp"
 #include "lindblad/types.hpp"
 #include "lindblad/validation.hpp"
 
@@ -158,6 +160,39 @@ TEST(V11331DensityMatrix, ARunDoesNotStartFromAWrongShape) {
     one.data.assign(16, Complex128(0, 0));
     one(1, 1) = Complex128(1, 0);
     EXPECT_EQ(run_from(one)(3, 3).real, 1.0);
+}
+
+// The qubits differ from each other in the state, so tracing out the wrong one shows.
+TEST(V11331DensityMatrix, PartialTraceRefusesBadQubits) {
+    QuantumCircuit qc(3);
+    qc.x(1);
+    const Statevector sv = StatevectorSimulator().run(qc, 0, 0).final_state;
+    const DensityMatrix rho = DensityMatrix::from_statevector(sv);
+    const std::vector<std::pair<std::string, std::function<void(const std::vector<int>&)>>> calls = {
+        {"QuantumInfo::partial_trace", [&](const std::vector<int>& q) { QuantumInfo::partial_trace(rho, q); }},
+        {"QuantumInfo::partial_trace", [&](const std::vector<int>& q) { QuantumInfo::partial_trace(sv, q); }},
+        {"QuantumInfo::entanglement_entropy",
+         [&](const std::vector<int>& q) { QuantumInfo::entanglement_entropy(sv, q); }},
+    };
+    for (const auto& entry : calls) {
+        const auto& call = entry.second;
+        for (const std::vector<int>& twice : {std::vector<int>{0, 0}, {1, 2, 1}, {0, 1, 2, 0}})
+            expect_refused(entry.first, [&] { call(twice); });
+        for (const int q : {-1, 3, 5, 64}) {
+            SCOPED_TRACE(entry.first + ", qubit " + std::to_string(q));
+            try {
+                call({0, q});
+                ADD_FAILURE() << "accepted";
+            } catch (const OutOfRange& e) {
+                EXPECT_EQ(std::string(e.what()).rfind(entry.first + ":", 0), 0u) << e.what();
+            }
+        }
+        EXPECT_NO_THROW(call({}));
+        EXPECT_NO_THROW(call({2, 0, 1}));
+    }
+    // Qubits 0 and 2 left: both 0. Qubit 1 left: 1.
+    EXPECT_EQ(QuantumInfo::partial_trace(rho, {1})(0, 0).real, 1.0);
+    EXPECT_EQ(QuantumInfo::partial_trace(sv, {2, 0})(1, 1).real, 1.0);
 }
 
 // A guard: bad values in a matrix of the right size are an answer, not an error.

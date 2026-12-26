@@ -182,7 +182,9 @@ Important behaviors (from the implementation):
   `lindblad::InvalidArgument` for operators of different widths, or whose data
   does not match their width
 - `concurrence` throws if `rho.n_qubits != 2`
-- `partial_trace` takes the set of qubits to **trace out**; the complement defines the output subsystem
+- `partial_trace` takes the set of qubits to **trace out**; the complement defines the output subsystem.
+  A qubit that does not exist throws `lindblad::OutOfRange`, one named twice
+  `lindblad::InvalidArgument`. `entanglement_entropy` checks its `subsystem` the same way
 
 ## Example
 

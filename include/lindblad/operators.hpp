@@ -178,10 +178,14 @@ namespace QuantumInfo {
     // "A simple formula for the average gate fidelity of a quantum dynamical operation".
     double average_gate_fidelity(const Operator& channel, const Operator& target);
     double entropy(const DensityMatrix& rho, double base = 2.0);
+
+    // Both functions below name the qubits to trace out, in any order. A qubit that
+    // does not exist throws OutOfRange, one named twice InvalidArgument.
     double entanglement_entropy(const Statevector& sv, const std::vector<int>& subsystem);
-    double concurrence(const DensityMatrix& rho);
     DensityMatrix partial_trace(const DensityMatrix& rho, const std::vector<int>& qargs);
     DensityMatrix partial_trace(const Statevector& sv, const std::vector<int>& qargs);
+
+    double concurrence(const DensityMatrix& rho);
 
     std::vector<double> pauli_expectation_values(
         const Statevector& sv,
