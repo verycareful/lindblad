@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(lindblad VERSION 1.1.33.0 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.33.0.7")
+set(LINDBLAD_VERSION_LABEL "1.1.33.0.8")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -215,6 +215,16 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
         src/quantum_info/joint_diagonalise.cpp
         src/quantum_info/kak.cpp
         PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+
+    # Clang 18's SLP vectoriser, on a Zen 4 target, breaks kak_core: the matrix
+    # rebuilt from its factors does not match and ordinary gates are refused
+    # (issue #178). Clang 20 and later compile it correctly.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+       AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18
+       AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19)
+        set_property(SOURCE src/quantum_info/kak.cpp APPEND PROPERTY
+            COMPILE_OPTIONS "-fno-slp-vectorize")
+    endif()
 endif()
 
 # Third-party hygiene for the vendored NLopt build:
