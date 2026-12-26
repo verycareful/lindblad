@@ -468,40 +468,43 @@ TYPED_TEST(V11331LinalgSweeps, JacobiKeepsSmallValues) {
 // qr
 // =============================================================================
 
+// What qr promises, for a matrix of size about 2^e.
+template <typename Scalar>
+void check_qr(const std::vector<Scalar>& a, int rows, int cols, int e) {
+    const auto f = unless_it_fails([&] { return linalg::qr(a, rows, cols); });
+    if (std::abs(e) <= kNormal) {
+        EXPECT_TRUE(f.has_value());
+    }
+    if (!f) return;
+    ASSERT_TRUE(all_finite(f->Q) && all_finite(f->R));
+    const std::vector<Cx> want = at_unit_scale(a, e), q = widened(f->Q),
+                          r = at_unit_scale(f->R, e);
+    std::vector<Cx> got(want.size());
+    for (int i = 0; i < rows; ++i)
+        for (int l = 0; l < f->k; ++l)
+            for (int j = 0; j < cols; ++j)
+                got[i * cols + j] = got[i * cols + j] + q[i * f->k + l] * r[l * cols + j];
+    // An R of subnormal numbers is off by one denorm_min an operation.
+    const double tiny = std::ldexp(kDenorm, -e) * rows * cols * f->k;
+    EXPECT_LE(distance(want, got), bound(rows, cols) * frobenius(want) + tiny);
+    EXPECT_LE(overlap_error(f->Q, rows, f->k), bound(rows, cols));
+    for (int i = 0; i < f->k; ++i)
+        for (int j = 0; j < i; ++j) EXPECT_EQ(size(r[i * cols + j]), 0);
+}
+
 TYPED_TEST(V11331LinalgSweeps, QrAtEveryScale) {
     std::mt19937_64 rng(kSeed + 300);
-    const auto check = [](const std::vector<TypeParam>& a, int rows, int cols, int e) {
-        const auto f = unless_it_fails([&] { return linalg::qr(a, rows, cols); });
-        if (std::abs(e) <= kNormal) {
-            EXPECT_TRUE(f.has_value());
-        }
-        if (!f) return;
-        ASSERT_TRUE(all_finite(f->Q) && all_finite(f->R));
-        const std::vector<Cx> want = at_unit_scale(a, e), q = widened(f->Q),
-                              r = at_unit_scale(f->R, e);
-        std::vector<Cx> got(want.size());
-        for (int i = 0; i < rows; ++i)
-            for (int l = 0; l < f->k; ++l)
-                for (int j = 0; j < cols; ++j)
-                    got[i * cols + j] = got[i * cols + j] + q[i * f->k + l] * r[l * cols + j];
-        // An R of subnormal numbers is off by one denorm_min an operation.
-        const double tiny = std::ldexp(kDenorm, -e) * rows * cols * f->k;
-        EXPECT_LE(distance(want, got), bound(rows, cols) * frobenius(want) + tiny);
-        EXPECT_LE(overlap_error(f->Q, rows, f->k), bound(rows, cols));
-        for (int i = 0; i < f->k; ++i)
-            for (int j = 0; j < i; ++j) EXPECT_EQ(size(r[i * cols + j]), 0);
-    };
     for (const auto& [rows, cols] : {std::pair{12, 9}, {9, 12}, {1, 5}, {5, 1}}) {
         const auto a = random_matrix<TypeParam>(rows, cols, rng);
         for (int e = kLowest; e <= kHighest; e += kStep) {
             SCOPED_TRACE(shape(rows, cols) + ", 2^" + std::to_string(e));
-            check(scaled(a, e), rows, cols, e);
+            check_qr(scaled(a, e), rows, cols, e);
         }
         SCOPED_TRACE(shape(rows, cols) + ", half the largest double");
         std::vector<TypeParam> b(a.size());
         for (TypeParam& x : b)
             x = TypeParam((rng() & 1 ? 0.5 : -0.5) * std::numeric_limits<double>::max());
-        check(b, rows, cols, kHalfMax);
+        check_qr(b, rows, cols, kHalfMax);
     }
 }
 
@@ -657,6 +660,25 @@ TEST(V11331LinalgOverloads, RealAndComplexAgree) {
             const auto complex = linalg::eigh(widen(a), n).values;
             const double allowed = 2.0 * bound(n, n) * frobenius(widened(a));
             for (int i = 0; i < n; ++i) EXPECT_NEAR(real[i], complex[i], allowed) << i;
+        }
+    }
+}
+
+// A matrix with no real part, so that its size shows in the imaginary parts alone.
+TEST(V11331LinalgOverloads, AnImaginaryMatrixAtEveryScale) {
+    const Quiet quiet;
+    std::mt19937_64 rng(kSeed + 700);
+    for (const auto& [rows, cols] : {std::pair{12, 9}, {9, 12}}) {
+        std::vector<Complex128> a;
+        for (const double x : random_matrix<double>(rows, cols, rng)) a.emplace_back(0.0, x);
+        for (int e = -kNormal; e <= kNormal; e += kStep) {
+            SCOPED_TRACE(shape(rows, cols) + ", 2^" + std::to_string(e));
+            const auto b = scaled(a, e);
+            check_qr(b, rows, cols, e);
+            for (const SVDMethod method : kMethods) {
+                SCOPED_TRACE(to_string(method));
+                EXPECT_TRUE(checked_svd(b, rows, cols, method, e).has_value());
+            }
         }
     }
 }

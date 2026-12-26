@@ -165,6 +165,27 @@ TEST(V11331GateSweeps, TheThreeAnswersAgree) {
     }
 }
 
+// The sign of a zero is left to rounding by the reduction, and a caller who prints or
+// divides by a coordinate would see it.
+TEST(V11331GateSweeps, NoCoordinateIsANegativeZero) {
+    constexpr double kValues[] = {0.0, PI_4, -PI_4, PI_2, 0.3, -0.3};
+    std::mt19937_64 rng(kSeed + 3);
+    for (const double x : kValues) {
+        for (const double y : kValues) {
+            for (const double z : kValues) {
+                const Matrix bare = interaction({x, y, z});
+                for (const Matrix& gate :
+                     {bare, mul(random_local(rng), mul(bare, random_local(rng)))}) {
+                    const WeylCoordinates k = QuantumInfo::weyl_coordinates(to_operator(gate));
+                    for (const double got : {k.kx, k.ky, k.kz})
+                        EXPECT_FALSE(got == 0.0 && std::signbit(got))
+                            << x << ", " << y << ", " << z;
+                }
+            }
+        }
+    }
+}
+
 // =============================================================================
 // Options
 // =============================================================================
@@ -202,6 +223,34 @@ TEST(V11331GateSweeps, AnInvariantPastTheRangeIsRefused) {
         EXPECT_THROW((void)QuantumInfo::makhlin_invariants(entry.second, {Validation::Ignore}),
                      RuntimeFailure);
     }
+}
+
+// A gate times 2^(x/8) has the invariants of the gate, and |det|² is 2^x. They are returned
+// as long as that is a normal number, and refused past either end.
+TEST(V11331GateSweeps, InvariantsHoldAsLongAsTheDeterminantIsNormal) {
+    // The normal numbers are those from 2^kSmallest to below 2^kLargest.
+    constexpr int kSmallest = std::numeric_limits<double>::min_exponent - 1;
+    constexpr int kLargest = std::numeric_limits<double>::max_exponent;
+    std::mt19937_64 rng(kSeed + 4);
+    const Matrix gate = haar(4, rng);
+    const MakhlinInvariants want = QuantumInfo::makhlin_invariants(to_operator(gate));
+    const auto at = [&gate](int x) {
+        const Real scale = std::exp2(Real(x) / 8);
+        Matrix scaled = gate;
+        for (Cx& z : scaled) z = {scale * z.re, scale * z.im};
+        return QuantumInfo::makhlin_invariants(to_operator(scaled), {Validation::Ignore});
+    };
+    for (const int x : {kSmallest + 1, -8, 8, kLargest - 1}) {
+        SCOPED_TRACE(x);
+        const MakhlinInvariants got = at(x);
+        EXPECT_NEAR(got.g1.real, want.g1.real, kCoordinateBound);
+        EXPECT_NEAR(got.g1.imag, want.g1.imag, kCoordinateBound);
+        EXPECT_NEAR(got.g2, want.g2, 8.0 * kCoordinateBound);
+    }
+    // 2^(kSmallest - 1) is subnormal with a finite inverse: only its lost digit speaks
+    // against it.
+    for (const int x : {kSmallest - 1, kLargest + 1})
+        EXPECT_THROW((void)at(x), RuntimeFailure) << x;
 }
 
 // A gate 1e-9 inside the wall kx = π/4 with kz < 0, so that boundary_atol decides
@@ -337,6 +386,67 @@ TEST(V11331GateSweeps, TransferMatrixOptionsNeverChangeTheBits) {
 }
 
 // R(UV) = R(U)·R(V), and not R(V)·R(U).
+// Every entry of a matrix is x, on two qubits. A product of two entries is x², and the
+// largest sum of them is 16·x². The refusal has to come from the sum.
+TEST(V11331GateSweeps, ASumOfProductsPastTheRangeIsRefused) {
+    constexpr double kMax = std::numeric_limits<double>::max();
+    constexpr int kTerms = 16;
+    const auto transfer = [](double x) {
+        TransferMatrixOptions options;
+        options.validation.policy = Validation::Ignore;
+        return QuantumInfo::pauli_transfer_matrix(
+            Operator(std::vector<Complex128>(kTerms, Complex128(x, 0.0)), 2), options);
+    };
+    // 2x² is a quarter of the range here, and the sum is twice the range.
+    EXPECT_THROW((void)transfer(std::sqrt(kMax / 8.0)), RuntimeFailure);
+    // Inside the bound, 2·16·x² <= kMax: R[II, II] is 16x²/4.
+    const double x = std::sqrt(kMax / (4.0 * kTerms));
+    const PauliTransferMatrix r = transfer(x);
+    for (const double entry : r.data) EXPECT_TRUE(is_finite_strict(entry));
+    EXPECT_NEAR(r.data[0] / (4.0 * x * x), 1.0, kEntryBound);
+}
+
+// A refusal over memory names what the call needs. An amount that leaves out a working
+// copy would let through a call that does not fit.
+TEST(V11331GateSweeps, TheMemoryOfEveryCopyIsCounted) {
+    const auto refusal = [](const auto& call) -> std::string {
+        try {
+            (void)call();
+        } catch (const InvalidArgument& e) {
+            return e.what();
+        }
+        return "accepted";
+    };
+    const auto needs = [](std::uint64_t bytes) {
+        return "needs " + std::to_string(bytes) + " bytes";
+    };
+
+    // The result, and per string a table entry, a copy of the gate and one thread's scratch.
+    std::mt19937_64 rng(kSeed + 5);
+    const Operator five = to_operator(haar(32, rng));
+    constexpr std::uint64_t kStrings = 1024;
+    TransferMatrixOptions options;
+    options.max_parallel_threads = 1;
+    options.max_memory_mb = 1;
+    const std::string transfer =
+        refusal([&] { return QuantumInfo::pauli_transfer_matrix(five, options); });
+    EXPECT_NE(transfer.find(needs(kStrings * kStrings * sizeof(double) +
+                                  kStrings * (2 * sizeof(Complex128) + sizeof(std::size_t)))),
+              std::string::npos)
+        << transfer;
+
+    // 2^22 rows: 256 TiB a matrix, more than a machine has.
+    constexpr int kWide = 22;
+    constexpr std::uint64_t kMatrix = (std::uint64_t{1} << (2 * kWide)) * sizeof(Complex128);
+    // The Gaussian matrix, the copy the QR scales, and Q and R in two layouts each.
+    const std::string haar_gate = refusal([] { return QuantumInfo::random_unitary(kWide, 1); });
+    EXPECT_NE(haar_gate.find(needs(6 * kMatrix)), std::string::npos) << haar_gate;
+    // The result, and the product before it, counted as large.
+    const std::string local_gate =
+        refusal([] { return QuantumInfo::random_local_unitary(kWide, 1); });
+    EXPECT_NE(local_gate.find(needs(2 * kMatrix)), std::string::npos) << local_gate;
+}
+
 TEST(V11331GateSweeps, TransferMatricesCompose) {
     constexpr int kQubits = 4;
     constexpr std::size_t kStrings = std::size_t{1} << (2 * kQubits);

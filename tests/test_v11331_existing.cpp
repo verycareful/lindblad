@@ -436,6 +436,39 @@ TEST(V11331Existing, EachLayerNotesItsMethodOnce) {
     } while (std::next_permutation(order.begin(), order.end()));
 }
 
+namespace {
+
+// Factorises once in linalg with a setting that is not the default, and exits with 0 when
+// the one note says `expected` and nothing of `foreign`.
+[[noreturn]] void exit_after_linalg_note(const linalg::SvdOptions& options,
+                                         const std::string& expected,
+                                         const std::string& foreign) {
+    std::vector<std::string> notes;
+    set_warning_handler([&notes](const std::string& m) { notes.push_back(m); });
+    (void)linalg::svd(std::vector<double>{1, 2, 3, 4}, 2, 2, SVDMethod::BDC, options);
+    flush_warnings();
+    set_warning_handler(nullptr);
+    const bool right = notes.size() == 1 && notes[0].find(expected) != std::string::npos &&
+                       notes[0].find(foreign) == std::string::npos;
+    if (!right)
+        for (const std::string& m : notes) std::cerr << m << '\n';
+    std::exit(right ? 0 : 1);
+}
+
+}  // namespace
+
+// linalg::svd has no run to end, no state and no counters, so its notes must not name them.
+TEST(V11331Existing, TheNotesOfLinalgSpeakOfItsOwnResult) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(exit_after_linalg_note({SvdRejection::Throw}, "throws", "the run"),
+                ::testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(exit_after_linalg_note({SvdRejection::Ignore}, "`verified`", "state"),
+                ::testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(
+        exit_after_linalg_note({SvdRejection::Fix, SvdReport::Silent}, "`method`", "counter"),
+        ::testing::ExitedWithCode(0), "");
+}
+
 // Every bond fits, so a split leaves out no more than the cutoff, a fraction of the
 // squared norm.
 TEST(V11331Existing, BothMpsLayersKeepTheirStates) {
