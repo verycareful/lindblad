@@ -324,6 +324,39 @@ TYPED_TEST(V11330Linalg, QrHoldsItsBounds) {
     }
 }
 
+// Scaling by a power of two is exact, so Q keeps its bits and R is scaled.
+TYPED_TEST(V11330Linalg, QrDoesNotDependOnTheScale) {
+    const auto times = [](const TypeParam& x, int e) {
+        if constexpr (std::is_same_v<TypeParam, double>) return std::ldexp(x, e);
+        else return Complex128(std::ldexp(x.real, e), std::ldexp(x.imag, e));
+    };
+    std::mt19937_64 rng(kSeed);
+    for (const auto& [m, n] : {std::pair{5, 4}, {4, 5}, {64, 64}}) {
+        const auto a = random_matrix<TypeParam>(m, n, rng);
+        const auto f = linalg::qr(a, m, n);
+        for (const int e : {-1000, -530, 530, 1000}) {
+            SCOPED_TRACE(std::to_string(m) + "x" + std::to_string(n) + ", 2^" + std::to_string(e));
+            auto scaled = a;
+            for (auto& x : scaled) x = times(x, e);
+            const auto g = linalg::qr(scaled, m, n);
+            for (std::size_t i = 0; i < f.Q.size(); ++i) ASSERT_EQ(value(g.Q[i]), value(f.Q[i]));
+            for (std::size_t i = 0; i < f.R.size(); ++i)
+                ASSERT_EQ(value(g.R[i]), value(times(f.R[i], e)));
+        }
+    }
+    // Columns of very different size: Q stays orthonormal.
+    auto graded = random_matrix<TypeParam>(5, 4, rng);
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 4; ++j) graded[i * 4 + j] = times(graded[i * 4 + j], -260 * j);
+    EXPECT_LE(overlap_error(linalg::qr(graded, 5, 4).Q, 5, 4), bound(5, 4));
+
+    for (const auto& x : linalg::qr(std::vector<TypeParam>(6), 3, 2).R)
+        EXPECT_EQ(value(x), Cplx(0.0));
+    // The norm of a column of two such entries is past the largest double.
+    const std::vector<TypeParam> huge(4, TypeParam(std::numeric_limits<double>::max()));
+    EXPECT_THROW((void)linalg::qr(huge, 2, 2), RuntimeFailure);
+}
+
 TYPED_TEST(V11330Linalg, EighHoldsItsBounds) {
     std::mt19937_64 rng(kSeed);
     for (const int n : {1, 4, 27, 64}) {

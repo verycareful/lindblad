@@ -164,7 +164,9 @@ namespace QuantumInfo {
 // from unitary has no such decomposition.
 //
 // Tested: for a gate that is unitary to rounding, each coordinate is within
-// 1024·eps of the true one.
+// 1024·eps of the true one. The exception is a point within boundary_atol of
+// kx = π/4 whose kz is zero to rounding: the rounding decides which of the two
+// equivalent points is returned, so kx can be off by up to 2·boundary_atol more.
 KakDecomposition kak_decomposition(const Operator& op, const KakOptions& options = {});
 
 // The coordinates of kak_decomposition(op, options), with the same refusals.
@@ -184,8 +186,8 @@ WeylCoordinates weyl_coordinates(const Operator& op, const KakOptions& options =
 // is -sin(4kx)·sin(4ky)·sin(4kz)/4.
 //
 // Computed from the matrix alone, without the decomposition. RuntimeFailure when
-// det U is zero or too small to divide by, which a policy other than Throw can
-// let through.
+// |det U|² is zero, or too small or too large to divide by, which a policy other
+// than Throw can let through.
 MakhlinInvariants makhlin_invariants(const Operator& op,
                                      const ValidationOptions& validation = {});
 

@@ -102,9 +102,13 @@ gate drops out.
 
 Two copies of a gate that differ by rounding can fall on either side of
 $k_x = \pi/4$. Within `boundary_atol` of it, a point with $k_z < 0$ is replaced by
-$(\pi/2 - k_x, k_y, -k_z)$, which is the same class exactly, so both copies give
-nearly the same coordinates. `kx` can then exceed π/4 by at most `boundary_atol`. With 0
-only $k_x = \pi/4$ itself counts.
+$(\pi/2 - k_x, k_y, -k_z)$, which is the same class exactly, so both copies give `kz` of
+the same sign. `kx` can then exceed π/4 by at most `boundary_atol`. With 0 only
+$k_x = \pi/4$ itself counts.
+
+Compare `kx` with that in mind. When `kz` is zero to rounding, the rounding decides
+whether the point is replaced, so inside the band `kx` of two copies can differ by up to
+twice `boundary_atol`.
 
 Raise it for a gate that is less accurate than 1e-12. A gate accepted with an error
 can carry a coordinate error of the same size, so for gates known to 1e-8 both
@@ -142,7 +146,8 @@ before it is returned.
 - `options`: `KakOptions`
 
 The coordinates of `kak_decomposition(op, options)`. The tests hold each one to
-1024 ε of the true value for a gate that is unitary to rounding, where ε is 2^-52.
+1024 ε of the true value for a gate that is unitary to rounding, where ε is 2^-52. The
+exception is `kx` within `boundary_atol` of π/4, described above.
 
 ### `makhlin_invariants(op, validation = {})`
 
@@ -198,7 +203,7 @@ bit.
 `RuntimeFailure` when what was let through has no answer:
 
 - `kak_decomposition` and `weyl_coordinates`: no decomposition rebuilds the matrix
-- `makhlin_invariants`: the determinant is zero or too small to divide by
+- `makhlin_invariants`: the determinant is zero, or too small or too large to divide by
 - `pauli_transfer_matrix`: the entries are so large that their products could overflow
 
 ## Comparing with other conventions

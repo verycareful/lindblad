@@ -116,7 +116,8 @@ RealSvd svd(const std::vector<double>& a, int rows, int cols, SVDMethod method);
 //   rows, cols = the shape, each at least 1
 //
 // Tested: ‖A - QR‖ <= 64·N·eps·‖A‖, and Q†Q is the identity to 64·N·eps in every
-// entry.
+// entry, for entries of any size a double holds. RuntimeFailure when an entry of R
+// is too large for one, which takes a column whose norm is.
 Qr qr(const std::vector<Complex128>& a, int rows, int cols);
 RealQr qr(const std::vector<double>& a, int rows, int cols);
 

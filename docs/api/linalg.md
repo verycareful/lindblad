@@ -81,8 +81,8 @@ and the columns of `U` and of `V` are orthonormal to 64 N ε.
 - `a`: rows x cols entries
 - `rows`, `cols`: the shape, each at least 1
 
-Householder QR without pivoting. The tests hold it to the same two bounds: the
-rebuilt matrix, and the orthonormality of `Q`.
+Householder QR without pivoting. The tests hold it to the same two bounds, the
+rebuilt matrix and the orthonormality of `Q`, for entries of any size a `double` holds.
 
 ### `eigh(a, n, validation = {})`
 
@@ -112,7 +112,8 @@ absolute, so an eigenvalue far below the largest may have no correct digit.
   its row and column
 - in `eigh`, a matrix that is not Hermitian, under the default options
 
-`RuntimeFailure` if a kernel does not converge.
+`RuntimeFailure` if a kernel does not converge, or if an entry of `R` would be too large
+for a `double`.
 
 ## Things to know
 

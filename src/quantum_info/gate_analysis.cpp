@@ -298,9 +298,10 @@ MakhlinInvariants makhlin_invariants(const Operator& op,
     const Cx inverse = (1.0 / det_sq) * detail::strict::conj(det);
     const Cx g1 = (1.0 / 16.0) * (trace_sq * inverse);
     const Cx g2 = 0.25 * ((trace_sq - trace_of_square) * inverse);
-    // Below the smallest normal number the division has lost its digits.
-    if (!(det_sq >= std::numeric_limits<double>::min()) || !is_finite_strict(g1.re) ||
-        !is_finite_strict(g1.im) || !is_finite_strict(g2.re))
+    // Below the smallest normal number the division has lost its digits, and an
+    // infinite divisor would make both invariants 0.
+    if (!(det_sq >= std::numeric_limits<double>::min()) || !is_finite_strict(det_sq) ||
+        !is_finite_strict(g1.re) || !is_finite_strict(g1.im) || !is_finite_strict(g2.re))
         detail::raise<RuntimeFailure>(ctx, "the matrix has no invariants: |det U|² = " +
                                                detail::format_residual(det_sq));
 

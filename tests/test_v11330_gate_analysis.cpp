@@ -368,6 +368,15 @@ TEST(V11330WeylCoordinates, BoundaryHasOneRepresentative) {
         EXPECT_NEAR(kz_of(1e-6, -0.1, {}), -0.1, kCoordinateBound);
         EXPECT_NEAR(kz_of(1e-6, 0.1, wide), 0.1, kCoordinateBound);
         EXPECT_NEAR(kz_of(1e-6, -0.1, wide), 0.1, kCoordinateBound);
+        // kz = 0 comes back with either sign of its rounding, and kx on either side
+        // of π/4, as far from it as it started.
+        const double distance = 6e-6;
+        const Matrix before = random_local(rng), after = random_local(rng);
+        const Matrix gate = mul(after, mul(interaction({PI_4 - distance, 0.3, 0.0}), before));
+        const auto k = QuantumInfo::weyl_coordinates(to_operator(gate), wide);
+        EXPECT_GE(k.kz, 0.0);
+        EXPECT_NEAR(k.kz, 0.0, kCoordinateBound);
+        EXPECT_NEAR(std::abs(k.kx - PI_4), distance, kCoordinateBound);
         if (HasFailure()) return;
     }
 }
@@ -586,6 +595,11 @@ TEST(V11330GateAnalysis, AMatrixWithoutAnAnswerThrowsUnderIgnore) {
     for (Complex128& z : huge.data) z = z * 1e200;
     EXPECT_THROW((void)QuantumInfo::kak_decomposition(huge, {.validation = ignore}), RuntimeFailure);
     EXPECT_THROW((void)QuantumInfo::makhlin_invariants(huge, ignore), RuntimeFailure);
+
+    // Large enough that |det U|² overflows, and nothing else does.
+    Operator large = from_gates([](auto& q) { q.cx(0, 1); });
+    for (Complex128& z : large.data) z = z * 1e45;
+    EXPECT_THROW((void)QuantumInfo::makhlin_invariants(large, ignore), RuntimeFailure);
 }
 
 TEST(V11330GateAnalysis, RefusesABoundaryToleranceThatIsNotOne) {

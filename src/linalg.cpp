@@ -20,9 +20,11 @@
 #include "lindblad/detail/validate_physical.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <string>
+#include <utility>
 
 namespace lindblad {
 namespace linalg {
@@ -46,6 +48,17 @@ bool finite(const Complex128& z) {
     return is_finite_strict(z.real) && is_finite_strict(z.imag);
 }
 bool finite(double x) { return is_finite_strict(x); }
+
+double largest_part(const Complex128& z) {
+    return std::max(std::abs(z.real), std::abs(z.imag));
+}
+double largest_part(double x) { return std::abs(x); }
+
+// x·2^exponent, exact unless the result is subnormal or overflows.
+Complex128 times_power(const Complex128& z, int exponent) {
+    return Complex128(std::ldexp(z.real, exponent), std::ldexp(z.imag, exponent));
+}
+double times_power(double x, int exponent) { return std::ldexp(x, exponent); }
 
 std::size_t count(int rows, int cols) {
     return static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
@@ -98,14 +111,30 @@ Result qr_of(const std::vector<Scalar>& a, int rows, int cols) {
     constexpr const char* ctx = "linalg::qr";
     check_operand(a, rows, cols, ctx);
     const int k = std::min(rows, cols);
+
+    // The kernel squares the entries, so it works on a copy whose largest entry is
+    // in [1/2, 1). A power of two leaves Q as it is and scales R exactly.
+    double largest = 0.0;
+    for (const Scalar& x : a) largest = std::max(largest, largest_part(x));
+    int exponent = 0;
+    std::frexp(largest, &exponent);
+    std::vector<Scalar> scaled(a);
+    for (Scalar& x : scaled) x = times_power(x, -exponent);
+
     std::vector<Scalar> Q(count(rows, k)), R(count(k, cols));
     // Householder QR has no iteration to fail, so false means an empty shape.
-    if (!detail::qr_thin(backend(a), rows, cols, MatrixOrder::RowMajor, backend(Q),
+    if (!detail::qr_thin(backend(std::as_const(scaled)), rows, cols, MatrixOrder::RowMajor, backend(Q),
                          backend(R)))
         detail::raise_internal(ctx, "the QR kernel refused a shape that was checked");
     Result out;
     out.Q = to_row_major(Q, rows, k);
     out.R = to_row_major(R, k, cols);
+    for (Scalar& x : out.R) {
+        x = times_power(x, exponent);
+        // A column's norm can exceed its largest entry, and with it the range.
+        if (!finite(x))
+            detail::raise<RuntimeFailure>(ctx, "an entry of R is too large for a double");
+    }
     out.k = k;
     return out;
 }

@@ -327,6 +327,15 @@ TEST(V11330TransferMatrix, RefusesWhatIsTooWideOrTooLarge) {
     const Operator five = haar(5, rng);
     EXPECT_TRUE(says(refusal(five, options), "max_memory_mb = 1"));
     EXPECT_EQ(refusal(haar(4, rng), options), "accepted");
+    // Each thread adds 16 KiB of scratch to the 8 MiB: 9 MiB hold one, not 100.
+    options.max_memory_mb = 9;
+    options.min_entries_per_thread = 1;
+    options.max_parallel_threads = 1;
+    EXPECT_EQ(refusal(five, options), "accepted");
+    options.max_parallel_threads = 100;
+    EXPECT_TRUE(says(refusal(five, options), "over the cap"));
+    options.max_parallel_threads = 0;
+    options.min_entries_per_thread = 0;
     options.max_memory_mb = NO_MEMORY_CAP;
     EXPECT_EQ(refusal(five, options), "accepted");
 
