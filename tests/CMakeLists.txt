@@ -254,6 +254,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11330_linalg.cpp
     test_v11331_references.cpp
     test_v11331_gate_sweeps.cpp
+    test_v11331_linalg_sweeps.cpp
     v11321_helpers.cpp
 )
 
