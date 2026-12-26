@@ -17,23 +17,24 @@
 // classically-conditioned gates, unresolved PARAM_* gates, and the structured
 // ops (MCX / MCP / PERMUTATION) flush the current block and pass through
 // verbatim. Single-member blocks re-emit the original instruction. Engagement
-// is Options::fusion_enable && n_qubits ≥ (fusion_threshold > 0 ? threshold :
-// hardware auto). Everything here is observed through the PUBLIC Options / run()
-// / apply_instruction surface — no internal is exposed.
+// is Options::fusion_enable && n_qubits ≥ fusion_threshold; at threshold 0 (auto)
+// every size is a candidate and a block forms only where it pays. Everything here
+// is observed through the PUBLIC Options / run() / apply_instruction surface — no
+// internal is exposed.
 //
-// Forced engagement (design device): the auto threshold is ≥ 17 on every
-// machine (statevector must exceed one LLC instance, clamped to ≥ 1 MiB), so
-// small-n circuits never fuse by default. Every fused-path test therefore sets
-// fusion_threshold = 1 to FORCE fusion at n = 3..10, where a dense unfused
-// reference is cheap and exact. The unfused reference is a run() with
-// fusion_enable = false.
+// Forced engagement (design device): whether the automatic rule fuses a small
+// circuit, and how much of it, depends on costs measured on the machine. Every
+// fused-path test therefore sets fusion_threshold = 1 and costs at which a block
+// is nearly free, to FORCE fusion at n = 3..10, where a dense unfused reference is
+// cheap and exact. The unfused reference is a run()
+// with fusion_enable = false.
 //
 // Tolerances (per the plan): a fused final state differs from the unfused one
 // only by float re-association inside block composition, so equivalence is
 // asserted at per-amplitude |Δ| ≤ 1e-12 and fidelity ≥ 1 − 1e-12. Where
 // bit-identity is the actual contract (single-member blocks, the master switch,
-// sub-threshold / auto-floor non-engagement), EXACT equality of both component
-// arrays is asserted instead — a fused multi-gate block differs at
+// sub-threshold non-engagement), EXACT equality of both component arrays is
+// asserted instead — a fused multi-gate block differs at
 // machine-epsilon almost surely, so bit-identity is a sharp detector of
 // wrongful engagement.
 
@@ -45,6 +46,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/types.hpp"
 #include "v11311_helpers.hpp"
+#include "v11321_helpers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -68,12 +70,14 @@ Options opt_unfused() {
     return o;
 }
 
-// Forced fusion at any n ≥ 1: threshold = 1 overrides the hardware auto point.
+// Forced fusion at any n ≥ 1. The threshold engages the pre-pass, and the costs make
+// it merge: with measured ones the cheapest plan can be the circuit as it is.
 Options opt_forced(int max_qubit = 5) {
     Options o;
     o.fusion_enable = true;
     o.fusion_threshold = 1;
     o.fusion_max_qubit = max_qubit;
+    o.fusion_costs = v11321::merging_costs();
     return o;
 }
 
@@ -112,6 +116,13 @@ void expect_states_close(const Statevector& a, const Statevector& b,
     // Fidelity |⟨a|b⟩|² for the two (near-)pure states.
     const double fid = a.inner_product(b).norm_sq();
     EXPECT_GE(fid, 1.0 - 1e-12) << "fidelity too low; max |Δ| = " << max_abs;
+}
+
+// Whether any amplitude differs in any bit: a merged block rounds differently.
+bool any_bit_differs(const Statevector& a, const Statevector& b) {
+    for (size_t i = 0; i < a.dim; ++i)
+        if (a.real_parts[i] != b.real_parts[i] || a.imag_parts[i] != b.imag_parts[i]) return true;
+    return false;
 }
 
 // Bit-for-bit identity of both component arrays — the sharp non-engagement /
@@ -163,6 +174,7 @@ TEST(R1171SvFusion, DenseCircuitEquivalence) {
     const auto fused = run_with(qc, opt_forced());
     const auto ref = run_with(qc, opt_unfused());
     expect_states_close(fused.final_state, ref.final_state);
+    EXPECT_TRUE(any_bit_differs(fused.final_state, ref.final_state)) << "nothing was fused";
 }
 
 // 2. Same circuit, fusion_max_qubit swept over {2,3,4,5,6}: block-boundary
@@ -424,28 +436,32 @@ TEST(R1171SvFusion, NegativeThresholdIsRefused) {
 }
 
 // 16. fusion_enable = false with threshold = 1 at n = 6 is BIT-IDENTICAL to a
-//     default-options run (which at n = 6 never auto-engages): the master
+//     run whose threshold is above its width, which cannot fuse: the master
 //     switch wins over the threshold.
-TEST(R1171SvFusion, EnableFalseIsBitIdenticalToDefault) {
+TEST(R1171SvFusion, EnableFalseWinsOverTheThreshold) {
     const auto qc = dense6();
     Options off = opt_forced();
     off.fusion_enable = false;  // master switch off despite threshold = 1
     const auto disabled = run_with(qc, off);
-    const auto def = run_with(qc, Options{});  // defaults: auto (≥17) never fires at n=6
-    expect_states_exact(disabled.final_state, def.final_state);
+    Options above = opt_forced();
+    above.fusion_threshold = qc.n_qubits + 1;
+    const auto unfused = run_with(qc, above);
+    expect_states_exact(disabled.final_state, unfused.final_state);
 }
 
-// 17. Auto floor: at n = 10, threshold = 0 (auto) must NOT engage (auto ≥ 17),
-//     so it is BIT-IDENTICAL to fusion_enable = false.
-TEST(R1171SvFusion, AutoFloorNoEngagementAtN10) {
+// 17. Auto has no floor: at n = 10, threshold = 0 (auto) with cheap blocks merges,
+//     and the state is the unfused one within 1e-12.
+TEST(R1171SvFusion, AutoFusesAtN10WhereItPays) {
     QuantumCircuit qc(10);
     for (int q = 0; q < 10; ++q) qc.h(q);
     for (int q = 0; q + 1 < 10; ++q) qc.cx(q, q + 1);
     for (int q = 0; q < 10; ++q) qc.rz(0.1 * (q + 1), q);
-    Options autoo;  // fusion_enable = true, fusion_threshold = 0 (auto)
+    Options autoo = opt_forced();
+    autoo.fusion_threshold = 0;  // auto
     const auto a = run_with(qc, autoo);
     const auto b = run_with(qc, opt_unfused());
-    expect_states_exact(a.final_state, b.final_state);
+    expect_states_close(a.final_state, b.final_state);
+    EXPECT_TRUE(any_bit_differs(a.final_state, b.final_state)) << "nothing was fused";
 }
 
 // 18. Threshold boundary: threshold = n engages (≥ comparison), matching
@@ -455,12 +471,13 @@ TEST(R1171SvFusion, ThresholdBoundaryEngagement) {
     const auto qc = dense6();  // n = 6
     const auto ref = run_with(qc, opt_unfused());
 
-    Options at;
+    Options at = opt_forced();
     at.fusion_threshold = 6;  // n ≥ 6 → engages
     const auto engaged = run_with(qc, at);
     expect_states_close(engaged.final_state, ref.final_state);
+    EXPECT_TRUE(any_bit_differs(engaged.final_state, ref.final_state)) << "nothing was fused";
 
-    Options above;
+    Options above = opt_forced();
     above.fusion_threshold = 7;  // n = 6 < 7 → no engagement
     const auto not_engaged = run_with(qc, above);
     expect_states_exact(not_engaged.final_state, ref.final_state);
