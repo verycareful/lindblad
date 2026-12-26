@@ -14,22 +14,27 @@
 #include "lindblad/validation.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 // =============================================================================
-// gate_analysis - what a two-qubit gate does, up to local gates
+// gate_analysis - what a gate does
 // =============================================================================
-// The KAK decomposition of a two-qubit gate, its Weyl coordinates and its local
-// invariants, computed under strict floating point with no contraction, so the
-// error bounds below hold in every build.
+// For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
+// invariants. For a gate on any number of qubits: its Pauli transfer matrix. All
+// of it is computed under strict floating point with no contraction, so the error
+// bounds below hold in every build.
 //
 // A local gate is a one-qubit gate on each qubit. Two gates that differ only by
 // local gates before and after, and by a global phase, have the same Weyl
 // coordinates and the same Makhlin invariants, and the other way round.
 //
 // Refused with InvalidArgument, whatever the validation options say:
-//   - an operator that is not on two qubits, or whose data is not 16 entries
+//   - an operator on a number of qubits the function does not take, or whose
+//     data is not 4^n entries
 //   - an entry that is NaN or infinite
-//   - a boundary_atol that is negative, NaN or infinite
+//   - an option outside its range
 // A matrix that is not unitary goes by the ValidationOptions. Repair::Attempt
 // analyses the nearest unitary instead. RuntimeFailure when what was accepted
 // still has no answer. No result is ever empty.
@@ -79,6 +84,18 @@ struct MakhlinInvariants {
     double g2 = 0.0;
 };
 
+// R[P,Q] = Tr(P·U·Q·U†) / 2^n for the Pauli strings P and Q on n qubits: column Q
+// holds U·Q·U† written in Pauli strings. It is real, orthogonal when U is unitary,
+// and the global phase of U drops out.
+//
+// A string's index is the sum over the qubits q of digit_q·4^q, with I, X, Y and
+// Z as 0, 1, 2 and 3. On two qubits, X on qubit 0 alone is 1 and Z on qubit 1
+// alone is 12.
+struct PauliTransferMatrix {
+    int n_qubits = 0;
+    std::vector<double> data;  // 4^n x 4^n, row-major: R[P,Q] is data[P·4^n + Q]
+};
+
 // -----------------------------------------------------------------------------
 // Options
 // -----------------------------------------------------------------------------
@@ -95,6 +112,42 @@ struct KakOptions {
     // error of that size. Raise this with it: for gates known to 1e-8, both
     // should be above 1e-8.
     double boundary_atol = DEFAULT_PHYSICAL_ATOL;
+};
+
+// The widest gate pauli_transfer_matrix takes under QubitLimit::Enforce, whose
+// result is 128 MiB, and under QubitLimit::Lift, whose result is 32 GiB.
+inline constexpr int ENFORCED_MAX_TRANSFER_QUBITS = 6;
+inline constexpr int LIFTED_MAX_TRANSFER_QUBITS = 8;
+inline constexpr int max_transfer_qubits(QubitLimit limit) {
+    return limit == QubitLimit::Lift ? LIFTED_MAX_TRANSFER_QUBITS
+                                     : ENFORCED_MAX_TRANSFER_QUBITS;
+}
+
+// The entries of the result a thread must get before another one helps, when
+// TransferMatrixOptions::min_entries_per_thread is 0. An entry takes about 5 ns,
+// so this is some 40 us of work, against the tens of microseconds it can take to
+// start a team.
+inline constexpr std::size_t DEFAULT_MIN_TRANSFER_ENTRIES_PER_THREAD = 8192;
+
+struct TransferMatrixOptions {
+    ValidationOptions validation{};
+
+    // Lifting never bypasses max_memory_mb.
+    QubitLimit qubit_limit = QubitLimit::Enforce;
+
+    // The most OpenMP threads the call may use; 0 leaves OpenMP's own choice
+    // (OMP_NUM_THREADS, else every core) and 1 is serial. Negative values are
+    // refused. The result has the same bits on any number of threads.
+    int max_parallel_threads = 0;
+
+    // The call uses min(threads available, 16^n / this) threads, and runs
+    // serially when that is one. 0 is DEFAULT_MIN_TRANSFER_ENTRIES_PER_THREAD.
+    std::size_t min_entries_per_thread = 0;
+
+    // The most memory the call may use, in MiB (2^20 bytes). 0 is automatic: the
+    // memory this machine reports available, or FALLBACK_MEMORY_CAP_MB when it
+    // gives no coherent reading. NO_MEMORY_CAP means no cap.
+    std::uint64_t max_memory_mb = 0;
 };
 
 namespace QuantumInfo {
@@ -135,6 +188,23 @@ WeylCoordinates weyl_coordinates(const Operator& op, const KakOptions& options =
 // let through.
 MakhlinInvariants makhlin_invariants(const Operator& op,
                                      const ValidationOptions& validation = {});
+
+// -----------------------------------------------------------------------------
+// pauli_transfer_matrix
+// -----------------------------------------------------------------------------
+//   op      = a gate on up to max_transfer_qubits(options.qubit_limit) qubits
+//   options = see TransferMatrixOptions
+//
+// A gate that is wider than that, or that needs more memory than the cap, is
+// refused with InvalidArgument before anything is allocated. Under a validation
+// policy that lets a matrix U that is not unitary through, the result is that of
+// the map Q -> U·Q·U† and is not orthogonal. RuntimeFailure when its entries are so
+// large that the products could overflow.
+//
+// The work grows as n·16^n, for 16^n entries. Tested: for a gate that is unitary
+// to rounding, each entry is within 64·eps of the true one.
+PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
+                                          const TransferMatrixOptions& options = {});
 
 }  // namespace QuantumInfo
 }  // namespace lindblad

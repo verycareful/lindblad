@@ -7,7 +7,7 @@
 // non-commercial and academic use; commercial use requires a separate
 // Commercial License Agreement with the Author.
 
-// gate_analysis.cpp - the public analysis of a two-qubit gate
+// gate_analysis.cpp - the public analysis of a gate
 //
 // Compiled -fno-fast-math -ffp-contract=off (see the top-level CMakeLists.txt).
 
@@ -17,13 +17,19 @@
 #include "strict_matrix.hpp"
 
 #include "lindblad/constants.hpp"
+#include "lindblad/detail/memory_budget.hpp"
+#include "lindblad/detail/placement.hpp"
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/thread_cap.hpp"
 #include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
+#include "lindblad/hw_info.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -39,15 +45,9 @@ using detail::strict::Mat4;
 
 constexpr std::size_t kRows = 4;
 
-// The entries of a two-qubit operator that has passed every check, repaired
-// into `storage` when the options ask for that.
+// Refuses an operator whose data is not rows x rows finite entries.
 //   ctx = the public function, named in a refusal
-const Complex128* checked_gate(const Operator& op, const ValidationOptions& validation,
-                               const char* ctx, std::vector<Complex128>& storage) {
-    const std::size_t rows = detail::matrix_rows(op.n_qubits, ctx);
-    if (rows != kRows)
-        detail::throw_structure(ctx, "the operator must be on 2 qubits, got " +
-                                         std::to_string(op.n_qubits));
+void check_entries(const Operator& op, std::size_t rows, const char* ctx) {
     detail::check_matrix_dim(op.data.size(), rows, ctx, "operator");
     for (std::size_t i = 0; i < op.data.size(); ++i) {
         if (!is_finite_strict(op.data[i].real) || !is_finite_strict(op.data[i].imag))
@@ -55,6 +55,17 @@ const Complex128* checked_gate(const Operator& op, const ValidationOptions& vali
                                              std::to_string(i % rows) +
                                              ") is not finite");
     }
+}
+
+// The entries of a two-qubit operator that has passed every check, repaired
+// into `storage` when the options ask for that.
+const Complex128* checked_gate(const Operator& op, const ValidationOptions& validation,
+                               const char* ctx, std::vector<Complex128>& storage) {
+    const std::size_t rows = detail::matrix_rows(op.n_qubits, ctx);
+    if (rows != kRows)
+        detail::throw_structure(ctx, "the operator must be on 2 qubits, got " +
+                                         std::to_string(op.n_qubits));
+    check_entries(op, rows, ctx);
     return detail::check_unitary_fixing(op.data, rows, validation, ctx, storage).data();
 }
 
@@ -122,6 +133,86 @@ KakDecomposition decompose(const Operator& op, const KakOptions& options,
     return out;
 }
 
+// The index of the Pauli string that has an X on the qubits of `x`, a Z on those
+// of `z` and a Y on those of both.
+std::size_t pauli_index(std::size_t x, std::size_t z, int n_qubits) {
+    std::size_t index = 0;
+    for (int q = n_qubits - 1; q >= 0; --q) {
+        const std::size_t has_x = x >> q & 1, has_z = z >> q & 1;
+        index = index * 4 + (has_x ? 1 + has_z : 3 * has_z);
+    }
+    return index;
+}
+
+// Re(i^power · v)
+double real_after_phase(Cx v, int power) {
+    switch (power & 3) {
+        case 0: return v.re;
+        case 1: return -v.im;
+        case 2: return -v.re;
+        default: return v.im;
+    }
+}
+
+// Replaces v[r] by Σ_s (-1)^popcount(r & s)·v[s], where v[s] is the s-th of
+// `count` blocks of `block` entries and count is a power of two.
+void sign_transform(Cx* v, std::size_t count, std::size_t block) {
+    for (std::size_t half = 1; half < count; half *= 2) {
+        for (std::size_t start = 0; start < count; start += 2 * half) {
+            Cx* low = v + start * block;
+            Cx* high = low + half * block;
+            for (std::size_t i = 0; i < half * block; ++i) {
+                const Cx a = low[i], b = high[i];
+                low[i] = a + b;
+                high[i] = a - b;
+            }
+        }
+    }
+}
+
+// The entries R[P,Q] for every P that flips the qubits of xp and every Q that
+// flips those of xq. With P|k> = i^|xp & zp|·(-1)^|zp & k|·|k ^ xp>, and Q alike,
+//
+//   R[P,Q] = i^(|xp & zp| + |xq & zq|) / 2^n
+//            · Σ_bd (-1)^(|zp & b| + |zq & d|)·U[b, d ^ xq]·conj(U[b ^ xp, d])
+//
+// so one sign transform over b and one over d give all zp and zq together.
+//   index   = pauli_index(x, z), at x·rows + z
+//   scratch = rows x rows entries
+void transfer_block(const Complex128* U, std::size_t rows, std::size_t xp, std::size_t xq,
+                    const std::vector<std::size_t>& index, Cx* scratch, double* out) {
+    for (std::size_t b = 0; b < rows; ++b) {
+        const Complex128* left = U + b * rows;
+        const Complex128* right = U + (b ^ xp) * rows;
+        for (std::size_t d = 0; d < rows; ++d) {
+            const Complex128 l = left[d ^ xq], r = right[d];
+            scratch[b * rows + d] = Cx{l.real, l.imag} * Cx{r.real, -r.imag};
+        }
+    }
+    sign_transform(scratch, rows, rows);
+    for (std::size_t zp = 0; zp < rows; ++zp) sign_transform(scratch + zp * rows, rows, 1);
+
+    const double scale = 1.0 / static_cast<double>(rows);
+    for (std::size_t zp = 0; zp < rows; ++zp) {
+        double* row = out + index[xp * rows + zp] * rows * rows;
+        const int p_phase = std::popcount(xp & zp);
+        for (std::size_t zq = 0; zq < rows; ++zq)
+            row[index[xq * rows + zq]] =
+                scale * real_after_phase(scratch[zp * rows + zq],
+                                         p_phase + std::popcount(xq & zq));
+    }
+}
+
+// Refuses a call that needs `need` bytes when that is over the cap.
+void check_memory(std::uint64_t need, std::uint64_t max_memory_mb, const char* ctx) {
+    const detail::MemoryCap cap = detail::resolve_memory_cap(max_memory_mb);
+    if (need > cap.bytes)
+        detail::raise<InvalidArgument>(
+            ctx, "the call needs " + detail::bytes_text(need) + ", over the cap of " +
+                     detail::bytes_text(cap.bytes) + " from " +
+                     detail::memory_cap_source(cap, max_memory_mb));
+}
+
 }  // namespace
 
 KakDecomposition kak_decomposition(const Operator& op, const KakOptions& options) {
@@ -163,6 +254,82 @@ MakhlinInvariants makhlin_invariants(const Operator& op,
     MakhlinInvariants out;
     out.g1 = Complex128(g1.re, g1.im);
     out.g2 = g2.re;
+    return out;
+}
+
+PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
+                                          const TransferMatrixOptions& options) {
+    constexpr const char* ctx = "QuantumInfo::pauli_transfer_matrix";
+    const std::size_t rows = detail::matrix_rows(op.n_qubits, ctx);
+    const int widest = max_transfer_qubits(options.qubit_limit);
+    if (op.n_qubits > widest)
+        detail::throw_structure(
+            ctx, "the operator is on " + std::to_string(op.n_qubits) +
+                     " qubits, over the limit of " + std::to_string(widest) +
+                     (options.qubit_limit == QubitLimit::Enforce
+                          ? " (QubitLimit::Lift allows " +
+                                std::to_string(LIFTED_MAX_TRANSFER_QUBITS) + ")"
+                          : ""));
+    const detail::ScopedThreadCap thread_cap(options.max_parallel_threads, ctx);
+    check_entries(op, rows, ctx);
+
+    // One Pauli string per pair of masks, so as many strings as entries of U.
+    const std::size_t strings = rows * rows;
+    const std::size_t entries = strings * strings;
+    const std::size_t grain = options.min_entries_per_thread == 0
+                                  ? DEFAULT_MIN_TRANSFER_ENTRIES_PER_THREAD
+                                  : options.min_entries_per_thread;
+    const int team = static_cast<int>(
+        std::clamp(entries / grain, std::size_t{1},
+                   std::max(std::min(hw::available_threads(), strings), std::size_t{1})));
+
+    // The result, one scratch block per thread, the index table and the copy a
+    // repair makes.
+    check_memory(entries * sizeof(double) +
+                     strings * (static_cast<std::size_t>(team) * sizeof(Cx) +
+                                sizeof(std::size_t) + sizeof(Complex128)),
+                 options.max_memory_mb, ctx);
+
+    std::vector<Complex128> storage;
+    const Complex128* U =
+        detail::check_unitary_fixing(op.data, rows, options.validation, ctx, storage).data();
+
+    // An entry is a sum of 4^n products, each at most 2·largest² in either part.
+    double largest = 0.0;
+    for (std::size_t i = 0; i < strings; ++i)
+        largest = std::max({largest, std::abs(U[i].real), std::abs(U[i].imag)});
+    if (!is_finite_strict(2.0 * largest * largest * static_cast<double>(strings)))
+        detail::raise<RuntimeFailure>(ctx, "the products of the entries could overflow: "
+                                           "the largest is " +
+                                               detail::format_residual(largest));
+
+    std::vector<std::size_t> index(strings);
+    for (std::size_t x = 0; x < rows; ++x)
+        for (std::size_t z = 0; z < rows; ++z)
+            index[x * rows + z] = pauli_index(x, z, op.n_qubits);
+
+    PauliTransferMatrix out;
+    out.n_qubits = op.n_qubits;
+    out.data.resize(entries);
+    std::vector<Cx> scratch(static_cast<std::size_t>(team) * strings);
+
+    const detail::RegionPlacement placement =
+        detail::region_placement(detail::TeamLayout::Unplaced, team > 1);
+    #pragma omp parallel num_threads(team) if (team > 1)
+    {
+        detail::enter_region(placement);
+        std::size_t thread = 0;
+#ifdef _OPENMP
+        thread = static_cast<std::size_t>(omp_get_thread_num());
+#endif
+        // Each pair of masks writes entries no other pair writes.
+        #pragma omp for schedule(static)
+        for (std::int64_t pair = 0; pair < static_cast<std::int64_t>(strings); ++pair) {
+            const std::size_t at = static_cast<std::size_t>(pair);
+            transfer_block(U, rows, at / rows, at % rows, index,
+                           scratch.data() + thread * strings, out.data.data());
+        }
+    }
     return out;
 }
 
