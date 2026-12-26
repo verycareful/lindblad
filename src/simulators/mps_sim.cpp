@@ -47,7 +47,6 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <chrono>
@@ -62,44 +61,6 @@
 #include <variant>
 
 namespace lindblad {
-
-// Emit a one-time note when either Jacobi kernel is selected. Both are
-// correct, and both are the slower algorithm as the block grows: autonne's
-// Jacobi by 2.7x against BDC on a 128x128 decaying spectrum, Eigen's by 19x. A
-// caller selecting one deliberately is entitled to, and is told the cost once
-// rather than on every split.
-//
-// The latch is per layer rather than per process: the qudit MPS carries its own
-// so that selecting Jacobi there is reported even when a qubit simulation in
-// the same process already noted it. Two layers, two things a caller needs
-// told.
-static bool is_jacobi(SVDMethod m) {
-    return m == SVDMethod::Jacobi || m == SVDMethod::EigenJacobi;
-}
-
-static void warn_jacobi_slower_once(SVDMethod m) {
-    static std::atomic<bool> warned{false};
-    if (warned.exchange(true)) return;
-    emit_warning(
-        std::string("note: SVDMethod::") + to_string(m) +
-        " selected for the qubit MPS. BDC is the default (autonne divide and conquer) "
-        "and is faster as the block grows and the spectrum "
-        "decays: measured on a 128x128 decaying spectrum, 2.7x over Jacobi "
-        "and 19x over EigenJacobi. Jacobi resolves the tail of a "
-        "graded spectrum with relative accuracy, which is why it remains "
-        "selectable; select it for that, not for speed.");
-}
-
-// The one other kernel that is not the default. Eigen's BDCSVD costs about what
-// autonne's does and is kept so a caller can hold the two providers against each
-// other, so its note says only that it is in force, once per layer.
-static void note_eigen_bdc_once() {
-    static std::atomic<bool> noted{false};
-    if (noted.exchange(true)) return;
-    emit_warning("note: SVDMethod::EigenBDC selected for the qubit MPS, not the "
-                 "default (BDC): Eigen's divide and conquer runs every bond split. "
-                 "Be alert to it.");
-}
 
 // =============================================================================
 // MPSState implementation
@@ -412,8 +373,7 @@ void MPSState::svd_truncate(
     std::vector<Complex128>& Vt_out,
     int& new_rank
 ) {
-    if (is_jacobi(svd_method)) warn_jacobi_slower_once(svd_method);
-    if (svd_method == SVDMethod::EigenBDC) note_eigen_bdc_once();
+    detail::note_nondefault_svd_method(detail::SvdLayer::Qubit, svd_method);
     detail::note_nondefault_svd_policy(detail::SvdLayer::Qubit, svd_policy());
 
     // Bracketing the ladder rather than the factorisation alone: the rung that
@@ -1217,8 +1177,7 @@ void MPSState::rebuild_from_statevector(const Statevector& sv) {
         // this chain's selected kernel, like every other split it performs: a
         // caller who chose one is owed it here as much as on the gate path,
         // and a kernel this build cannot provide throws here as it does there.
-        if (is_jacobi(svd_method)) warn_jacobi_slower_once(svd_method);
-        if (svd_method == SVDMethod::EigenBDC) note_eigen_bdc_once();
+        detail::note_nondefault_svd_method(detail::SvdLayer::Qubit, svd_method);
         detail::note_nondefault_svd_policy(detail::SvdLayer::Qubit, svd_policy());
         const auto svd_t0 = std::chrono::steady_clock::now();
         const detail::SvdTruncation split = detail::svd_truncate_verified(

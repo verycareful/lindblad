@@ -12,6 +12,7 @@
 #include "lindblad/detail/report.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -125,6 +126,22 @@ inline void check_matrix_dim(size_t got, size_t rows, const char* ctx,
     if (got != expected)
         throw_bad_size(ctx, what, static_cast<long long>(expected),
                        static_cast<long long>(got));
+}
+
+// The widest operator whose size, (2^n)^2 entries, a size_t holds: 2n has to
+// stay below its width.
+inline constexpr int MAX_MATRIX_QUBITS =
+    (std::numeric_limits<std::size_t>::digits - 1) / 2;
+
+// The rows, 2^n_qubits, of an operator on `n_qubits` qubits. Refuses a width
+// that has no such number, for which the shift would be undefined or the size
+// would wrap to 0, the size of no data at all.
+inline size_t matrix_rows(int n_qubits, const char* ctx) {
+    if (n_qubits < 0 || n_qubits > MAX_MATRIX_QUBITS)
+        throw_structure(ctx, "n_qubits must be in [0, " +
+                                 std::to_string(MAX_MATRIX_QUBITS) + "], got " +
+                                 std::to_string(n_qubits));
+    return size_t{1} << n_qubits;
 }
 
 // A supplied vector/list must hold exactly `expected` entries.

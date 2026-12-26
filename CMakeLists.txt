@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(lindblad VERSION 1.1.32.3 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.32.3")
+set(LINDBLAD_VERSION_LABEL "1.1.32.3.12")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -185,11 +185,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
     # svd_verify.cpp holds the reconstruction residual that decides whether a
     # factorisation is accepted. Releasing either would remove the instrument
     # rather than the thing being measured.
-    set_source_files_properties(
-        src/eigen_backend.cpp
-        src/svd_verify.cpp
-        PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
-
+    #
+    # Contraction is off in the first as well, as for the autonne kernels below.
+    # That covers what the compiler would fuse; Eigen's own vector code asks for
+    # FMA by intrinsic wherever the target has it.
+    set_source_files_properties(src/eigen_backend.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+    set_source_files_properties(src/svd_verify.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-fast-math")
 
     # Strict FP for the Class C residuals, same reasoning one level down: these
     # are measurements rather than kernels. Each evaluates a near-cancellation
@@ -203,6 +206,15 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
     # here is cheap.
     set_source_files_properties(src/validate_physical.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-fast-math")
+
+    # The gate-analysis units: strict, and without contraction, so a
+    # decomposition's rounding does not depend on whether the target has FMA.
+    set_source_files_properties(
+        src/linalg.cpp
+        src/quantum_info/gate_analysis.cpp
+        src/quantum_info/joint_diagonalise.cpp
+        src/quantum_info/kak.cpp
+        PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
 endif()
 
 # Third-party hygiene for the vendored NLopt build:
@@ -273,6 +285,7 @@ target_compile_definitions(lindblad_banner_obj PRIVATE
 add_library(lindblad_core STATIC
     src/eigen_backend.cpp
     src/autonne_backend.cpp
+    src/linalg.cpp
     src/svd_verify.cpp
     src/unitary_repair.cpp
     src/hw_info.cpp
@@ -310,6 +323,9 @@ add_library(lindblad_core STATIC
     src/quantum_info/operators.cpp
     src/quantum_info/states.cpp
     src/quantum_info/metrics.cpp
+    src/quantum_info/gate_analysis.cpp
+    src/quantum_info/joint_diagonalise.cpp
+    src/quantum_info/kak.cpp
     src/transpiler/basis_translator.cpp
     src/transpiler/high_level_decompose.cpp
     src/transpiler/preset_pass_manager.cpp

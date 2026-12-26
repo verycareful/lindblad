@@ -221,6 +221,29 @@ Includes:
 
 Deep dive: [docs/api/operators.md](api/operators.md)
 
+## Matrix Decompositions
+
+Namespace: `lindblad::linalg`
+
+Header: `include/lindblad/linalg.hpp`
+
+`svd`, `qr` and `eigh` of a dense real or complex matrix, each with a stated error
+bound.
+
+Deep dive: [docs/api/linalg.md](api/linalg.md)
+
+## Gate Analysis
+
+Header: `include/lindblad/gate_analysis.hpp`
+
+Functions in `lindblad::QuantumInfo`:
+
+- `kak_decomposition`, `weyl_coordinates` and `makhlin_invariants` of a two-qubit gate
+- `pauli_transfer_matrix`: how a gate moves the Pauli strings
+- `random_unitary` and `random_local_unitary`: Haar draws, seeded
+
+Deep dive: [docs/api/gate-analysis.md](api/gate-analysis.md)
+
 ## Transpiler
 
 Header: `include/lindblad/transpiler.hpp`

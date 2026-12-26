@@ -12,12 +12,26 @@
 #include "lindblad/circuit.hpp"
 #include "lindblad/gates.hpp"
 #include "lindblad/simulators/statevector_sim.hpp"
+#include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 
 #include <optional>
-#include <stdexcept>
+#include <string>
 
 namespace lindblad {
+
+namespace {
+
+// The rows of `op`, once its data is known to hold rows x rows entries. The
+// data and the width are public members, so every method that reads the data
+// starts here.
+size_t checked_rows(const Operator& op, const char* ctx) {
+    const size_t rows = detail::matrix_rows(op.n_qubits, ctx);
+    detail::check_matrix_dim(op.data.size(), rows, ctx, "operator");
+    return rows;
+}
+
+} // namespace
 
 // =============================================================================
 // Operator
@@ -66,10 +80,14 @@ Operator Operator::from_pauli(const SparsePauliOp& op) {
 
 Operator Operator::compose(const Operator& other) const {
     if (n_qubits != other.n_qubits) {
-        throw std::invalid_argument("Cannot compose operators with different qubit counts");
+        detail::raise<InvalidArgument>(
+            "Operator::compose", "the operators must have the same number of qubits (" +
+                                     std::to_string(n_qubits) + " and " +
+                                     std::to_string(other.n_qubits) + ")");
     }
 
-    size_t d = dim();
+    size_t d = checked_rows(*this, "Operator::compose");
+    checked_rows(other, "Operator::compose");
     std::vector<Complex128> result(d * d, Complex128(0.0, 0.0));
 
     // this * other (matrix multiplication)
@@ -88,8 +106,8 @@ Operator Operator::compose(const Operator& other) const {
 
 Operator Operator::tensor(const Operator& other) const {
     int new_nq = n_qubits + other.n_qubits;
-    size_t d1 = dim();
-    size_t d2 = other.dim();
+    size_t d1 = checked_rows(*this, "Operator::tensor");
+    size_t d2 = checked_rows(other, "Operator::tensor");
     size_t d = d1 * d2;
     std::vector<Complex128> result(d * d, Complex128(0.0, 0.0));
 
@@ -109,7 +127,7 @@ Operator Operator::tensor(const Operator& other) const {
 }
 
 Operator Operator::adjoint() const {
-    size_t d = dim();
+    size_t d = checked_rows(*this, "Operator::adjoint");
     std::vector<Complex128> result(d * d);
 
     for (size_t i = 0; i < d; ++i) {
@@ -122,9 +140,11 @@ Operator Operator::adjoint() const {
 }
 
 Operator Operator::power(int n) const {
-    if (n < 0) throw std::invalid_argument("Operator::power requires n >= 0");
+    if (n < 0)
+        detail::raise<InvalidArgument>("Operator::power",
+                                       "n must be at least 0, got " + std::to_string(n));
 
-    size_t d = dim();
+    size_t d = checked_rows(*this, "Operator::power");
     std::vector<Complex128> id(d * d, Complex128(0.0, 0.0));
     for (size_t i = 0; i < d; ++i) id[i * d + i] = Complex128(1.0, 0.0);
     if (n == 0) return Operator(id, n_qubits);
@@ -141,16 +161,18 @@ Operator Operator::power(int n) const {
 }
 
 bool Operator::is_unitary(double atol) const {
-    return detail::residual_within(detail::unitarity_deviation(data.data(), dim()), atol);
+    const size_t d = checked_rows(*this, "Operator::is_unitary");
+    return detail::residual_within(detail::unitarity_deviation(data.data(), d), atol);
 }
 
 bool Operator::is_hermitian(double atol) const {
-    return detail::residual_within(detail::hermiticity_deviation(data.data(), dim()), atol);
+    const size_t d = checked_rows(*this, "Operator::is_hermitian");
+    return detail::residual_within(detail::hermiticity_deviation(data.data(), d), atol);
 }
 
 Complex128 Operator::trace() const {
     Complex128 tr(0.0, 0.0);
-    size_t d = dim();
+    size_t d = checked_rows(*this, "Operator::trace");
     for (size_t i = 0; i < d; ++i) {
         tr += data[i * d + i];
     }

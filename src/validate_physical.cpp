@@ -200,6 +200,15 @@ double hermiticity_deviation(const Complex128* A, std::size_t rows) {
     return std::sqrt(worst_sq);
 }
 
+// No squares here, so entries of any finite size are measured.
+double hermiticity_deviation(const double* A, std::size_t rows) {
+    double worst = 0.0;
+    for (std::size_t i = 0; i < rows; ++i)
+        for (std::size_t j = i + 1; j < rows; ++j)
+            accumulate_worst(worst, std::abs(A[i * rows + j] - A[j * rows + i]));
+    return worst;
+}
+
 bool residual_within(double residual, double atol) {
     return is_finite_strict(residual) && residual <= atol;
 }

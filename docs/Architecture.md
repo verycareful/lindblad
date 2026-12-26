@@ -228,12 +228,18 @@ Responsibilities:
 - `src/noise/*.cpp`
 - `include/lindblad/operators.hpp`
 - `src/quantum_info/*.cpp`
+- `include/lindblad/linalg.hpp`
+- `src/linalg.cpp`
+- `include/lindblad/gate_analysis.hpp`
 
 Responsibilities:
 
 - Kraus channels and predefined error channel families
 - Noise model registration and lookup
 - Operators, Pauli objects, and metrics used by primitives/algorithms
+- Matrix decompositions with stated error bounds, over `detail::eigen_backend`
+- The KAK decomposition, Weyl coordinates and Makhlin invariants of a two-qubit
+  gate, the Pauli transfer matrix of any gate, and Haar-random gates
 
 ### 5. Transpiler
 

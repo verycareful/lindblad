@@ -11,11 +11,11 @@
 #include "lindblad/detail/json.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/text.hpp"
+#include "lindblad/detail/validate.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -175,9 +175,7 @@ namespace {
 constexpr const char* NOISE_MODEL_FORMAT = "lindblad.noise_model";
 constexpr int NOISE_MODEL_VERSION = 1;
 
-// The widest channel whose operator length, (2^n)^2, a size_t holds: 2n has to
-// stay below its width.
-constexpr int MAX_CHANNEL_QUBITS = (std::numeric_limits<std::size_t>::digits - 1) / 2;
+constexpr int MAX_CHANNEL_QUBITS = detail::MAX_MATRIX_QUBITS;
 
 void write_channel(detail::TextBuilder& o, const KrausChannel& channel) {
     o << "{\"n_qubits\":" << detail::integer_text(channel.n_qubits) << ",\"operators\":[";

@@ -30,6 +30,8 @@ Helpers:
   and drive the trace to zero. The rejection does not consult
   `ValidationOptions` and cannot be suppressed by `Validation::Ignore`
 - `trace_preserving_error()`: Frobenius norm of the trace-preserving error
+- `is_valid` and `trace_preserving_error` throw `lindblad::InvalidArgument` when an
+  operator does not hold $4^n$ entries for $n$ = `n_qubits`
 
 ## `NoiseChannels`
 

@@ -133,6 +133,7 @@ double DensityMatrix::purity() const {
 }
 
 bool DensityMatrix::is_valid(double atol) const {
+    detail::check_matrix_dim(data.size(), dim, "DensityMatrix::is_valid", "density matrix");
     const double trace_deviation =
         std::abs(detail::density_trace_real(data.data(), dim) - 1.0);
     return detail::residual_within(trace_deviation, atol) &&

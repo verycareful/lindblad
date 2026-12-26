@@ -246,6 +246,12 @@ set(LINDBLAD_TEST_SOURCES
     test_v11321_give_way.cpp
     test_v11321_backend_options.cpp
     test_v11323_validity_predicates.cpp
+    test_v11330_operand_sizes.cpp
+    test_v11330_kak.cpp
+    test_v11330_gate_analysis.cpp
+    test_v11330_transfer_matrix.cpp
+    test_v11330_random_unitary.cpp
+    test_v11330_linalg.cpp
     v11321_helpers.cpp
 )
 

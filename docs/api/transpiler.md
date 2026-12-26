@@ -374,7 +374,7 @@ After:   U3(phi, theta, lam) on q0       [1 gate]
   where $CX_{\text{basis}}$ is a diagonal unitary in Bell basis.
 - Number of CNOTs ≤ 3; often 2 or 1 for structured unitaries.
 
-**Benefit**: Reduces 2Q gate count for circuits with blocks of consecutive gates. This is enforced rather than assumed: a decomposition is kept only when it lowers the two-qubit gate count, with total instruction count as a tie-break. A block whose decomposition would not be cheaper is left exactly as it was.
+**Benefit**: Reduces 2Q gate count for circuits with blocks of consecutive gates. This is enforced rather than assumed: a decomposition is kept only when it lowers the two-qubit gate count. A block whose decomposition would not be cheaper is left exactly as it was, so the pass does not rewrite a block it emitted for a tie. A second run can still find more: a block that cancels brings the gates around it together, and they may form a new block.
 
 **Two independent gates decide the outcome**, and both are needed:
 

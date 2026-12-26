@@ -36,12 +36,11 @@
 // look. Anything not named below is a violation wherever it appears, including
 // in files that do not exist yet.
 //
-// The entries on that list are deliberate. optimize_1q.cpp decomposes
-// Matrix2cd, Matrix4d and MatrixXd, and test_r1214_kak_diagnostic.cpp
-// factorises a Matrix4cd by QR. Each is a different C++ type from the backend's
-// dynamic complex matrix and therefore mangles differently and cannot merge
-// with it. They carry no floating-point-model risk from the seam, so they are
-// permitted in place rather than routed through it.
+// The one entry on that list is deliberate. test_r1214_kak_diagnostic.cpp
+// factorises a Matrix4cd by QR, a different C++ type from the backend's dynamic
+// matrices, so it mangles differently and cannot merge with them. It carries no
+// floating-point-model risk from the seam, so it is permitted in place rather
+// than routed through it.
 //
 // A decomposition can also be instantiated without its class name ever being
 // written, through the convenience members Eigen puts on every matrix
@@ -85,13 +84,9 @@ struct Allowed {
     const char* type;  // the exact template argument
 };
 
-// Fixed-size and real-valued instantiations, which are distinct types from the
-// backend's dynamic complex ones and cannot merge with them.
+// Fixed-size instantiations, which are distinct types from the backend's
+// dynamic ones and cannot merge with them.
 const Allowed kAllowed[] = {
-    {"src/transpiler/optimisation/optimize_1q.cpp",
-     "Eigen::Matrix2cd,Eigen::ComputeFullU|Eigen::ComputeFullV"},
-    {"src/transpiler/optimisation/optimize_1q.cpp", "Eigen::Matrix4d"},
-    {"src/transpiler/optimisation/optimize_1q.cpp", "Eigen::MatrixXd"},
     {"tests/test_r1214_kak_diagnostic.cpp", "Eigen::Matrix4cd"},
 };
 

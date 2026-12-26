@@ -856,7 +856,8 @@ class DensityMatrix {
 - `trace()` returns $\text{Tr}(\rho)$, `purity()` returns $\text{Tr}(\rho^2)$
 - `is_valid(atol)` checks trace and Hermiticity, at the framework tolerance. An
   imaginary part on the diagonal counts against Hermiticity, and a matrix with an
-  entry that is not finite is not valid at any tolerance.
+  entry that is not finite is not valid at any tolerance. It throws
+  `lindblad::InvalidArgument` when `data` does not hold `dim * dim` entries.
   Positive semi-definiteness is NOT verified: a full check needs an
   eigendecomposition and is $O(4^n)$
 - `normalize()` divides every entry by the trace. It throws when there is no
@@ -1468,10 +1469,9 @@ the warning channel that it is the slower algorithm, and selecting `EigenBDC`
 emits one saying it is in force, since it is not the default either. Every kernel is available in every build, so the public API does not
 change shape with the build configuration.
 
-The autonne kernels take the project's floating-point flags as they are, being
-verified under both models by their own suite; the Eigen kernels run in a
-translation unit compiled under strict IEEE arithmetic, since Eigen's entry
-guards do not survive `-ffast-math`. All four are held to the same verification
+The autonne kernels are compiled under strict IEEE arithmetic by their own build,
+and the Eigen kernels run in a translation unit compiled the same way, since
+Eigen's entry guards do not survive `-ffast-math`. All four are held to the same verification
 described below. Kernels do not agree bit for bit, so a state truncated under
 one differs in its last digits from the same state truncated under another.
 The selection reaches every split the chain performs, the rebuild from dense

@@ -154,6 +154,11 @@ Key API:
   entry that is not finite is neither, at any tolerance
 - `trace()`
 
+`data` and `n_qubits` are public, so they can disagree. Every method above that
+reads the matrix throws `lindblad::InvalidArgument` when `data` does not hold
+$4^n$ entries for $n$ = `n_qubits`, and so does a default-constructed `Operator`,
+which has no entries.
+
 ## `lindblad::QuantumInfo`
 
 Quantum information metrics and helpers:
@@ -172,6 +177,9 @@ Important behaviors (from the implementation):
 
 - `process_fidelity` returns the squared quantity; take sqrt for the unsquared
   fidelity
+- `process_fidelity` and `average_gate_fidelity` throw
+  `lindblad::InvalidArgument` for operators of different widths, or whose data
+  does not match their width
 - `concurrence` throws if `rho.n_qubits != 2`
 - `partial_trace` takes the set of qubits to **trace out**; the complement defines the output subsystem
 
@@ -206,3 +214,4 @@ Relevant tests live in:
 ## Related Pages
 
 - [docs/APIOverview.md](../APIOverview.md)
+- [gate-analysis.md](gate-analysis.md): what a gate does, and random gates

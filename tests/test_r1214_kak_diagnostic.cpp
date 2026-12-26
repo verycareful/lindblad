@@ -661,12 +661,11 @@ TEST(R1214KakDiagnostic, AOneGateBlockIsReturnedUntouched) {
     }
 }
 
-// The guard breaks a tie on two-qubit count with total instruction count. A
-// generic operand decomposes to three interaction rotations, so a block of
-// THREE generic operands ties at three, and the decomposition then loses on
-// total length: three rotations plus up to four local corrections against three
-// instructions. Declining is the correct verdict and is asserted here because a
-// guard that only compared two-qubit counts would accept it.
+// The guard keeps a decomposition only when it lowers the two-qubit count, so a
+// tie is declined. A generic operand decomposes to three interaction rotations,
+// so a block of THREE generic operands ties at three. The block holds two-qubit
+// gates only, so a replacement that ties is never shorter, and this one is
+// longer: three rotations plus up to four local corrections.
 TEST(R1214KakDiagnostic, ATieOnTwoQubitCountIsDeclined) {
     QuantumCircuit src(2);
     src.h(0).cx(0, 1).rz(0.7, 1).t(0);

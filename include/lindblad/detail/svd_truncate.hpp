@@ -133,8 +133,13 @@ struct SvdPolicy {
     SvdReport report = SvdReport::Warn;
 };
 
-// The MPS layer a split belongs to, for the one-time notes below.
-enum class SvdLayer { Qubit, Qudit };
+// What a factorisation is for, in the one-time notes below: a bond split of one of
+// the MPS layers, or a call of linalg::svd.
+enum class SvdLayer { Qubit, Qudit, Linalg };
+
+// Emits, once per process for each layer, a short note when `method` is not the
+// default: that a Jacobi kernel is the slower one, or that EigenBDC is in force.
+void note_nondefault_svd_method(SvdLayer layer, SVDMethod method);
 
 // Emits, once per process for each layer, a short note for every setting of
 // `policy` that is not its default, so a caller who chose one is reminded that

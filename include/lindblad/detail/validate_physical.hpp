@@ -77,6 +77,9 @@ inline constexpr PhysicalProperty SUPEROP_TRACE_PRESERVING{
     "superoperator is not trace preserving",
     "max |Σ_r S[(r,r),(i,j)] - δ_ij|", "trace preservation"};
 
+inline constexpr PhysicalProperty HERMITICITY{
+    "matrix is not Hermitian", "max |A - A†|", "Hermiticity"};
+
 // A state's normalization and a density matrix's are separate properties
 // because they are separate residuals, measured over different objects. They
 // share a noun because a caller asking for the repair is asking for the same
@@ -293,6 +296,7 @@ double density_trace_real(const Complex128* rho, std::size_t dim);
 // included, where the residual is 2|Im A_ii|: a Hermitian matrix has a real
 // diagonal.
 double hermiticity_deviation(const Complex128* A, std::size_t rows);
+double hermiticity_deviation(const double* A, std::size_t rows);
 
 // The verdict of a predicate that answers rather than enforces: whether
 // `residual` is finite and at most `atol`. A residual that is not finite comes
