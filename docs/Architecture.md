@@ -230,6 +230,7 @@ Responsibilities:
 - `src/quantum_info/*.cpp`
 - `include/lindblad/linalg.hpp`
 - `src/linalg.cpp`
+- `include/lindblad/gate_analysis.hpp`
 
 Responsibilities:
 
@@ -237,6 +238,8 @@ Responsibilities:
 - Noise model registration and lookup
 - Operators, Pauli objects, and metrics used by primitives/algorithms
 - Matrix decompositions with stated error bounds, over `detail::eigen_backend`
+- The KAK decomposition, Weyl coordinates and Makhlin invariants of a two-qubit
+  gate
 
 ### 5. Transpiler
 

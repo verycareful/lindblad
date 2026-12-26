@@ -248,6 +248,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11323_validity_predicates.cpp
     test_v11330_operand_sizes.cpp
     test_v11330_kak.cpp
+    test_v11330_gate_analysis.cpp
     test_v11330_linalg.cpp
     v11321_helpers.cpp
 )

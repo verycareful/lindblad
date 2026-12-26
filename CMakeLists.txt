@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(lindblad VERSION 1.1.32.3 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.32.3.5")
+set(LINDBLAD_VERSION_LABEL "1.1.32.3.6")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -211,6 +211,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
     # decomposition's rounding does not depend on whether the target has FMA.
     set_source_files_properties(
         src/linalg.cpp
+        src/quantum_info/gate_analysis.cpp
         src/quantum_info/joint_diagonalise.cpp
         src/quantum_info/kak.cpp
         PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
@@ -322,6 +323,7 @@ add_library(lindblad_core STATIC
     src/quantum_info/operators.cpp
     src/quantum_info/states.cpp
     src/quantum_info/metrics.cpp
+    src/quantum_info/gate_analysis.cpp
     src/quantum_info/joint_diagonalise.cpp
     src/quantum_info/kak.cpp
     src/transpiler/basis_translator.cpp
