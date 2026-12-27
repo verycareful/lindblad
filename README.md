@@ -87,7 +87,7 @@ Lindblad is a high-performance C++23 quantum computing framework for circuit con
 - **Density Matrix** — Cache-blocked tensor gate application; exact Kraus operator noise channels
 - **Clifford** — Stabilizer tableau simulation with exact GF(2) expectation value tracking; exponential speedup for Clifford circuits
 - **MPS**: Tracked orthogonality centre, so truncation acts on Schmidt coefficients and marginals are local reads; verified truncated SVD (autonne divide and conquer by default) with a fidelity estimate and a rigorous lower bound; O(n·χ²) per-shot sampling
-- **AUTO** — Heuristic backend selection based on qubit count and noise model presence
+- **AUTO**: density matrix for noise, tableau for Clifford circuits, the exact statevector while it fits the qubit limit and the memory, and MPS beyond that; every result names the simulator that ran
 
 ### Noise and Quantum Information
 

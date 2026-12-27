@@ -183,6 +183,8 @@ a run that fails or by `load_failed_run()`.
 | `svd_rejection` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
 | `svd_accept_gram` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `false` |
 | `svd_report` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
+| `max_loss` | `MPSSimulator::Options`, `LocalBackend::Config` | `MPS_LOSS_DEFAULT` (0.01) |
+| `loss_response` | `MPSSimulator::Options`, `LocalBackend::Config` | `LossResponse::Warn` |
 | `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator::Options`, `LocalBackend::Config` | `QubitLimit::Enforce` |
 | `max_memory_mb` | every simulator's `Options`, `LocalBackend::Config` | `0` (automatic) |
 | `save_failed_runs` | `RunPlan::Options` | `SaveFailedRuns::Save` |
@@ -451,6 +453,15 @@ withdrawn once it is used.
   `Validation::Warn` or `Validation::Ignore` can produce: `RuntimeFailure`,
   rather than returning it as an answer.
 - A consistency check inside Lindblad that fails: `InternalError`.
+
+### An MPS run that truncates too much
+
+Truncation makes an answer approximate, and it is often what an MPS run is asked
+for, so how much is too much is yours to set. When the estimated share of the
+state a chain discarded passes `max_loss`, `loss_response` decides: `Throw` raises
+`RuntimeFailure` at that instruction, `Warn` (the default) emits one warning at the
+end of the run, and `Ignore` reports nothing. The result carries the figure in all
+three cases (see [Loss Limit](simulators.md#loss-limit)).
 
 ### Failures that leave the answer intact
 
