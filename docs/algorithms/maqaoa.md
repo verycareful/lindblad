@@ -48,7 +48,6 @@ Important options include:
 - `mixer_weights`
 - `initial_thetas`
 - `beta_base`
-- `lambda_co2`
 
 ## How to Invoke
 
@@ -120,7 +119,6 @@ The most important fields are:
 - `mixer_weights`: physics-informed mixer scaling
 - `initial_thetas`: per-qubit initial state preparation angles
 - `beta_base`: baseline beta scale for PI-MA-QAOA
-- `lambda_co2`: scalar objective weighting term
 - `optimizer` selects the minimiser: `"COBYLA"` (default, FLOP), `"NLOPT_COBYLA"`, `"NELDER_MEAD"`, `"BOBYQA"` (NLopt); an unknown name warns and runs the default
 - `initial_step` sets the first trial displacement along each parameter axis (default `0.3`)
 - `max_iterations` caps objective evaluations per layer under `layerwise`, for the whole run otherwise; reaching it reports `converged = false`

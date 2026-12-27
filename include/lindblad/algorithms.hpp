@@ -254,7 +254,6 @@ public:
         std::vector<double> initial_thetas;
 
         double beta_base   = PI_4;         // base angle scale for PI-MA-QAOA init
-        double lambda_co2  = 0.0;          // carbon/other weighting factor (0 = pure economic) - Can be anything but normalised to a "cost"
     };
 
     struct Result {
