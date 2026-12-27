@@ -51,7 +51,7 @@ SparsePauliOp qaoa_mixer_hamiltonian() {
 
 TEST(VQE, ConvergenceFlag) {
     VQE vqe;
-    vqe.options.max_iterations = 1;  // limit NLopt to one objective evaluation
+    vqe.options.max_iterations = 1;  // limit the optimizer to one objective evaluation
 
     auto hamiltonian = vqe_hamiltonian();
     auto ansatz = vqe_ansatz();

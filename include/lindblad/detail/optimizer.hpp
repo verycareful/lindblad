@@ -16,11 +16,10 @@
 // VQE, QAOA and MA-QAOA all pose the same problem: minimise a scalar objective
 // of a real parameter vector, derivative-free, under an evaluation cap and an
 // x tolerance, with or without a box. This header is the only place that knows
-// which library answers it. Two libraries do: FLOP (verycareful/FLOP) supplies
-// the default COBYLA; NLopt supplies its own COBYLA, Nelder-Mead and BOBYQA.
-// An algorithm names a backend, hands over its objective, and reads a
-// library-neutral outcome. Nothing above this seam includes <nlopt.h> or
-// <flop/flop.hpp>.
+// which library answers it: FLOP (verycareful/FLOP), with COBYLA (the default),
+// Nelder-Mead and BOBYQA. An algorithm names a backend, hands over its
+// objective, and reads a library-neutral outcome. Nothing above this seam
+// includes a FLOP header.
 //
 // The public knob stays a string (VQE::Options::optimizer and its two
 // siblings), so the mapping from names to backends lives here as well and the
@@ -85,13 +84,11 @@ inline double uniform_in(std::mt19937_64& rng, double lo, double hi) {
 // Backends
 // =============================================================================
 
-// Which library and method answers a minimisation request. FlopCobyla is the
-// project default; the three NLopt values exist because FLOP ships only
-// COBYLA today and the public options already promise Nelder-Mead and BOBYQA.
-enum class OptimizerBackend { FlopCobyla, NloptCobyla, NloptNelderMead, NloptBobyqa };
+// Which method answers a minimisation request. Cobyla is the project default.
+enum class OptimizerBackend { Cobyla, NelderMead, Bobyqa };
 
 // The public name for each backend, as a caller writes it into
-// Options::optimizer: "COBYLA", "NLOPT_COBYLA", "NELDER_MEAD", "BOBYQA".
+// Options::optimizer: "COBYLA", "NELDER_MEAD", "BOBYQA".
 std::string_view optimizer_name(OptimizerBackend backend) noexcept;
 
 // Every accepted public name, for diagnostics and documentation.
@@ -103,7 +100,7 @@ bool parse_optimizer_name(std::string_view name, OptimizerBackend& out) noexcept
 
 // Map a public name to its backend for an algorithm entry point. An unknown
 // name emits a warning through the warning channel naming `where` and the
-// offending string, and resolves to FlopCobyla, so a misspelt option degrades
+// offending string, and resolves to Cobyla, so a misspelt option degrades
 // to the documented default loudly rather than failing the run.
 OptimizerBackend resolve_optimizer(const std::string& name, const char* where);
 
@@ -111,16 +108,14 @@ OptimizerBackend resolve_optimizer(const std::string& name, const char* where);
 //
 // max_evaluations caps objective calls (the public field is named
 // max_iterations; for every method here one iteration is one evaluation).
-// xtol_rel is the relative x tolerance; each library measures it its own way
-// (FLOP against initial_step, NLopt against |x|), and both stop when the
-// trust region or simplex has shrunk to that scale. initial_step is the
-// displacement of the first n trial points from x0 along each axis, and every
-// backend is given it explicitly so no library-side default (NLopt's is
-// |x0_i| per coordinate) decides how much of a small budget the initial
-// simplex spends. lower/upper are either both empty (unbounded) or both of
-// size n.
+// xtol_rel is the x tolerance relative to initial_step: a run stops when its
+// trust region or simplex has shrunk to xtol_rel * initial_step. initial_step
+// is the displacement of the first n trial points from x0 along each axis, and
+// every backend is given it explicitly so no library-side default decides how
+// much of a small budget the opening points spend. lower/upper are either both empty
+// (unbounded) or both of size n.
 struct OptimizerSpec {
-    OptimizerBackend backend = OptimizerBackend::FlopCobyla;
+    OptimizerBackend backend = OptimizerBackend::Cobyla;
     int max_evaluations = 0;
     double xtol_rel = 0.0;
     double initial_step = 0.0;
@@ -133,14 +128,14 @@ struct OptimizerSpec {
 // x and f are the library's returned point and value when it reported a
 // finite one, and otherwise the best finite point inside the box that the
 // seam itself saw the objective evaluated at. The seam keeps that record on
-// every run, so a backend that returns without writing its result (NLopt on
-// a failure code) cannot surface an uninitialised value.
+// every run, so one that ends on a non-finite objective value still has an
+// answer.
 //
 // converged is true only when the backend stopped on a tolerance (x or f)
 // with a finite best value: reaching the evaluation cap, a roundoff-limited
-// exit, a library failure code and a non-finite objective all report false.
-// hit_evaluation_cap says whether the cap was the reason. status carries the
-// backend's own exit description for diagnostics.
+// exit and a non-finite objective all report false. hit_evaluation_cap says
+// whether the cap was the reason. status carries the backend's own exit
+// description for diagnostics.
 struct OptimizerOutcome {
     std::vector<double> x;
     double f = quiet_nan_strict();
@@ -152,9 +147,7 @@ struct OptimizerOutcome {
 };
 
 // The objective. Receives the trial point, returns its value. It may throw;
-// an exception propagates out of minimize() unchanged on the FLOP backend
-// and is re-thrown after the NLopt call returns on the NLopt backends (the
-// C frames in between are not unwound through).
+// an exception propagates out of minimize() unchanged.
 using Objective = std::function<double(std::span<const double>)>;
 
 // Run the minimisation described by `spec` from `x0`.
@@ -164,14 +157,12 @@ using Objective = std::function<double(std::span<const double>)>;
 // negative tolerance, bounds of the wrong size or a bound the start point
 // violates. The message names `where`.
 //
-// An NLopt method can also refuse a request the seam accepted, before it
-// evaluates anything: BOBYQA needs every box interval at least twice the
-// initial step wide, so a step above 2pi fails QAOA's [-2pi, 2pi] box. That
-// refusal (NLOPT_INVALID_ARGS) is the caller's arguments too and throws
-// std::invalid_argument, naming `where` and the method, with NLopt's own
-// reason after the colon. Any other NLopt failure code returned before the
-// first evaluation throws std::runtime_error with the same text: nothing ran,
-// so there is no point to report.
+// BOBYQA needs every box interval at least twice the initial step wide, so a
+// step above 2pi fails QAOA's [-2pi, 2pi] box: that throws InvalidArgument
+// naming `where`, the method and the step. Any other request FLOP refuses
+// before the first evaluation (a step so large that the method's arithmetic
+// overflows) throws InvalidArgument as well, with FLOP's own reason after the
+// colon.
 //
 // A non-finite objective value (checked by bit pattern, see is_finite_strict)
 // ends the run: the outcome carries the best finite point seen so far,

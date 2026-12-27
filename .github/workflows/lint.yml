@@ -37,10 +37,6 @@ jobs:
   tidy:
     name: clang-tidy (${{ inputs.scope }})
     runs-on: ubuntu-24.04
-    env:
-      # NLopt's build-time helper scripts declare a CMake floor below 3.5, which
-      # CMake 4 rejects. Same reason ci.yml sets this.
-      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
       - uses: actions/checkout@v5
         with:

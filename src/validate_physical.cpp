@@ -19,7 +19,7 @@
 //
 // The policy dispatch stays inline in detail/validate_physical.hpp under the
 // project-wide flags. Only the arithmetic is quarantined, matching the
-// mps_sim.cpp and NLopt precedents.
+// decomposition backend.
 
 #include "lindblad/detail/validate_physical.hpp"
 

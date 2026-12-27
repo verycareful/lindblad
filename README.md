@@ -1,10 +1,10 @@
 # Lindblad
 [![CI](https://img.shields.io/github/actions/workflow/status/verycareful/lindblad/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/verycareful/lindblad/actions/workflows/ci.yml)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square&logo=cplusplus&logoColor=white)](https://isocpp.org/)
-[![CMake](https://img.shields.io/badge/CMake-3.21+-064F8C?style=flat-square&logo=cmake&logoColor=white)](https://cmake.org/)
+[![CMake](https://img.shields.io/badge/CMake-3.25+-064F8C?style=flat-square&logo=cmake&logoColor=white)](https://cmake.org/)
 [![License: Lindblad v2.3](https://img.shields.io/badge/License-Lindblad%20v2.3-red.svg)](LICENSE)
 [![Status: Active](https://img.shields.io/badge/Status-Active-brightgreen?style=flat-square)](.)
-[![Version](https://img.shields.io/badge/version-1.1.33.1.9-blue?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.33.1.10-blue?style=flat-square)](CHANGELOG.md)
 
 > **License Notice:** This software is **proprietary and source-available**. Free for non-commercial and academic use only. Commercial use of any kind requires a separate written license agreement. Private non-commercial redistribution to specific peers/collaborators is permitted under the same license terms, for both unmodified copies (§3.1) and modifications (§3.2 of [LICENSE](LICENSE)). **Public redistribution in any form — including forks, copies, mirrors, package registries, and derivative works — is strictly prohibited without explicit written authorization from the author.** Public GitHub forks are technically permitted by GitHub's platform but are **not licensed** under this agreement for any purpose other than reviewing or submitting contributions via pull request; any other use of a fork constitutes a violation. By submitting any contribution (pull request, code snippet, bug fix, or similar) you grant the author a perpetual, irrevocable license to use and commercialize it while retaining your own copyright — see §6.3 of [LICENSE](LICENSE). See [LICENSE](LICENSE) for full terms — `lindblad.software@proton.me` for licensing inquiries.
 
@@ -160,7 +160,7 @@ docs/
 
 ## Build Requirements
 
-- CMake 3.21 or newer
+- CMake 3.25 or newer
 - Linux with a C++23 compiler: GCC or Clang, with OpenMP. Windows is not
   supported (see [docs/BuildAndTest.md](docs/BuildAndTest.md#supported-toolchains))
 - Git (for CMake FetchContent)
@@ -171,8 +171,7 @@ Dependencies fetched automatically at configure time:
 |---|---|---|---|
 | Eigen3 | 5.0.0 | MPL 2.0 | Dense linear algebra; selectable SVD kernels (`EigenBDC`, `EigenJacobi`) |
 | autonne | 0.3.1 | Apache 2.0 | Default MPS SVD kernels (`BDC`, `Jacobi`) and the bond-split rescue |
-| FLOP | 0.1.0.4 | MPL 2.0 | Default classical optimizer for VQE, QAOA and MA-QAOA (`COBYLA`) |
-| NLopt | 2.7.1 | LGPL 2.1 | Alternative optimizers (`NLOPT_COBYLA`, `NELDER_MEAD`, `BOBYQA`) |
+| FLOP | 0.1.2.3 | MPL 2.0 | Classical optimizers for VQE, QAOA and MA-QAOA (`COBYLA`, `NELDER_MEAD`, `BOBYQA`) |
 | GoogleTest | 1.14.0 | BSD 3-Clause | Test suite only |
 | Google Benchmark | 1.8.3 | Apache 2.0 | Benchmarks only (optional) |
 | pybind11 | 2.12.0 | BSD 3-Clause | Python bindings (optional) |

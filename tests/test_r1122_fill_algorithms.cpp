@@ -469,8 +469,8 @@ TEST(R1122FillAlgo, VqeComputesGroundStateWithRandomInit) {
 
     VQE vqe;
     vqe.options.max_iterations = 120;
-    // NELDER_MEAD: covers the optimizer-selection branch and behaves well on
-    // a 1-parameter landscape (NLopt's COBYLA is unreliable in 1-D).
+    // NELDER_MEAD: covers the optimizer-selection branch on a 1-parameter
+    // landscape.
     vqe.options.optimizer = "NELDER_MEAD";
     auto res = vqe.compute_minimum_eigenvalue(h, ansatz, {});  // random init
     EXPECT_NEAR(res.eigenvalue, -1.0, 0.05) << "ground state of Z is |1>";
@@ -479,10 +479,8 @@ TEST(R1122FillAlgo, VqeComputesGroundStateWithRandomInit) {
 }
 
 TEST(R1122FillAlgo, VqeEigenvalueIsAlwaysFinite) {
-    // Pins the NLopt failure guard: 1-D COBYLA is known to bail without
-    // writing the objective value, which used to surface an uninitialised
-    // eigenvalue (observed as -nan). The recorded history minimum must be
-    // returned instead, and the value must always be finite.
+    // A minimiser that ends without writing its result must not surface an
+    // uninitialised eigenvalue: the value is always finite.
     SparsePauliOp h(std::vector<PauliString>{PauliString("Z")});
     QuantumCircuit ansatz(1);
     ansatz.ry("t", 0);

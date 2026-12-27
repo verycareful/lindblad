@@ -25,7 +25,7 @@
 // floating-point model is entitled to reason about.
 //
 // Separately, QAOA::optimize read an UNINITIALISED min_val straight into
-// Result::optimal_value: NLopt failure codes can return without writing it, so
+// Result::optimal_value: a minimiser can fail without writing its result, so
 // the field could carry an indeterminate stack value. It is now seeded with a
 // bit-built quiet NaN and `converged` additionally requires the result to be
 // finite, so a failed run reports something detectable instead of garbage.

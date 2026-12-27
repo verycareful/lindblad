@@ -17,9 +17,9 @@ Fields and defaults (from the header):
 
 - `p = 1`: number of layers
 - `max_iterations = 200`: cap on objective evaluations, per layer under `layerwise` and for the whole run otherwise (one evaluation per iteration for every method here). Reaching it ends the run with `converged = false`
-- `convergence_threshold = 1e-6`: relative `x` tolerance at which the minimiser declares convergence
-- `optimizer = "COBYLA"`: which minimiser runs the classical loop. `"COBYLA"` is FLOP's; `"NLOPT_COBYLA"`, `"NELDER_MEAD"` and `"BOBYQA"` are NLopt's. An unknown name warns and runs the default
-- `initial_step = 0.3`: first trial displacement along each parameter axis, in radians. BOBYQA needs every parameter interval at least twice the step wide, so with the `[-2*pi, 2*pi]` box a step above `2*pi` makes it refuse the request before evaluating anything; that throws `std::invalid_argument` naming `MAQAOA::optimize` and the method, with NLopt's own reason after the colon, on the layerwise path as on the joint one
+- `convergence_threshold = 1e-6`: `x` tolerance at which the minimiser declares convergence, relative to `initial_step`: the run stops when its trust region or simplex has shrunk to `convergence_threshold * initial_step`
+- `optimizer = "COBYLA"`: which minimiser runs the classical loop. `"COBYLA"`, `"NELDER_MEAD"` or `"BOBYQA"`. An unknown name warns and runs the default
+- `initial_step = 0.3`: first trial displacement along each parameter axis, in radians. BOBYQA needs every parameter interval at least twice the step wide, so with the `[-2*pi, 2*pi]` box a step above `2*pi` makes it refuse the request before evaluating anything; that throws `InvalidArgument` naming `MAQAOA::optimize`, the method, the step and the room it has, on the layerwise path as on the joint one
 - `layerwise = false`: enable layer-by-layer optimization
 - `progressive = false`: keep earlier layers free when layerwise
 - `seed = 0`: seed for the initial parameter perturbation; `0` draws from `std::random_device`. The draw is bit-identical across compilers for a given seed

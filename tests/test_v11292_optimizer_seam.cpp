@@ -9,13 +9,11 @@
 
 // 1.1.29.2 - the edges of the two seam fixes that the 1.1.29.1 pins leave open.
 //
-// NLopt can refuse a request before it evaluates anything, and the seam used
-// to report that as "the optimiser produced no finite objective value", which
-// names the wrong cause. The 1.1.29.1 pins check that the refusal is now an
-// invalid_argument naming the entry point and the method. What they do not
-// check is that NLopt's own reason reaches the caller, which is the part that
-// tells them what to change, nor that MA-QAOA, whose two paths share the same
-// box as QAOA, surfaces it the same way.
+// A method can refuse a request before it evaluates anything. The refusal is
+// an invalid_argument naming the entry point and the method, and it must say
+// what to change: for BOBYQA on a box too narrow for its step, the step and the
+// room it has; for any other refusal, the library's own reason. MA-QAOA, whose
+// two paths share the same box as QAOA, surfaces it the same way.
 //
 // uniform_in moves a result equal to hi to the largest double below it. On a
 // degenerate range (lo == hi) every draw takes that branch, and there is no
@@ -27,10 +25,13 @@
 #include "lindblad/algorithms.hpp"
 #include "lindblad/constants.hpp"
 #include "lindblad/detail/optimizer.hpp"
+#include "lindblad/errors.hpp"
 #include "lindblad/operators.hpp"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -45,8 +46,7 @@ namespace {
 
 constexpr const char* kWhere = "V11292OptimizerSeam";
 
-// The text after this marker is NLopt's own reason, or the code's name when
-// NLopt left none.
+// The text after this marker is FLOP's own reason.
 constexpr const char* kReasonMarker = "refused the request before any evaluation: ";
 
 std::string reason_in(const std::string& msg) {
@@ -66,19 +66,19 @@ SparsePauliOp cost() {
 }  // namespace
 
 // =============================================================================
-// NLopt refusals
+// Refusals
 // =============================================================================
 
-TEST(V11292OptimizerSeam, TheRefusalCarriesNloptsOwnReason) {
-    // BOBYQA needs each interval at least twice the step wide; [-1, 1] with a
-    // step of 1.5 fails that before any evaluation.
+TEST(V11292OptimizerSeam, TheRefusalOfANarrowBoxNamesTheStepAndTheRoom) {
+    // BOBYQA needs each interval at least twice the step wide. The second
+    // interval, half-width 0.75, is the only one a step of 1.25 does not fit.
     OptimizerSpec spec;
-    spec.backend = OptimizerBackend::NloptBobyqa;
+    spec.backend = OptimizerBackend::Bobyqa;
     spec.max_evaluations = 100;
     spec.xtol_rel = 1e-8;
-    spec.initial_step = 1.5;
-    spec.lower = {-1.0, -1.0, -1.0};
-    spec.upper = {1.0, 1.0, 1.0};
+    spec.initial_step = 1.25;
+    spec.lower = {-2.0, -0.5, -2.0};
+    spec.upper = {2.0, 1.0, 2.0};
 
     std::size_t calls = 0;
     const Objective counted = [&calls](std::span<const double>) {
@@ -88,13 +88,106 @@ TEST(V11292OptimizerSeam, TheRefusalCarriesNloptsOwnReason) {
     try {
         (void)minimize(spec, counted, std::vector<double>{0.0, 0.0, 0.0}, kWhere);
         FAIL() << "BOBYQA ran with a step wider than half its box";
-    } catch (const std::invalid_argument& e) {
-        const std::string reason = reason_in(e.what());
-        EXPECT_FALSE(reason.empty()) << e.what();
-        EXPECT_NE(reason, "INVALID_ARGS")
-            << "only the code's name arrived, not NLopt's explanation: " << e.what();
+    } catch (const InvalidArgument& e) {
+        const std::string msg = e.what();
+        for (const char* part : {kWhere, "BOBYQA", "initial_step", "1.25", "parameter 1", "0.75"})
+            EXPECT_NE(msg.find(part), std::string::npos) << part << " missing: " << msg;
     }
     EXPECT_EQ(calls, 0u);
+}
+
+TEST(V11292OptimizerSeam, TheRefusalTellsAStepJustAboveTheLimitFromTheLimit) {
+    // The step is one spacing above half the box: the closest pair the check can
+    // refuse. The message must still show two different numbers.
+    OptimizerSpec spec;
+    spec.backend = OptimizerBackend::Bobyqa;
+    spec.max_evaluations = 100;
+    spec.xtol_rel = 1e-8;
+    spec.lower = {-TWO_PI};
+    spec.upper = {TWO_PI};
+    spec.initial_step = std::nextafter(TWO_PI, std::numeric_limits<double>::max());
+    const Objective flat = [](std::span<const double>) { return 0.0; };
+    try {
+        (void)minimize(spec, flat, std::vector<double>{0.0}, kWhere);
+        FAIL() << "BOBYQA ran with a step wider than half its box";
+    } catch (const InvalidArgument& e) {
+        const std::string msg = e.what();
+        const auto number_after = [&msg](const std::string& marker) {
+            const std::size_t at = msg.find(marker);
+            return at == std::string::npos ? 0.0 : std::stod(msg.substr(at + marker.size()));
+        };
+        EXPECT_EQ(number_after("it is "), spec.initial_step) << msg;
+        EXPECT_EQ(number_after("parameter 0 is "), TWO_PI) << msg;
+    }
+}
+
+TEST(V11292OptimizerSeam, AStepOfExactlyHalfTheBoxRuns) {
+    OptimizerSpec spec;
+    spec.backend = OptimizerBackend::Bobyqa;
+    spec.max_evaluations = 100;
+    spec.xtol_rel = 1e-6;
+    spec.initial_step = 1.0;
+    spec.lower = {-1.0, -1.0};
+    spec.upper = {1.0, 1.0};
+    const Objective bowl = [](std::span<const double> x) {
+        return (x[0] - 0.25) * (x[0] - 0.25) + (x[1] + 0.5) * (x[1] + 0.5);
+    };
+    const auto out = minimize(spec, bowl, std::vector<double>{0.0, 0.0}, kWhere);
+    EXPECT_NEAR(out.x[0], 0.25, 1e-4);
+    EXPECT_NEAR(out.x[1], -0.5, 1e-4);
+}
+
+TEST(V11292OptimizerSeam, AnyOtherRefusalCarriesTheLibrarysReason) {
+    // A step at the top of a double's range overflows every method's opening
+    // points, so each refuses it before the first evaluation.
+    for (OptimizerBackend b : {OptimizerBackend::Cobyla, OptimizerBackend::NelderMead,
+                               OptimizerBackend::Bobyqa}) {
+        SCOPED_TRACE(std::string(optimizer_name(b)));
+        OptimizerSpec spec;
+        spec.backend = b;
+        spec.max_evaluations = 100;
+        spec.xtol_rel = 1e-8;
+        spec.initial_step = std::numeric_limits<double>::max();
+        std::size_t calls = 0;
+        const Objective counted = [&calls](std::span<const double>) {
+            ++calls;
+            return 0.0;
+        };
+        const double big = std::numeric_limits<double>::max() / 2.0;
+        try {
+            (void)minimize(spec, counted, std::vector<double>{big, 0.0}, kWhere);
+            ADD_FAILURE() << "a step that overflows the opening points ran";
+        } catch (const InvalidArgument& e) {
+            const std::string msg = e.what();
+            EXPECT_NE(msg.find(kWhere), std::string::npos) << msg;
+            EXPECT_NE(msg.find(optimizer_name(b)), std::string::npos) << msg;
+            EXPECT_NE(reason_in(msg).find("initial_step"), std::string::npos) << msg;
+        }
+        EXPECT_EQ(calls, 0u);
+    }
+}
+
+TEST(V11292OptimizerSeam, TheObjectivesOwnInvalidArgumentIsNotCalledARefusal) {
+    // The objective's exception and FLOP's refusal have the same type. Only a
+    // refusal made before the first evaluation is the library's.
+    for (OptimizerBackend b : {OptimizerBackend::Cobyla, OptimizerBackend::NelderMead,
+                               OptimizerBackend::Bobyqa}) {
+        SCOPED_TRACE(std::string(optimizer_name(b)));
+        OptimizerSpec spec;
+        spec.backend = b;
+        spec.max_evaluations = 100;
+        spec.xtol_rel = 1e-8;
+        spec.initial_step = 0.5;
+        const Objective thrower = [](std::span<const double>) -> double {
+            throw std::invalid_argument("the circuit is malformed");
+        };
+        try {
+            (void)minimize(spec, thrower, std::vector<double>{0.0, 0.0}, kWhere);
+            ADD_FAILURE() << "the exception was swallowed";
+        } catch (const std::invalid_argument& e) {
+            EXPECT_STREQ(e.what(), "the circuit is malformed");
+        }
+    }
 }
 
 TEST(V11292OptimizerSeam, MaqaoaBobyqaWithAStepTooWideForTheBoxIsAnInvalidArgument) {
