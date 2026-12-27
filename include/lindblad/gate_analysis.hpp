@@ -18,6 +18,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <string>
 #include <vector>
 
 // =============================================================================
@@ -26,9 +28,11 @@
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
 // invariants. For a gate on any number of qubits: its Pauli transfer matrix, the
 // state that holds it, its Schmidt decomposition across a split of the qubits, how much
-// it entangles on average, and its concurrence canonical decomposition. And random gates to try them on. The analysis is computed under strict floating point
-// with no contraction, so the error bounds below hold in every build. The random
-// gates come from linalg::qr, whose last digits can differ between builds.
+// it entangles on average, its concurrence canonical decomposition, and whether it is
+// another gate up to one-qubit gates. And random gates to try them on. The analysis is
+// computed under strict floating point with no contraction, so the error bounds below
+// hold in every build. The random gates come from linalg::qr, whose last digits can
+// differ between builds.
 //
 // A local gate is a one-qubit gate on each qubit. Two gates that differ only by
 // local gates before and after, and by a global phase, have the same Weyl
@@ -145,6 +149,22 @@ struct ConcurrenceCanonical {
     // up to an odd multiple of π, the last is lower by π. So the sum is a multiple of
     // 2π and A has determinant 1.
     std::vector<double> angles;
+};
+
+// U1 = e^(i·phase) · (after[n-1] ⊗ ... ⊗ after[0]) · U2 · (before[n-1] ⊗ ... ⊗ before[0])
+//
+// The other fields are as in LuResult. The distance between two gates on n qubits is the
+// Frobenius norm of their difference over √(2^n), which is that of their states
+// (choi_state).
+struct GateLuResult {
+    LuVerdict verdict = LuVerdict::Undecided;
+    LuReason reason = LuReason::FreeRotation;
+    // The numbers behind the reason. Its qubits are those of the states: q below n is the
+    // output q of the gate, and n + q the input q.
+    std::string detail;
+    double error = std::numeric_limits<double>::infinity();
+    double phase = 0.0;
+    std::vector<std::array<Complex128, 4>> before, after;  // empty unless Equivalent
 };
 
 // -----------------------------------------------------------------------------
@@ -405,6 +425,21 @@ ConcurrenceCanonical concurrence_canonical_decomposition(
     const Operator& op, const CanonicalOptions& options = {});
 std::vector<double> concurrence_spectrum(const Operator& op,
                                          const CanonicalOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// locally_equivalent
+// -----------------------------------------------------------------------------
+//   u1, u2  = gates on the same number of qubits, 1 to
+//             max_lu_qubits(options.qubit_limit) / 2: 4, or 5 with QubitLimit::Lift
+//   options = see LuOptions. atol is a distance as GateLuResult measures it
+//
+// Whether u1 is u2 with one-qubit gates before and after it and a global phase, and with
+// which: local_unitary_equivalence of the two choi_states, whose header says how it decides
+// and what each verdict claims. A permutation of the qubits is not tried.
+//
+// For two qubits weyl_coordinates decides it as well, and never leaves it open.
+GateLuResult locally_equivalent(const Operator& u1, const Operator& u2,
+                                const LuOptions& options = {});
 
 // -----------------------------------------------------------------------------
 // random_unitary, random_local_unitary

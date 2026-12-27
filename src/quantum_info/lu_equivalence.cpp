@@ -11,6 +11,7 @@
 //
 // Compiled -fno-fast-math -ffp-contract=off (see the top-level CMakeLists.txt).
 
+#include "lindblad/gate_analysis.hpp"
 #include "lindblad/state_analysis.hpp"
 
 #include "analysis_checks.hpp"
@@ -23,6 +24,7 @@
 #include "lindblad/detail/optimizer.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/validate.hpp"
+#include "lindblad/detail/validate_physical.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -302,6 +304,21 @@ std::string width_text(int widest, QubitLimit limit, int lifted) {
                 : "");
 }
 
+// The amplitudes of choi_state(op), with refusals that name ctx.
+Amplitudes gate_amplitudes(const Operator& op, const ValidationOptions& validation,
+                           const char* ctx) {
+    const std::size_t rows = detail::matrix_rows(op.n_qubits, ctx);
+    detail::check_entries(op, rows, ctx);
+    std::vector<Complex128> storage;
+    const Complex128* U = detail::check_unitary_fixing(op.data, rows, validation, ctx, storage).data();
+    const double root = std::sqrt(static_cast<double>(rows));
+    Amplitudes out(rows * rows);
+    for (std::size_t in = 0; in < rows; ++in)
+        for (std::size_t o = 0; o < rows; ++o)
+            out[in * rows + o] = {U[o * rows + in].real / root, U[o * rows + in].imag / root};
+    return out;
+}
+
 }  // namespace
 
 LuResult local_unitary_equivalence(const Statevector& psi, const Statevector& phi,
@@ -331,6 +348,41 @@ LuResult local_unitary_equivalence(const Statevector& psi, const Statevector& ph
     if (out.verdict == LuVerdict::Equivalent) {
         out.phase = d.match.phase;
         for (const Mat2& U : d.match.locals) out.locals.push_back(detail::strict::store(U));
+    }
+    return out;
+}
+
+GateLuResult locally_equivalent(const Operator& u1, const Operator& u2,
+                                const LuOptions& options) {
+    constexpr const char* ctx = "QuantumInfo::locally_equivalent";
+    check_options(options, ctx);
+    if (u1.n_qubits != u2.n_qubits)
+        detail::throw_structure(ctx, "the gates must be on the same number of qubits, got " +
+                                         std::to_string(u1.n_qubits) + " and " +
+                                         std::to_string(u2.n_qubits));
+    const int n = u1.n_qubits, widest = max_lu_qubits(options.qubit_limit) / 2;
+    if (n < 1 || n > widest)
+        detail::throw_structure(
+            ctx, "the gates are on " + std::to_string(n) + " qubits, not on 1 to " +
+                     width_text(widest, options.qubit_limit, LIFTED_MAX_LU_QUBITS / 2));
+    const Amplitudes psi = gate_amplitudes(u1, options.validation, ctx);
+    const Amplitudes phi = gate_amplitudes(u2, options.validation, ctx);
+    check_lu_memory(2 * n, ctx);
+
+    Decision d = decide(psi, phi, 2 * n, options, ctx);
+    GateLuResult out;
+    out.verdict = d.verdict;
+    out.reason = d.reason;
+    out.detail = std::move(d.detail);
+    out.error = d.match.distance;
+    if (out.verdict == LuVerdict::Equivalent) {
+        out.phase = d.match.phase;
+        // V on the inputs of the state of U gives that of U·Vᵀ.
+        for (int q = 0; q < n; ++q) {
+            out.after.push_back(detail::strict::store(d.match.locals[q]));
+            out.before.push_back(
+                detail::strict::store(detail::strict::transpose(d.match.locals[n + q])));
+        }
     }
     return out;
 }

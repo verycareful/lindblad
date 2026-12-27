@@ -7,7 +7,7 @@
 // non-commercial and academic use; commercial use requires a separate
 // Commercial License Agreement with the Author.
 
-// 1.1.34.0 - whether two states differ only by one-qubit gates.
+// 1.1.34.0 - whether two states, or two gates, differ only by one-qubit gates.
 
 #include <gtest/gtest.h>
 
@@ -18,6 +18,7 @@
 #include "v11331_helpers.hpp"
 #include "v11340_helpers.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -411,4 +412,154 @@ TEST(V11340LuEquivalence, Refusals) {
     for (Cx& z : huge) z = Cx{1e100L, 0} * z;
     EXPECT_THROW(QuantumInfo::local_unitary_equivalence(to_state(huge), to_state(huge), through),
                  RuntimeFailure);
+}
+
+// =============================================================================
+// Gates
+// =============================================================================
+
+namespace {
+
+// high ⊗ low for factors of any size.
+Matrix tensor_product(const Matrix& high, const Matrix& low) {
+    const int a = side(high), b = side(low), n = a * b;
+    Matrix out(high.size() * low.size());
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+            out[i * n + j] = high[i / b * a + j / b] * low[i % b * b + j % b];
+    return out;
+}
+
+// The gate on every qubit, with that on qubit 0 in the lowest bit.
+Matrix on_all(const std::vector<Matrix>& gates) {
+    Matrix out = gates[0];
+    for (std::size_t q = 1; q < gates.size(); ++q) out = tensor_product(gates[q], out);
+    return out;
+}
+
+Matrix random_locals(int n, std::mt19937_64& rng) {
+    std::vector<Matrix> gates;
+    for (int q = 0; q < n; ++q) gates.push_back(haar(2, rng));
+    return on_all(gates);
+}
+
+Matrix phase_times(double angle, Matrix m) {
+    for (Cx& z : m) z = unit(angle) * z;
+    return m;
+}
+
+// Equivalent, by gates that turn u2 into u1 here.
+void expect_rebuilt(const GateLuResult& r, const Matrix& u1, const Matrix& u2,
+                    const std::string& what) {
+    ASSERT_EQ(r.verdict, LuVerdict::Equivalent) << what << ": " << r.detail;
+    std::vector<Matrix> before, after;
+    for (const auto& U : r.before) before.push_back(to_matrix(U));
+    for (const auto& U : r.after) after.push_back(to_matrix(U));
+    ASSERT_EQ(before.size(), after.size()) << what;
+    const Matrix rebuilt = phase_times(r.phase, mul(on_all(after), mul(u2, on_all(before))));
+    EXPECT_LE(worst_difference(rebuilt, u1), 1e-12) << what;
+    Real squares = 0;
+    for (std::size_t i = 0; i < u1.size(); ++i) {
+        const Real d = size(rebuilt[i] - u1[i]);
+        squares += d * d;
+    }
+    EXPECT_NEAR(static_cast<double>(std::sqrt(squares / side(u1))), r.error, 1e-14) << what;
+}
+
+GateLuResult compare_gates(const Matrix& u1, const Matrix& u2, const LuOptions& options = {}) {
+    return QuantumInfo::locally_equivalent(to_operator(u1), to_operator(u2), options);
+}
+
+const Matrix kCx = {{1}, {0}, {0}, {0}, {0}, {0}, {0}, {1},
+                    {0}, {0}, {1}, {0}, {0}, {1}, {0}, {0}};  // control qubit 0
+const Matrix kCz = {{1}, {0}, {0}, {0}, {0}, {1}, {0}, {0},
+                    {0}, {0}, {1}, {0}, {0}, {0}, {0}, {-1}};
+const Matrix kSwap = {{1}, {0}, {0}, {0}, {0}, {0}, {1}, {0},
+                      {0}, {1}, {0}, {0}, {0}, {0}, {0}, {1}};
+
+}  // namespace
+
+TEST(V11340LocallyEquivalent, TheGatesBeforeAndAfterRebuildTheFirst) {
+    std::mt19937_64 rng(kSeed + 20);
+    for (int n = 1; n <= 4; ++n) {
+        for (int k = 0; k < 3; ++k) {
+            const Matrix u2 = haar(1 << n, rng);
+            const Matrix u1 =
+                phase_times(1.3, mul(random_locals(n, rng), mul(u2, random_locals(n, rng))));
+            expect_rebuilt(compare_gates(u1, u2), u1, u2, "n = " + std::to_string(n));
+        }
+    }
+}
+
+TEST(V11340LocallyEquivalent, NamedGates) {
+    expect_rebuilt(compare_gates(kCx, kCz), kCx, kCz, "CX and CZ");
+    expect_rebuilt(compare_gates(kSwap, kSwap), kSwap, kSwap, "SWAP");
+    const GateLuResult r = compare_gates(kCx, kSwap);
+    EXPECT_EQ(r.verdict, LuVerdict::Inequivalent) << r.detail;
+    EXPECT_TRUE(r.before.empty());
+    EXPECT_TRUE(r.after.empty());
+    // CX on qubits 0 and 1 of three, and on 1 and 2: the qubits are not permuted.
+    EXPECT_EQ(compare_gates(tensor_product(kI, kCx), tensor_product(kCx, kI)).verdict, LuVerdict::Inequivalent);
+}
+
+// The Weyl coordinates name the class of a two-qubit gate.
+TEST(V11340LocallyEquivalent, AgreesWithTheWeylCoordinates) {
+    std::mt19937_64 rng(kSeed + 21);
+    const auto chamber = [&rng](int k) -> std::array<double, 3> {
+        const double x = PI_4 * next_unit(rng);
+        const double y = x * next_unit(rng), z = y * (2 * next_unit(rng) - 1);
+        if (k % 4 == 1) return {x, x, z};
+        if (k % 4 == 2) return {x, 0.0, 0.0};
+        if (k % 4 == 3) return {x, y, -y};
+        return {x, y, z};
+    };
+    for (int k = 0; k < 24; ++k) {
+        const std::array<double, 3> a = chamber(k), b = chamber(k);
+        const std::array<double, 3> mirrored = {a[0], a[1], -a[2]};
+        const Matrix u = interaction(a);
+        for (const auto& other : {a, b, mirrored}) {
+            const Matrix v = mul(random_local(rng), mul(interaction(other), random_local(rng)));
+            const WeylCoordinates p = QuantumInfo::weyl_coordinates(to_operator(u));
+            const WeylCoordinates q = QuantumInfo::weyl_coordinates(to_operator(v));
+            const bool same = std::abs(p.kx - q.kx) < 1e-12 && std::abs(p.ky - q.ky) < 1e-12 &&
+                              std::abs(p.kz - q.kz) < 1e-12;
+            const GateLuResult r = compare_gates(u, v);
+            const std::string what = "pair " + std::to_string(k);
+            if (same)
+                expect_rebuilt(r, u, v, what);
+            else
+                EXPECT_EQ(r.verdict, LuVerdict::Inequivalent)
+                    << what << ": " << to_string(r.reason) << ", " << r.detail;
+        }
+    }
+}
+
+TEST(V11340LocallyEquivalent, Refusals) {
+    constexpr const char* kGateName = "QuantumInfo::locally_equivalent";
+    const auto refused = [](const Operator& a, const Operator& b, const LuOptions& options = {}) {
+        return refused_by([&] { QuantumInfo::locally_equivalent(a, b, options); });
+    };
+    const Operator cx = to_operator(kCx);
+    EXPECT_EQ(refused(cx, to_operator(tensor_product(kI, kCx))), kGateName);
+    EXPECT_EQ(refused(QuantumInfo::random_unitary(5, 1), QuantumInfo::random_unitary(5, 1)),
+              kGateName);
+    LuOptions options;
+    options.starts = -1;
+    EXPECT_EQ(refused(cx, cx, options), kGateName);
+    options = {};
+    options.atol = -1.0;
+    EXPECT_EQ(refused(cx, cx, options), kGateName);
+    Operator bad = cx;
+    bad.data[1] = Complex128(std::numeric_limits<double>::quiet_NaN(), 0.0);
+    EXPECT_EQ(refused(bad, cx), kGateName);
+    EXPECT_EQ(refused(cx, bad), kGateName);
+    Operator scaled = cx;
+    for (Complex128& z : scaled.data) z = Complex128(2.0 * z.real, 0.0);
+    EXPECT_EQ(refused(scaled, cx), kGateName);
+    EXPECT_EQ(refused(cx, scaled), kGateName);
+    const Quiet quiet;
+    options = {};
+    options.validation.repair = Repair::Attempt;
+    EXPECT_EQ(QuantumInfo::locally_equivalent(cx, scaled, options).verdict,
+              LuVerdict::Equivalent);
 }
