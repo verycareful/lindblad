@@ -127,46 +127,19 @@ int qudit_grover_auto_iters(int n, int d) {
     const double theta = std::asin(1.0 / std::sqrt(N));
     return std::max(1, static_cast<int>(std::round(PI / (4.0 * theta) - 0.5)));
 }
-} // anonymous namespace
 
-QuditGrover::Result QuditGrover::search(
-    int n, int d,
-    const std::vector<int>& target,
-    int num_iterations, int shots, uint64_t seed,
-    QuditBackend backend, const QuditNoiseModel* noise,
-    const QuditMPSOptions& mps_options)
-{
-    if (d < 2)
-        throw std::invalid_argument("QuditGrover::search: d must be >= 2");
-    if (n < 1)
-        throw std::invalid_argument("QuditGrover::search: n must be >= 1");
-    if (static_cast<int>(target.size()) != n)
-        throw std::invalid_argument(
-            "QuditGrover::search: target size must equal n");
-    for (int v : target)
-        if (v < 0 || v >= d)
-            throw std::invalid_argument(
-                "QuditGrover::search: target digit out of [0, d)");
-
-    return search_with_oracle(n, d,
-        [&](const std::vector<int>& x) -> bool { return x == target; },
-        num_iterations, shots, seed, backend, noise, mps_options);
-}
-
-QuditGrover::Result QuditGrover::search_with_oracle(
+// The search both entry points run, on arguments they have checked. Each brings
+// a QuditMpsRun of its own, so a message names the function the caller called.
+//
+// is_marked = whether the oracle marks a state, by its digits
+// mps_run   = the options of the call's chains, and what they lost
+QuditGrover::Result run_qudit_grover(
     int n, int d,
     const std::function<bool(const std::vector<int>&)>& is_marked,
     int num_iterations, int shots, uint64_t seed,
     QuditBackend backend, const QuditNoiseModel* noise,
-    const QuditMPSOptions& mps_options)
+    detail::QuditMpsRun& mps_run)
 {
-    detail::QuditMpsRun mps_run("QuditGrover::search_with_oracle", mps_options);
-    if (d < 2)
-        throw std::invalid_argument(
-            "QuditGrover::search_with_oracle: d must be >= 2");
-    if (n < 1)
-        throw std::invalid_argument(
-            "QuditGrover::search_with_oracle: n must be >= 1");
     if (shots < 1) shots = 1;
 
     if (backend == QuditBackend::CLIFFORD)
@@ -238,7 +211,7 @@ QuditGrover::Result QuditGrover::search_with_oracle(
         }
     }
 
-    Result result;
+    QuditGrover::Result result;
     result.num_iterations = num_iterations;
     result.d = d;
     result.n = n;
@@ -252,6 +225,50 @@ QuditGrover::Result QuditGrover::search_with_oracle(
     }
     result.probability = static_cast<double>(max_count) / static_cast<double>(shots);
     return result;
+}
+} // anonymous namespace
+
+QuditGrover::Result QuditGrover::search(
+    int n, int d,
+    const std::vector<int>& target,
+    int num_iterations, int shots, uint64_t seed,
+    QuditBackend backend, const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
+{
+    detail::QuditMpsRun mps_run("QuditGrover::search", mps_options);
+    if (d < 2)
+        throw std::invalid_argument("QuditGrover::search: d must be >= 2");
+    if (n < 1)
+        throw std::invalid_argument("QuditGrover::search: n must be >= 1");
+    if (static_cast<int>(target.size()) != n)
+        throw std::invalid_argument(
+            "QuditGrover::search: target size must equal n");
+    for (int v : target)
+        if (v < 0 || v >= d)
+            throw std::invalid_argument(
+                "QuditGrover::search: target digit out of [0, d)");
+
+    return run_qudit_grover(n, d,
+        [&](const std::vector<int>& x) -> bool { return x == target; },
+        num_iterations, shots, seed, backend, noise, mps_run);
+}
+
+QuditGrover::Result QuditGrover::search_with_oracle(
+    int n, int d,
+    const std::function<bool(const std::vector<int>&)>& is_marked,
+    int num_iterations, int shots, uint64_t seed,
+    QuditBackend backend, const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
+{
+    detail::QuditMpsRun mps_run("QuditGrover::search_with_oracle", mps_options);
+    if (d < 2)
+        throw std::invalid_argument(
+            "QuditGrover::search_with_oracle: d must be >= 2");
+    if (n < 1)
+        throw std::invalid_argument(
+            "QuditGrover::search_with_oracle: n must be >= 1");
+    return run_qudit_grover(n, d, is_marked, num_iterations, shots, seed, backend, noise,
+                            mps_run);
 }
 
 } // namespace algorithms

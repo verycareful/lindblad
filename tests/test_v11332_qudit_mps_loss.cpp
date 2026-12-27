@@ -359,6 +359,33 @@ TEST(V11332QuditAlgorithmLoss, BadOptionsAreRefusedOnEveryBackend) {
     }
 }
 
+// Both Grover entry points run one search, and each names itself in the warning
+// and in the refusal.
+TEST(V11332QuditAlgorithmLoss, GroverNamesTheEntryPointThatWasCalled) {
+    const std::vector<int> target{1, 2};
+    const auto marked = [&](const std::vector<int>& x) { return x == target; };
+    const auto search = [&](const QuditMPSOptions& o) {
+        (void)QuditGrover::search(2, kD, target, 1, 2, kSeed, QuditBackend::MPS, nullptr, o);
+    };
+    const auto with_oracle = [&](const QuditMPSOptions& o) {
+        (void)QuditGrover::search_with_oracle(2, kD, marked, 1, 2, kSeed, QuditBackend::MPS,
+                                              nullptr, o);
+    };
+    const auto check = [](const auto& call, const std::string& name) {
+        SCOPED_TRACE(name);
+        WarningCapture warnings;
+        call(options(1, MPS_LOSS_DEFAULT, LossResponse::Warn));
+        ASSERT_EQ(count_loss(warnings.messages()), 1);
+        EXPECT_TRUE(contains(warnings.messages().front(), name + ": truncation"));
+        const auto e = thrown<InvalidArgument>(
+            [&] { call(options(0, MPS_LOSS_DEFAULT, LossResponse::Warn)); });
+        ASSERT_TRUE(e.has_value());
+        expect_message(*e, {name + ": max_bond_dim"});
+    };
+    check(search, "QuditGrover::search");
+    check(with_oracle, "QuditGrover::search_with_oracle");
+}
+
 TEST(V11332QuditAlgorithmLoss, AnExactBackendHasNoLoss) {
     EXPECT_EQ(QuditSimon::solve(2, kD, clear_first, 3, kSeed).loss, 0.0);
 }
