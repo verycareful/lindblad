@@ -410,7 +410,7 @@ TEST(R1122FillFront, LocalBackendAutoSelectionAndBatch) {
     auto r_small = auto_backend.run(small, 64, 5);
     EXPECT_EQ(counts_total(r_small.counts), 64);
 
-    // Non-Clifford, more than 20 qubits: MPS route (bond dim stays tiny).
+    // Non-Clifford, 21 qubits: still the statevector route.
     QuantumCircuit wide(21, 21);
     wide.rx(0.3, 0);
     wide.measure_all();

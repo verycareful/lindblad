@@ -364,6 +364,45 @@ constexpr const char* to_string(SvdReport r) noexcept {
 inline constexpr double MPS_DEFAULT_CUTOFF = 1e-16;
 
 // =============================================================================
+// LossResponse - what an MPS run does once truncation has discarded too much
+// =============================================================================
+// A chain that needs more bonds than its cap allows is truncated, and its
+// answers move away from the exact ones. The loss of a chain is the estimated
+// share of the state its splits have discarded so far
+// (MPSState::discarded_share), from 0, nothing, to 1. A run compares it with
+// the simulator's max_loss, and this decides what follows when it is larger.
+//
+//   Throw  = stop at the instruction that passed the limit, with
+//            RuntimeFailure. For a caller who would rather have no answer than
+//            an approximate one.
+//   Warn   = finish, then emit one warning naming the loss. The default:
+//            truncation is often what an MPS run is asked for, and a run that
+//            went past what was accepted still has to say so.
+//   Ignore = say nothing, however much was discarded. WARNING: the answers can
+//            be far from the exact ones and nothing is thrown or emitted. The
+//            only trace is the loss in the result, which the caller has to read.
+//
+// The limit is compared with the estimate and not with the guaranteed bound
+// (MPSState::fidelity_lower_bound), which reaches 0 on circuits whose counts
+// are still nearly all right.
+enum class LossResponse { Throw, Warn, Ignore };
+
+// The enumerator's name, for diagnostics.
+constexpr const char* to_string(LossResponse r) noexcept {
+    switch (r) {
+        case LossResponse::Throw:  return "Throw";
+        case LossResponse::Warn:   return "Warn";
+        case LossResponse::Ignore: return "Ignore";
+    }
+    return "LossResponse(?)";
+}
+
+// Named values for max_loss; any other value in [0, 1] is accepted too.
+inline constexpr double MPS_LOSS_STRICT = 1e-6;
+inline constexpr double MPS_LOSS_DEFAULT = 0.01;
+inline constexpr double MPS_LOSS_LENIENT = 0.1;
+
+// =============================================================================
 // CanonicalForm - when an MPS restores canonical gauge before a bond split
 // =============================================================================
 // A bond split truncates on the singular values of a two-site block. Those are
