@@ -96,6 +96,7 @@ struct Result {
     double phase_estimate;            // φ = Σ_j digit_j / d^{j+1} ∈ [0, 1)
     int m;                            // number of clock qudits
     int d;                            // qudit dimension
+    double loss = 0.0;                // largest share of the state an MPS chain discarded
 };
 ```
 
@@ -106,13 +107,23 @@ static Result estimate(
     int m, int d,
     const std::vector<Complex128>& U,          // d×d row-major unitary
     const std::vector<Complex128>& eigenstate,  // d-element normalised amplitude vector
-    uint64_t seed = 0
+    uint64_t seed = 0,
+    QuditBackend backend = QuditBackend::STATEVECTOR,
+    const QuditNoiseModel* noise = nullptr,
+    const QuditMPSOptions& mps_options = {}
 );
 ```
+
+- `backend`: the simulator; `noise` is applied on `DENSITY_MATRIX` only
+- `mps_options`: bond cap and loss limit of the chains built on
+  `QuditBackend::MPS`. By default a call that discards more than 1% of the state
+  warns; see [Chain options](qudit-simulators.md#chain-options-for-the-algorithms)
 
 Runs the qudit QPE circuit and measures once. Single-shot — deterministic when `eigenstate` is an exact eigenstate of `U`.
 
 **Throws** `std::invalid_argument` if `d < 2`, `m < 1`, `U.size() != d*d`, or `eigenstate.size() != d`.
+
+Also throws `InvalidArgument` (a `std::invalid_argument`) if `mps_options` holds a bond cap below 1 or a `max_loss` outside $[0, 1]$, on every backend, and `RuntimeFailure` under `LossResponse::Throw` when a chain passes the limit.
 
 ## Related Pages
 

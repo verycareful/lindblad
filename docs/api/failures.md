@@ -183,8 +183,8 @@ a run that fails or by `load_failed_run()`.
 | `svd_rejection` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
 | `svd_accept_gram` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `false` |
 | `svd_report` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
-| `max_loss` | `MPSSimulator::Options`, `LocalBackend::Config` | `MPS_LOSS_DEFAULT` (0.01) |
-| `loss_response` | `MPSSimulator::Options`, `LocalBackend::Config` | `LossResponse::Warn` |
+| `max_loss` | `MPSSimulator::Options`, `LocalBackend::Config`, `QuditMPS`, `QuditMPSOptions` | `MPS_LOSS_DEFAULT` (0.01) |
+| `loss_response` | `MPSSimulator::Options`, `LocalBackend::Config`, `QuditMPS`, `QuditMPSOptions` | `LossResponse::Warn` |
 | `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator::Options`, `LocalBackend::Config` | `QubitLimit::Enforce` |
 | `max_memory_mb` | every simulator's `Options`, `LocalBackend::Config` | `0` (automatic) |
 | `save_failed_runs` | `RunPlan::Options` | `SaveFailedRuns::Save` |
@@ -465,6 +465,11 @@ state a chain discarded passes `max_loss`, `loss_response` decides: `Throw` rais
 `RuntimeFailure` at that instruction, `Warn` (the default) emits one warning at the
 end of the run, and `Ignore` says nothing. The result carries the figure in all
 three cases (see [Loss Limit](simulators.md#loss-limit)).
+
+A `QuditMPS` has the same two settings and no end of a run, so both `Throw` and
+`Warn` act at the operation that passed the limit (see
+[its loss limit](qudit-simulators.md#loss-limit)). A qudit algorithm on MPS takes
+them in `QuditMPSOptions` and warns once per call.
 
 > **Warning:** `LossResponse::Ignore` ignores. The answer can be badly wrong with
 > no exception and no warning; only the `loss` in the result shows it.

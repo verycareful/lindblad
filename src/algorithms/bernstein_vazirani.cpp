@@ -11,6 +11,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
+#include "lindblad/detail/qudit_mps_run.hpp"
 #include "lindblad/qudit/qudit_mps.hpp"
 #include "lindblad/qudit/qudit_clifford.hpp"
 #include "lindblad/qudit/qudit_noise_model.hpp"
@@ -212,8 +213,10 @@ std::vector<Complex128> QuditBernsteinVazirani::oracle_gate(int d, int s_i) {
 
 QuditBernsteinVazirani::Result QuditBernsteinVazirani::solve(
     const std::vector<int>& secret, int d, int shots, uint64_t seed,
-    QuditBackend backend, const QuditNoiseModel* noise)
+    QuditBackend backend, const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditBernsteinVazirani::solve", mps_options);
     if (d < 2)
         throw std::invalid_argument("QuditBernsteinVazirani::solve: d must be >= 2");
     if (secret.empty())
@@ -310,7 +313,7 @@ QuditBernsteinVazirani::Result QuditBernsteinVazirani::solve(
     // ── MPS path ─────────────────────────────────────────────────────────────
     if (backend == QuditBackend::MPS) {
         for (int shot = 0; shot < shots; ++shot) {
-            QuditMPS mps(n + 1, d);
+            QuditMPS mps = mps_run.chain(n + 1, d);
 
             mps.apply_1qudit(n, Xm);
             mps.apply_1qudit(n, Fd);
@@ -319,6 +322,8 @@ QuditBernsteinVazirani::Result QuditBernsteinVazirani::solve(
                 if (secret[static_cast<size_t>(i)] != 0)
                     mps.apply_2qudit(i, n, cadd[static_cast<size_t>(i)]);
             for (int i = 0; i < n; ++i) mps.apply_1qudit(i, Fdi);
+
+            mps_run.record(mps);
 
             auto outcome = mps.measure(seed + static_cast<uint64_t>(shot));
             for (int i = 0; i < n; ++i)
@@ -331,7 +336,7 @@ QuditBernsteinVazirani::Result QuditBernsteinVazirani::solve(
             recovered[static_cast<size_t>(i)] = static_cast<int>(
                 std::max_element(v.begin(), v.end()) - v.begin());
         }
-        return Result{recovered, d, n};
+        return Result{recovered, d, n, mps_run.finish()};
     }
 
     // ── STATEVECTOR path (default) ───────────────────────────────────────────

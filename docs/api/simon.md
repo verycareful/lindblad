@@ -104,6 +104,7 @@ struct Result {
     int d;
     int n;
     int quantum_queries;       // number of quantum circuit executions performed
+    double loss = 0.0;         // largest share of the state an MPS chain discarded
 };
 ```
 
@@ -114,16 +115,28 @@ static Result solve(
     int n, int d,
     const std::function<std::vector<int>(const std::vector<int>&)>& f,
     int extra_samples = 3,
-    uint64_t seed = 0
+    uint64_t seed = 0,
+    QuditBackend backend = QuditBackend::STATEVECTOR,
+    const QuditNoiseModel* noise = nullptr,
+    const QuditMPSOptions& mps_options = {}
 );
 ```
 
-Runs O(n+extra_samples) quantum circuit queries, then performs Gaussian elimination over GF(d) to recover s.
+- `backend`: the simulator; `noise` is applied on `DENSITY_MATRIX` only
+- `mps_options`: bond cap and loss limit of the chains built on
+  `QuditBackend::MPS`. By default a call that discards more than 1% of the state
+  warns; see [Chain options](qudit-simulators.md#chain-options-for-the-algorithms)
+
+Runs O(n+extra_samples) quantum circuit queries, then recovers s: by Gaussian
+elimination over GF(d) for prime `d`, and by a search over $Z_d^n$ checked against
+`f` for composite `d`.
 
 - `extra_samples`: additional queries beyond the minimum (n-1). Increase if incorrect results are obtained.
-- `d` must be **prime**. Throws `std::invalid_argument` if d is composite.
+- `d`: any dimension from 2 up, prime or composite.
 
-**Throws** `std::invalid_argument` if `d < 2`, `d` is not prime, `n < 1`, or `f` returns a vector of wrong size or with out-of-range digits.
+**Throws** `std::invalid_argument` if `d < 2`, `n < 1`, or `f` returns a vector of wrong size or with out-of-range digits.
+
+Also throws `InvalidArgument` (a `std::invalid_argument`) if `mps_options` holds a bond cap below 1 or a `max_loss` outside $[0, 1]$, on every backend, and `RuntimeFailure` under `LossResponse::Throw` when a chain passes the limit.
 
 ## Related Pages
 

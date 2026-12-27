@@ -12,6 +12,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
+#include "lindblad/detail/qudit_mps_run.hpp"
 #include "lindblad/qudit/qudit_mps.hpp"
 #include "lindblad/qudit/qudit_clifford.hpp"
 #include "lindblad/qudit/qudit_noise_model.hpp"
@@ -169,8 +170,10 @@ QuditPhaseEstimation::Result QuditPhaseEstimation::estimate(
     const std::vector<Complex128>& eigenstate,
     uint64_t seed,
     QuditBackend backend,
-    const QuditNoiseModel* noise)
+    const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditPhaseEstimation::estimate", mps_options);
     if (d < 2)
         throw std::invalid_argument("QuditPhaseEstimation::estimate: d must be >= 2");
     if (m < 1)
@@ -232,7 +235,7 @@ QuditPhaseEstimation::Result QuditPhaseEstimation::estimate(
                 eigenstate[static_cast<size_t>(v)];
         }
 
-        QuditMPS mps(sv_tmp);
+        QuditMPS mps = mps_run.chain(sv_tmp);
         for (int j = 0; j < m; ++j) mps.apply_1qudit(j, F);
         for (int j = 0; j < m; ++j) {
             const int power = static_cast<int>(QuditStatevector::ipow(static_cast<size_t>(d), j));
@@ -240,6 +243,7 @@ QuditPhaseEstimation::Result QuditPhaseEstimation::estimate(
             mps.apply_2qudit(j, m, ctrl_U);
         }
         for (int j = 0; j < m; ++j) mps.apply_1qudit(j, Fd);
+        mps_run.record(mps);
         const auto outcome = mps.measure(seed);
 
         std::vector<int> phase_digits(outcome.begin(), outcome.begin() + m);
@@ -249,7 +253,7 @@ QuditPhaseEstimation::Result QuditPhaseEstimation::estimate(
             phase += static_cast<double>(outcome[static_cast<size_t>(j)]) * power_inv;
             power_inv /= static_cast<double>(d);
         }
-        return Result{phase_digits, phase, m, d};
+        return Result{phase_digits, phase, m, d, mps_run.finish()};
     }
 
     // ── STATEVECTOR path (default) ───────────────────────────────────────────
