@@ -1833,9 +1833,6 @@ static void record_options(detail::FailureCollector& failure,
     failure.add_option("shot_counting", option_value(o.shot_counting));
     failure.add_option("shot_counting_distinct_fraction",
                        option_value(o.shot_counting_distinct_fraction));
-    failure.add_option("precision", option_value(o.precision));
-    failure.add_option("zero_threshold", option_value(o.zero_threshold));
-    failure.add_option("threshold", option_value(o.threshold));
     failure.add_option("fusion_enable", option_value(o.fusion_enable));
     failure.add_option("fusion_threshold", option_value(o.fusion_threshold));
     failure.add_option("fusion_max_qubit", option_value(o.fusion_max_qubit));

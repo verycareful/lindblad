@@ -324,9 +324,8 @@ TEST(V11311FailedRun, TheRecordNamesEveryOptionOfTheRunAndOfThePlan) {
         "shot_memory",          "shot_counting",   "shot_counting_distinct_fraction"};
     const std::vector<std::vector<std::string>> backend_names = {
         {"shot_team_min_cached_states", "min_amplitudes_per_thread", "thread_placement",
-         "qubit_limit", "precision", "zero_threshold", "threshold", "fusion_enable",
-         "fusion_threshold", "fusion_max_qubit", "fusion_costs", "fusion_calibration",
-         "record_phase_times"},
+         "qubit_limit", "fusion_enable", "fusion_threshold", "fusion_max_qubit",
+         "fusion_costs", "fusion_calibration", "record_phase_times"},
         {"shot_team_min_cached_states", "min_amplitudes_per_thread", "thread_placement"},
         {"max_bond_dim", "svd_method", "svd_rejection", "svd_accept_gram", "svd_report",
          "canonical_form", "unchecked_gates", "qubit_limit"},
