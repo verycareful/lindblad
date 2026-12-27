@@ -269,5 +269,13 @@ PYBIND11_MODULE(lindblad, m) {
 
     py::class_<lindblad::backends::BackendResult>(m, "BackendResult")
         .def_readonly("counts", &lindblad::backends::BackendResult::counts)
+        // The enumerator's name, such as "MPS".
+        .def_property_readonly("simulator", [](const lindblad::backends::BackendResult& r) {
+            return std::string(to_string(r.simulator));
+        })
+        .def_readonly("loss", &lindblad::backends::BackendResult::loss)
+        .def_readonly("shots_over_max_loss", &lindblad::backends::BackendResult::shots_over_max_loss)
+        .def_readonly("fidelity_estimate", &lindblad::backends::BackendResult::fidelity_estimate)
+        .def_readonly("fidelity_lower_bound", &lindblad::backends::BackendResult::fidelity_lower_bound)
         .def_readonly("simulation_time_seconds", &lindblad::backends::BackendResult::simulation_time_seconds);
 }

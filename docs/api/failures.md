@@ -183,6 +183,8 @@ a run that fails or by `load_failed_run()`.
 | `svd_rejection` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdRejection::Fix` |
 | `svd_accept_gram` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `false` |
 | `svd_report` | `MPSSimulator::Options`, `MPSState`, `QuditMPS` | `SvdReport::Warn` |
+| `max_loss` | `MPSSimulator::Options`, `LocalBackend::Config`, `QuditMPS`, `QuditMPSOptions` | `MPS_LOSS_DEFAULT` (0.01) |
+| `loss_response` | `MPSSimulator::Options`, `LocalBackend::Config`, `QuditMPS`, `QuditMPSOptions` | `LossResponse::Warn` |
 | `qubit_limit` | `StatevectorSimulator::Options`, `MPSSimulator::Options`, `LocalBackend::Config` | `QubitLimit::Enforce` |
 | `max_memory_mb` | every simulator's `Options`, `LocalBackend::Config` | `0` (automatic) |
 | `save_failed_runs` | `RunPlan::Options` | `SaveFailedRuns::Save` |
@@ -428,9 +430,12 @@ see [Validation](validation.md).
 Always thrown, with one exception a caller has to choose, and the failed-run
 record keeps what was computed. The exception is `SvdRejection::Ignore`: an MPS
 split whose factorisation fails verification is used as it is, so the state is
-unverified and can be wrong with nothing further to say so. It is not the
-default, a one-time note says it is in force, and both fidelity figures are
-withdrawn once it is used.
+unverified and can be wrong. It is not the default.
+
+> **Warning:** `SvdRejection::Ignore` reports nothing: no exception, no warning and
+> no note that it is in force, whatever `svd_report` says. Amplitudes, counts and
+> expectation values can all be wrong. The only trace is on the chain:
+> `ignored_rejection_count()` is above zero and both fidelity figures are empty.
 
 - A state with no norm, zero or non-finite, met at a collapse or a sample:
   `RuntimeFailure`, before anything is drawn.
@@ -451,6 +456,23 @@ withdrawn once it is used.
   `Validation::Warn` or `Validation::Ignore` can produce: `RuntimeFailure`,
   rather than returning it as an answer.
 - A consistency check inside Lindblad that fails: `InternalError`.
+
+### An MPS run that truncates too much
+
+Truncation makes an answer approximate, and it is often what an MPS run is asked
+for, so how much is too much is yours to set. When the estimated share of the
+state a chain discarded passes `max_loss`, `loss_response` decides: `Throw` raises
+`RuntimeFailure` at that instruction, `Warn` (the default) emits one warning at the
+end of the run, and `Ignore` says nothing. The result carries the figure in all
+three cases (see [Loss Limit](simulators.md#loss-limit)).
+
+A `QuditMPS` has the same two settings and no end of a run, so both `Throw` and
+`Warn` act at the operation that passed the limit (see
+[its loss limit](qudit-simulators.md#loss-limit)). A qudit algorithm on MPS takes
+them in `QuditMPSOptions` and warns once per call.
+
+> **Warning:** `LossResponse::Ignore` ignores. The answer can be badly wrong with
+> no exception and no warning; only the `loss` in the result shows it.
 
 ### Failures that leave the answer intact
 

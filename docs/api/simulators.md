@@ -1417,7 +1417,7 @@ public:
     SVDMethod svd_method = SVDMethod::BDC;            // bond-split kernel
     SvdRejection svd_rejection = SvdRejection::Fix;   // what a rejected factorisation gets
     bool svd_accept_gram = false;                     // whether the Gram rung exists
-    SvdReport svd_report = SvdReport::Warn;           // how a fix or an ignore is reported
+    SvdReport svd_report = SvdReport::Warn;           // how a fix is reported
     CanonicalForm canonical_form = CanonicalForm::Always;  // when a split moves the centre first
 
     MPSState(int n_qubits, int max_bond_dim = 64,
@@ -1516,23 +1516,26 @@ What a rejection gets is set by three fields:
   caller who would rather stop than take a tensor from a kernel they did not
   name. `svd_report` is never read.
 - **`Ignore`** uses a rejected factorisation as it is. The state built from it
-  is **unverified** and can be wrong with nothing further to say so, and both
-  fidelity figures are withdrawn. A kernel that returned nothing still leaves
+  is **unverified**, and both fidelity figures are withdrawn. A kernel that returned nothing still leaves
   nothing to use, so that case descends the same ladder as `Fix`, and the first
   rung to produce a factorisation is used whether or not it verifies. A
   non-finite entry carried into the chain is refused where every state's is: at
-  a collapse or a sample, and in the final state.
+  a collapse or a sample, and in the final state. `svd_report` is never read.
 - **`svd_accept_gram`** is off by default because forming $M^\dagger M$ squares
   the condition number, so the Gram route drops singular values below its
   validity floor (see the rebuild section below).
-- **`svd_report`**, read only after a fix or an unverified use: `Warn` emits one
-  warning per rung taken and per factorisation used unverified, naming the
-  layer, the block shape, the kernel and what verification found, so a run
-  rescued on every bond reads as one; `Silent` emits none. Every fix and every
-  unverified use is counted either way.
+- **`svd_report`**, read only under `Fix`: `Warn` emits one warning per rung
+  taken, naming the layer, the block shape, the kernel and what verification
+  found, so a run rescued on every bond reads as one; `Silent` emits none. Every
+  fix is counted either way.
 
-Each setting that is not its default emits a short one-time note per MPS layer
-saying it is in force. `MPSSimulator::Options` carries the same fields, with
+> **Warning:** `SvdRejection::Ignore` reports nothing: no exception, no warning and
+> no note that it is in force. Amplitudes, counts and expectation values can all be
+> wrong. Only `ignored_rejection_count()` above zero and the empty fidelity figures
+> tell.
+
+Each other setting that is not its default emits a short one-time note per MPS
+layer saying it is in force. `MPSSimulator::Options` carries the same fields, with
 `svd_method` and `canonical_form`, and copies them onto every chain it builds.
 
 That identity is an equality for a true truncated SVD, so the allowance above
@@ -1634,9 +1637,8 @@ and `gram_fallback_count()` are.
 
 A rescue warning under `Fix` needs no action from a caller. The tensor that
 continues has passed verification, and a split no permitted rung can serve
-throws instead of continuing. A warning that a factorisation was used
-unverified, under `Ignore`, is the opposite: the result is not verified. The warning matters only to someone developing the kernel that
-declined (autonne or Eigen) or Lindblad itself. Under the default `BDC`, some
+throws instead of continuing. The warning matters only to someone developing the
+kernel that declined (autonne or Eigen) or Lindblad itself. Under the default `BDC`, some
 blocks are declined and served by the `Jacobi` rung, mostly from qudit chains
 at `d = 3`, and which blocks depends on the compiler.
 
@@ -1875,6 +1877,56 @@ Rules:
   block rather than of the state; by the rule above that fraction is at most
   `MPS_DEFAULT_CUTOFF`. Under `CanonicalForm::Always` every split is canonical
   and the bound is rigorous throughout
+
+### Loss Limit
+
+A chain that needs more bonds than `max_bond_dim` allows is truncated, and its
+counts move away from the exact ones. The **loss** of a chain is the estimated
+share of the state its splits have discarded,
+$1 - \prod_k (1 - \varepsilon_k)$, from 0 (nothing) to 1. Read it with
+`MPSState::discarded_share()`. It is $1 -$ `fidelity_estimate()` while that figure
+exists, and it stays defined after a collapse, where it still says how much
+truncation took.
+
+`MPSSimulator::Options` limits it:
+
+```cpp
+double max_loss = MPS_LOSS_DEFAULT;               // 0.01
+LossResponse loss_response = LossResponse::Warn;  // Throw, Warn or Ignore
+```
+
+- `max_loss` is any value in $[0, 1]$. Three are named: `MPS_LOSS_STRICT`
+  ($10^{-6}$), `MPS_LOSS_DEFAULT` (0.01) and `MPS_LOSS_LENIENT` (0.1). A value
+  outside the range, NaN included, is refused with `InvalidArgument` before the
+  first gate. A loss equal to the limit is accepted, and 1 accepts any loss
+- `LossResponse::Throw` stops the run at the instruction that passed the limit,
+  with `RuntimeFailure`; the partial run is kept as for any failure during a run
+- `LossResponse::Warn` (default) finishes the run and then emits one warning with
+  the loss and the limit
+- `LossResponse::Ignore` says nothing, however much was discarded
+
+> **Warning:** under `LossResponse::Ignore` the counts can be badly wrong with no
+> exception, no warning and no note that the setting is on. The only trace is
+> `Result::loss`, so read it before you trust the answer.
+
+Whatever the response, the result carries the figures:
+
+- `Result::loss`: the largest loss of any chain the run evolved
+- `Result::shots_over_max_loss`: how many shots had a loss over `max_loss`
+
+Rules:
+
+- Where one pass serves every shot, all shots share its loss, so the count is 0 or
+  the number of shots. With `shots == 0` the run's one chain counts as 1
+- Where every shot evolves a chain (mid-circuit measurement, feedforward, reset),
+  the run is judged by its worst shot. One bad shot in a thousand is enough to
+  warn, and the count says how many there were. `Throw` names the lowest-numbered
+  shot over the limit, whatever the team
+- What seeding the run from a wider state discards counts, and a chain given as
+  the starting state brings its own loss
+- The loss is an estimate and not a bound. The limit is not compared with
+  `fidelity_lower_bound()`, which reaches 0 on circuits whose counts are still
+  nearly all right
 
 ### Gate Application via SVD
 
@@ -2158,16 +2210,20 @@ simulators' `run(circuit, shots, seed)`.
   `MPSState` driven directly
 - **svd_rejection** (`SvdRejection`, default `Fix`): what a factorisation the
   verify rung rejects gets: repaired down the ladder (`Fix`), the end of the run
-  (`Throw`), or used as it is, unverified (`Ignore`)
+  (`Throw`), or used as it is, unverified and with nothing reported (`Ignore`)
 - **svd_accept_gram** (`bool`, default `false`): whether the Gram route is the
   ladder's last rung
-- **svd_report** (`SvdReport`, default `Warn`): whether a fix or an unverified
-  use is reported, one warning per rung (identical warnings collapse into a
-  repeat count), or only counted (`Silent`)
+- **svd_report** (`SvdReport`, default `Warn`): whether a fix is
+  reported, one warning per rung (identical warnings collapse into a repeat
+  count), or only counted (`Silent`)
 - **canonical_form** (`CanonicalForm`, default `Always`): which bond splits
   first move the orthogonality centre onto their block; `Auto` moves it only
   where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator::options` for
   `run()` or on an `MPSState` driven directly
+- **max_loss** (`double`, default `MPS_LOSS_DEFAULT`, 0.01) and **loss_response**
+  (`LossResponse`, default `Warn`): how much of the state truncation may discard,
+  and what happens past it (see [Loss Limit](#loss-limit)). Set on
+  `MPSSimulator::options`
 - **qubit_limit** (`QubitLimit`, default `Enforce`): the chain's dense limit,
   25 qubits under `Enforce` and 31 under `Lift`, which a gate over three or
   more qubits, `MCX` with more than two controls, `MCP`, `PERMUTATION` and

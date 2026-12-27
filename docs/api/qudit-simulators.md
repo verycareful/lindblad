@@ -44,6 +44,50 @@ The four backends are:
 Noise (`QuditNoiseModel*`) is applied only when `backend == DENSITY_MATRIX`.
 Passing a noise pointer with any other backend has no effect.
 
+### Chain options for the algorithms
+
+Every algorithm above builds its own chains on `QuditBackend::MPS`. Its last
+argument, `mps_options`, configures them:
+
+```cpp
+#include "lindblad/qudit/qudit_backend.hpp"  // namespace lindblad
+
+struct QuditMPSOptions {
+    int max_bond_dim = QUDIT_MPS_DEFAULT_BOND_DIM;     // 64
+    double max_loss = MPS_LOSS_DEFAULT;                // 0.01
+    LossResponse loss_response = LossResponse::Warn;   // Throw, Warn or Ignore
+};
+```
+
+- `max_bond_dim`: the most singular values a bond keeps. A state that needs more
+  is truncated. `QuditSimon` needs one bond per distinct value of `f` between its
+  two registers, $d^n / |H|$ for a hidden subgroup $H$, so an injective `f` on 7
+  qubits needs 128 and the default cap keeps half of its state
+- `max_loss`: the estimated share of the state a chain may discard, in $[0, 1]$.
+  The named values are those of the qubit layer's
+  [Loss Limit](simulators.md#loss-limit)
+- `loss_response`: what happens past it. `Warn` emits one warning for the call,
+  after its last chain and naming its largest loss. `Throw` stops the call with
+  `RuntimeFailure` at the chain operation that passed the limit
+
+Every algorithm's `Result` carries `loss`, the largest loss of any chain the call
+evolved, whatever the response. The other backends discard nothing: the options
+are checked there and otherwise have no effect, and `loss` is 0. A bond cap below
+1 or a `max_loss` outside $[0, 1]$ throws `InvalidArgument` on every backend.
+
+> **Warning:** under `LossResponse::Ignore` the answer can be wrong, a wrong
+> period from `QuditSimon` for example, with no exception and no warning. The
+> only trace is `Result::loss`, so read it before you trust the answer.
+
+```cpp
+// Refuse an approximate answer, with room for the bonds this f needs.
+QuditMPSOptions chain;
+chain.max_bond_dim = 128;
+chain.loss_response = LossResponse::Throw;
+auto result = QuditSimon::solve(
+    7, 2, f, 3, seed, QuditBackend::MPS, nullptr, chain);
+```
+
 ---
 
 ## `QuditBackend` enum
@@ -232,18 +276,22 @@ $\min(d\chi_L, d\chi_R)$. The full description is under Canonical Form in the
 ### Constructors
 
 ```cpp
-QuditMPS(int n_qudits, int d, int max_bond_dim = 64,
+QuditMPS(int n_qudits, int d, int max_bond_dim = QUDIT_MPS_DEFAULT_BOND_DIM,  // 64
          double svd_cutoff = MPS_DEFAULT_CUTOFF);   // |0…0⟩, centre on site 0
-explicit QuditMPS(const QuditStatevector& sv, int max_bond_dim = 64,
-                  double svd_cutoff = MPS_DEFAULT_CUTOFF);
+explicit QuditMPS(const QuditStatevector& sv,
+                  int max_bond_dim = QUDIT_MPS_DEFAULT_BOND_DIM,
+                  double svd_cutoff = MPS_DEFAULT_CUTOFF,
+                  double max_loss = MPS_LOSS_DEFAULT,
+                  LossResponse loss_response = LossResponse::Warn);
 ```
 
 The statevector constructor performs a sequential left-to-right SVD
 decomposition, building an exact MPS representation (up to the truncation
 parameters). It leaves every site but the last left-orthonormal, so the centre
 ends on the last site, and its splits count towards the new object's SVD
-counters and fidelity figures. `MPS_DEFAULT_CUTOFF` (`1e-16`) is declared in
-`lindblad/types.hpp`.
+counters and fidelity figures. They can truncate, so this constructor takes the
+loss limit as arguments and keeps it in the fields below. `MPS_DEFAULT_CUTOFF`
+(`1e-16`) and `QUDIT_MPS_DEFAULT_BOND_DIM` are declared in `lindblad/types.hpp`.
 
 ### Public fields
 
@@ -261,10 +309,11 @@ counters and fidelity figures. `MPS_DEFAULT_CUTOFF` (`1e-16`) is declared in
   default `false`) and `svd_report` (`SvdReport`, default `Warn`): what a
   factorisation the verify rung rejects gets (repaired down the ladder,
   autonne `Jacobi` and then the Gram route when it is accepted; the end of the
-  run; or used as it is, unverified), and whether a fix or an unverified use is
-  reported. Same meaning as the qubit `MPSState`'s fields of the same names;
+  run; or used as it is, unverified), and whether a fix is reported. `Ignore`
+  reports nothing, and the state can be wrong: only `ignored_rejection_count()`
+  and the empty fidelity figures tell. Same meaning as the qubit `MPSState`'s fields of the same names;
   the enums are declared in `lindblad/types.hpp`. Each non-default setting
-  emits a one-time note for the qudit layer
+  except `Ignore` emits a one-time note for the qudit layer
 - `canonical_form` (`CanonicalForm`, default `Always`): every bond split moves
   the orthogonality centre onto its block first. `Auto` moves it only when the
   bond cap can bind or the cutoff is above `MPS_DEFAULT_CUTOFF`, which skips QR
@@ -278,6 +327,9 @@ counters and fidelity figures. `MPS_DEFAULT_CUTOFF` (`1e-16`) is declared in
   meaning as the qubit `MPSState::unchecked_gates`, described under
   [Unchecked Gates](simulators.md#unchecked-gates); declared in
   `lindblad/types.hpp`
+- `max_loss` (`double`, default `MPS_LOSS_DEFAULT`, 0.01) and `loss_response`
+  (`LossResponse`, default `Warn`): how much of the state truncation may discard,
+  and what happens past it. See [Loss limit](#loss-limit) below
 
 ### Chain access and canonical form
 
@@ -396,9 +448,41 @@ on the state's Schmidt coefficients. Each split counts like any other, towards
 the SVD counters, `truncation_error()` and the fidelity figures.
 `right_canonicalize()` is the mirror image, from the last site to site 0.
 
+### Loss limit
+
+The loss of a chain is the estimated share of the state its splits have
+discarded, the figure the qubit layer limits (see
+[Loss Limit](simulators.md#loss-limit)). Read it with `discarded_share()`: 0 on a
+new chain and after `set_tensors`, and still defined after a collapse, where
+`fidelity_estimate()` is empty.
+
+A chain is driven operation by operation and has no end of a run, so the loss is
+compared with `max_loss` after every operation that splits a bond:
+`apply_2qudit_adjacent`, `apply_2qudit`, both oracles, both canonicalisation
+sweeps, and construction from a statevector. A loss equal to the limit is
+accepted.
+
+- `LossResponse::Throw` raises `RuntimeFailure` naming the operation. The
+  operation has completed, so the chain holds the truncated state, and every later
+  operation that splits throws too
+- `LossResponse::Warn` (default) emits one warning per chain, at the operation
+  that first passed the limit. The loss can grow afterwards, and
+  `discarded_share()` follows it. A chain that later passes a raised limit warns
+  again, and `set_tensors` starts afresh. Chains with the same loss produce the
+  same message, which is collapsed into a repeat count like any other warning
+- `LossResponse::Ignore` says nothing, however much was discarded
+
+> **Warning:** under `LossResponse::Ignore` samples and amplitudes can be far from
+> the exact ones with no exception and no warning. The only trace is
+> `discarded_share()`, so read it before you trust the chain.
+
+A `max_loss` outside $[0, 1]$, NaN included, is refused with `InvalidArgument` by
+the same operations, before the chain changes.
+
 ### Fidelity and ladder observability
 
 ```cpp
+double discarded_share() const;
 std::optional<double> fidelity_estimate() const;
 std::optional<double> fidelity_lower_bound() const;
 double truncation_error() const;
@@ -555,7 +639,9 @@ Clifford simulations.
 ### MPS oracle fallback
 
 The MPS backend implements `apply_phase_oracle` and `apply_function_oracle` via
-a dense statevector round-trip. This is exact but costs O(d^n) memory and time.
+a dense statevector round-trip. The oracle is applied exactly, at O(d^n) memory
+and time, and the chain rebuilt from it is truncated to the bond cap like any
+other, so its loss counts towards the [loss limit](#loss-limit).
 For oracles on large systems use the STATEVECTOR or DENSITY_MATRIX backends instead.
 
 ### Operand validation

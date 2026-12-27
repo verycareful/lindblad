@@ -13,9 +13,10 @@
 // 1.1.31.0 replaced svd_rescue with three settings. svd_rejection says what a
 // rejected or missing factorisation gets: Fix descends the ladder (Jacobi,
 // then the Gram route when svd_accept_gram allows), Throw stops at the first,
-// Ignore uses what a rung produced, verified or not. svd_report says whether a
-// descent is reported (Warn) or only counted (Silent). Every non-default
-// choice emits a one-time note per layer saying it is in force.
+// Ignore uses what a rung produced, verified or not, and reports nothing.
+// svd_report says whether a descent under Fix is reported (Warn) or only counted
+// (Silent). Every other non-default choice emits a one-time note per layer
+// saying it is in force.
 //
 // A block of NaN is what drives a split down the ladder here: no kernel can
 // factorise it, every rung declines, and that is the one rejection a test can
@@ -178,11 +179,12 @@ TEST(V11311SvdSettings, ThrowStopsAtTheFirstBlockTheKernelDeclines) {
 // Ignore: a block that produced nothing still descends
 // =============================================================================
 
-TEST(V11311SvdSettings, IgnoreDescendsTheLadderForABlockThatProducedNothing) {
+// The throw at the end names every rung tried, which is what shows the descent.
+TEST(V11311SvdSettings, IgnoreDescendsTheLadderInSilenceForABlockThatProducedNothing) {
     for (const Surface& surface : surfaces()) {
         SCOPED_TRACE(surface.name);
-        expect_split(surface, Settings{SvdRejection::Ignore, false, SvdReport::Warn}, kNoGram, 1, 0);
-        expect_split(surface, Settings{SvdRejection::Ignore, true, SvdReport::Warn}, kEveryRung, 1, 1);
+        expect_split(surface, Settings{SvdRejection::Ignore, false, SvdReport::Warn}, kNoGram, 0, 0);
+        expect_split(surface, Settings{SvdRejection::Ignore, true, SvdReport::Warn}, kEveryRung, 0, 0);
     }
 }
 
@@ -302,15 +304,19 @@ TEST(V11311SvdSettingsNotes, EachNonDefaultSettingIsNotedOncePerLayer) {
     EXPECT_EXIT(exit_with_note_counts({SvdRejection::Throw, false, SvdReport::Warn},
                                       "svd_rejection = SvdRejection::Throw, not the default (Fix)"),
                 ::testing::ExitedWithCode(11), "");
-    EXPECT_EXIT(exit_with_note_counts({SvdRejection::Ignore, false, SvdReport::Warn},
-                                      "svd_rejection = SvdRejection::Ignore, not the default (Fix)"),
-                ::testing::ExitedWithCode(11), "");
     EXPECT_EXIT(exit_with_note_counts({SvdRejection::Fix, true, SvdReport::Warn},
                                       "svd_accept_gram on, not the default"),
                 ::testing::ExitedWithCode(11), "");
     EXPECT_EXIT(exit_with_note_counts({SvdRejection::Fix, false, SvdReport::Silent},
                                       "svd_report = SvdReport::Silent, not the default (Warn)"),
                 ::testing::ExitedWithCode(11), "");
+}
+
+TEST(V11311SvdSettingsNotes, IgnoreIsNotNoted) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // Any note at all counts 100 in the child, so a clean exit means none.
+    EXPECT_EXIT(exit_with_note_counts({SvdRejection::Ignore, false, SvdReport::Warn}, "(no setting)"),
+                ::testing::ExitedWithCode(0), "");
 }
 
 TEST(V11311SvdSettingsNotes, TheDefaultsAreNotNoted) {

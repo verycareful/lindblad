@@ -87,6 +87,11 @@ class TestBindings(unittest.TestCase):
         be = lindblad.LocalBackend()
         res = be.run(qc, 512, 1)
         self.assertEqual(sum(res.counts.values()), 512)
+        self.assertEqual(res.simulator, "CLIFFORD")
+        self.assertEqual(res.loss, 0.0)
+        self.assertEqual(res.shots_over_max_loss, 0)
+        self.assertIsNone(res.fidelity_estimate)
+        self.assertIsNone(res.fidelity_lower_bound)
 
         unrouted = lindblad.QuantumCircuit(2)
         unrouted.h(0)

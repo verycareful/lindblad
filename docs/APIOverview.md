@@ -136,13 +136,14 @@ Header: `include/lindblad/backends/local_backend.hpp`
 Backend abstraction:
 
 - **LocalBackend**: Unified simulator wrapper with AUTO selection heuristic
-- **BackendResult**: Unified result type with counts, timing, and status
+- **BackendResult**: Unified result type with counts, timing, the simulator that ran, and what MPS truncation discarded
 - **SimType**: Simulator selection enum (STATEVECTOR, DENSITY_MATRIX, CLIFFORD, MPS, AUTO)
 - **Config**: Configuration struct with thread/memory limits and bond dimension
 
 Key features:
 
-- AUTO heuristic selects optimal simulator based on circuit properties and noise
+- AUTO selects by noise and circuit, preferring the exact statevector while it fits the qubit limit and the memory; MPS runs beyond that
+- An MPS run that discards more than `max_loss` of the state warns, throws or stays silent, as `loss_response` says
 - Transparent integration with noise models (switches to DENSITY_MATRIX when noise configured)
 - Thread and memory limits for resource-constrained environments
 - Batch execution with parallel circuit distribution

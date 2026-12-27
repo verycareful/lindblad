@@ -133,9 +133,10 @@ public:
     // default, repairs it down the ladder: autonne's Jacobi, then the Gram
     // route only when svd_accept_gram is on (off by default), throwing when no
     // permitted rung repairs it. Throw ends the run at the first rejection;
-    // Ignore uses the factorisation as it is, unverified. svd_report governs
-    // the warnings a repair or an unverified use emits. Each non-default
-    // setting emits a one-time note.
+    // Ignore uses the factorisation as it is, unverified, and reports nothing:
+    // the state can be wrong, and only ignored_rejection_count() and the
+    // withdrawn fidelity figures tell. svd_report governs the warnings a repair
+    // emits. Each other non-default setting emits a one-time note.
     SvdRejection svd_rejection = SvdRejection::Fix;
     bool svd_accept_gram = false;
     SvdReport svd_report = SvdReport::Warn;
@@ -275,6 +276,14 @@ public:
     std::optional<double> fidelity_lower_bound() const noexcept {
         return fidelity.lower_bound();
     }
+
+    // The estimated share of the state the chain's splits have discarded so far,
+    // from 0 to 1: 1 - prod_k (1 - eps_k), the complement of
+    // fidelity_estimate() while that is defined. Unlike it, this one stays
+    // defined after a collapse, where it still says how much truncation took,
+    // though no longer how close the chain is to an untruncated one. Zero on a
+    // new chain and after set_tensors(). It is what a run's max_loss limits.
+    double discarded_share() const noexcept { return fidelity.discarded_share(); }
 
     // ⟨ψ|ψ⟩. Sites outside the open span are orthonormal and contract to the
     // identity, so only the span is contracted: at a single-site centre this
@@ -575,6 +584,15 @@ public:
         CanonicalForm canonical_form = CanonicalForm::Always;
         UncheckedGates unchecked_gates = UncheckedGates::Track;
         QubitLimit qubit_limit = QubitLimit::Enforce;
+        // The largest loss the run accepts, in [0, 1], and what happens past
+        // it (LossResponse in types.hpp, with the named MPS_LOSS_* values).
+        // The loss is that of a whole chain, MPSState::discarded_share: what
+        // seeding the run discarded counts, and a chain the caller supplied
+        // brings its own. A run whose shots each evolve a chain is judged by
+        // its worst shot. The check comes after each instruction. 1 accepts
+        // any loss, and anything outside [0, 1] is refused before the first gate.
+        double max_loss = MPS_LOSS_DEFAULT;
+        LossResponse loss_response = LossResponse::Warn;
         // The most OpenMP threads the run may use; 0 leaves OpenMP's own choice
         // (OMP_NUM_THREADS, else every core). A chain's gates run on one
         // thread, so what it caps is the shot loops, a named
@@ -656,6 +674,14 @@ public:
         MPSState final_state;
         std::unordered_map<std::string, int> counts;
         double simulation_time_seconds = 0.0;
+
+        // The largest loss of any chain the run evolved (MPSState::
+        // discarded_share), and how many shots had one over Options::max_loss.
+        // Where one pass serves every shot, all of them share its loss and the
+        // count is 0 or the number of shots; a run of no shots counts its one
+        // chain as 1. Filled whatever Options::loss_response is.
+        double loss = 0.0;
+        int shots_over_max_loss = 0;
 
         // Whatever the run's labelled observers collected. Empty unless the
         // RunPlan attached observers carrying labels.

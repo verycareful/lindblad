@@ -12,6 +12,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
+#include "lindblad/detail/qudit_mps_run.hpp"
 #include "lindblad/qudit/qudit_mps.hpp"
 #include "lindblad/qudit/qudit_clifford.hpp"
 #include "lindblad/qudit/qudit_noise_model.hpp"
@@ -216,8 +217,10 @@ QuditSimon::Result QuditSimon::solve(
     const std::function<std::vector<int>(const std::vector<int>&)>& f,
     int extra_samples, uint64_t seed,
     QuditBackend backend,
-    const QuditNoiseModel* noise)
+    const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditSimon::solve", mps_options);
     if (d < 2)
         throw std::invalid_argument("QuditSimon::solve: d must be >= 2");
     if (n < 1)
@@ -281,7 +284,7 @@ QuditSimon::Result QuditSimon::solve(
              attempt < max_attempts && static_cast<int>(equations.size()) < target_samples;
              ++attempt)
         {
-            QuditMPS mps(2 * n, d);
+            QuditMPS mps = mps_run.chain(2 * n, d);
             for (int i = 0; i < n; ++i) mps.apply_1qudit(i, F);
             // MPS function oracle: takes flat query index, returns flat addend
             mps.apply_function_oracle(n, n,
@@ -292,6 +295,7 @@ QuditSimon::Result QuditSimon::solve(
                     return static_cast<int>(QuditStatevector::digits_to_index(out, d));
                 });
             for (int i = 0; i < n; ++i) mps.apply_1qudit(i, Fd);
+            mps_run.record(mps);
             const auto outcome = mps.measure(rng());
             ++queries;
 
@@ -352,7 +356,9 @@ QuditSimon::Result QuditSimon::solve(
         return true;
     };
 
-    return post_process(equations, n, d, queries, is_period);
+    Result result = post_process(equations, n, d, queries, is_period);
+    result.loss = mps_run.finish();
+    return result;
 }
 
 // =============================================================================
@@ -434,8 +440,10 @@ QuditSimon::Result QuditSimon::post_process(
 QuditSimon::Result QuditSimon::solve(
     const QuditAffineOracle& oracle, int d,
     int extra_samples, uint64_t seed,
-    QuditBackend backend, const QuditNoiseModel* noise)
+    QuditBackend backend, const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditSimon::solve", mps_options);
     if (d < 2)
         throw std::invalid_argument("QuditSimon::solve: d must be >= 2");
     const int n = oracle.num_inputs();
@@ -522,7 +530,7 @@ QuditSimon::Result QuditSimon::solve(
     auto affine_f = [&oracle, d](const std::vector<int>& x) -> std::vector<int> {
         return oracle.eval(x, d);
     };
-    return solve(n, d, affine_f, extra_samples, seed, backend, noise);
+    return solve(n, d, affine_f, extra_samples, seed, backend, noise, mps_options);
 }
 
 } // namespace algorithms

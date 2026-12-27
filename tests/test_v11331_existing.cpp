@@ -462,8 +462,6 @@ TEST(V11331Existing, TheNotesOfLinalgSpeakOfItsOwnResult) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(exit_after_linalg_note({SvdRejection::Throw}, "throws", "the run"),
                 ::testing::ExitedWithCode(0), "");
-    EXPECT_EXIT(exit_after_linalg_note({SvdRejection::Ignore}, "`verified`", "state"),
-                ::testing::ExitedWithCode(0), "");
     EXPECT_EXIT(
         exit_after_linalg_note({SvdRejection::Fix, SvdReport::Silent}, "`method`", "counter"),
         ::testing::ExitedWithCode(0), "");

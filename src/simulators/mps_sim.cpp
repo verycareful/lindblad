@@ -30,6 +30,7 @@
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/preflight.hpp"
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/text.hpp"
 #include "lindblad/detail/trivial_resets.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 #include "lindblad/detail/svd_truncate.hpp"
@@ -481,6 +482,9 @@ static std::uint64_t chain_bytes(const std::vector<MPSTensor>& tensors) {
     return bytes;
 }
 
+// A loss for a message: a share of the state, to three significant digits.
+static std::string loss_text(double loss) { return detail::double_text(loss, 3); }
+
 // Where a linked run is, for a refusal: built only when one is raised, so the
 // instruction loop stores two ints and a pointer per gate and copies nothing.
 static FailurePoint link_point(const detail::BudgetLink& link) {
@@ -492,6 +496,24 @@ static FailurePoint link_point(const detail::BudgetLink& link) {
         point.qubits = link.inst->qubits;
     }
     return point;
+}
+
+// What to change when a run loses more than it accepts, for its messages.
+static constexpr const char* kLossRemedy =
+    "; raise the bond cap (max_bond_dim, or mps_bond_dim on LocalBackend) to lose "
+    "less, or max_loss to accept more";
+
+// Under LossResponse::Throw, stops a run whose chain has lost more than it
+// accepts, naming the instruction the chain is linked to.
+static void enforce_max_loss(const MPSState& chain, const MPSSimulator::Options& options) {
+    if (options.loss_response != LossResponse::Throw) return;
+    const double loss = chain.discarded_share();
+    if (loss <= options.max_loss) return;
+    detail::raise<RuntimeFailure>(
+        "MPSSimulator::run",
+        "truncation has discarded an estimated " + loss_text(loss) +
+            " of the state, over max_loss = " + loss_text(options.max_loss) + kLossRemedy,
+        link_point(chain.budget_link));
 }
 
 // What a two-site update at bonds (bl, br) allocates beyond the chain before
@@ -2013,6 +2035,8 @@ static void record_options(detail::FailureCollector& failure, const MPSSimulator
     failure.add_option("canonical_form", option_value(o.canonical_form));
     failure.add_option("unchecked_gates", option_value(o.unchecked_gates));
     failure.add_option("qubit_limit", option_value(o.qubit_limit));
+    failure.add_option("max_loss", option_value(o.max_loss));
+    failure.add_option("loss_response", option_value(o.loss_response));
     failure.add_option("max_parallel_threads", option_value(o.max_parallel_threads));
     failure.add_option("threading_costs", option_value(o.threading_costs));
     failure.add_option("max_memory_mb", option_value(o.max_memory_mb));
@@ -2040,6 +2064,7 @@ MPSSimulator::Result MPSSimulator::run(
     // (circuit, shots, seed), so run(qc, 0, 0) meaning shots is a live way to
     // arrive here.
     detail::check_shot_counting("MPSSimulator::run", options.shot_counting_distinct_fraction);
+    detail::check_max_loss("MPSSimulator::run", options.max_loss);
     // Every parallel region of the run is a shot loop's; the caller's own
     // setting is back on return.
     const detail::ScopedThreadCap threads(options.max_parallel_threads, "MPSSimulator::run");
@@ -2155,6 +2180,7 @@ MPSSimulator::Result MPSSimulator::run(
                                   detail::ObservationRunner* watch) {
             const StateView view(StateForm::MPS, &state, circuit.n_qubits);
             if (watch) watch->at_start(view);
+            enforce_max_loss(state, options);
 
             int index = static_cast<int>(first) - 1;
             for (std::size_t i = first; i < circuit.instructions.size(); ++i) {
@@ -2180,6 +2206,7 @@ MPSSimulator::Result MPSSimulator::run(
                     continue;
                 }
                 mps_apply_instruction(state, inst, shot_rng);
+                enforce_max_loss(state, options);
             }
 
             if (watch) watch->at_end(view, index);
@@ -2213,6 +2240,13 @@ MPSSimulator::Result MPSSimulator::run(
         std::vector<std::unique_ptr<MPSState>> chunk_profile(
             static_cast<std::size_t>(chunks.count));
         std::optional<MPSState> prefix_profile;
+        // What the shots of one chunk lost. A slot per chunk, so the totals do
+        // not depend on the team.
+        struct ChunkLoss {
+            double worst = 0.0;
+            int over = 0;
+        };
+        std::vector<ChunkLoss> chunk_loss(static_cast<std::size_t>(chunks.count));
 
         if (per_shot) {
             // Per-shot trajectories: every shot runs on its own chain from the
@@ -2291,6 +2325,7 @@ MPSSimulator::Result MPSSimulator::run(
                 prefix_running = true;
                 start.budget_link.attach(&budget);
                 budget.set_state(chain_bytes(start.tensors()));
+                enforce_max_loss(start, options);
                 for (std::size_t i = 0; i < prefix_end; ++i) {
                     const Instruction& inst = circuit.instructions[i];
                     start.budget_link.instruction = static_cast<int>(i);
@@ -2298,6 +2333,7 @@ MPSSimulator::Result MPSSimulator::run(
                     failure.at_instruction(static_cast<int>(i), &inst);
                     if (inst.type != Instruction::GateType::BARRIER)
                         mps_apply_instruction(start, inst, rng);
+                    enforce_max_loss(start, options);
                 }
                 start.budget_link.detach();
                 prefix_running = false;
@@ -2338,6 +2374,8 @@ MPSSimulator::Result MPSSimulator::run(
                 detail::ChunkObservers* observers;   // null when nothing is watched
                 std::optional<MPSState>* slot;
                 std::vector<std::unique_ptr<MPSState>>* profiles;
+                std::vector<ChunkLoss>* losses;
+                double max_loss;
                 std::vector<int> clreg;
                 std::vector<int> qubit_bits;
                 SampleScratch scratch;
@@ -2387,6 +2425,10 @@ MPSSimulator::Result MPSSimulator::run(
                                 counts.add(qubit_bits);
                             }
                             profile->absorb_profile(*chain);
+                            ChunkLoss& lost = (*losses)[static_cast<std::size_t>(c)];
+                            const double loss = chain->discarded_share();
+                            lost.worst = std::max(lost.worst, loss);
+                            if (loss > max_loss) ++lost.over;
                         }
                     } catch (...) {
                         out.shot = shot;
@@ -2443,6 +2485,8 @@ MPSSimulator::Result MPSSimulator::run(
                                         watcher ? &chunk_observers : nullptr,
                                         &chains[static_cast<std::size_t>(t)],
                                         &chunk_profile,
+                                        &chunk_loss,
+                                        options.max_loss,
                                         std::vector<int>(static_cast<std::size_t>(n_clbits), 0),
                                         {},
                                         {},
@@ -2490,6 +2534,10 @@ MPSSimulator::Result MPSSimulator::run(
             if (prefix_profile) result.final_state.absorb_profile(*prefix_profile);
             for (const auto& profile : chunk_profile)
                 if (profile) result.final_state.absorb_profile(*profile);
+            for (const ChunkLoss& lost : chunk_loss) {
+                result.loss = std::max(result.loss, lost.worst);
+                result.shots_over_max_loss += lost.over;
+            }
             failure.begin_work();
             failure.set_shot(shots - 1);
             failure.set_shots_completed(shots);
@@ -2514,6 +2562,7 @@ MPSSimulator::Result MPSSimulator::run(
                 const StateView view(StateForm::MPS, &result.final_state,
                                      circuit.n_qubits);
                 if (watcher) watcher->at_start(view);
+                enforce_max_loss(result.final_state, options);
 
                 int index = -1;
                 for (const auto& inst : circuit.instructions) {
@@ -2531,10 +2580,14 @@ MPSSimulator::Result MPSSimulator::run(
                         if (cv != inst.condition_value) continue;
                     }
                     mps_apply_instruction(result.final_state, inst, rng);
+                    enforce_max_loss(result.final_state, options);
                 }
                 if (watcher) watcher->at_end(view, index);
                 failure.leave_instructions();
             }
+
+            result.loss = result.final_state.discarded_share();
+            if (result.loss > options.max_loss) result.shots_over_max_loss = std::max(shots, 1);
 
             if (shots > 0) {
                 // qubit -> clbit map of the terminal measurements. Empty when the
@@ -2692,6 +2745,19 @@ MPSSimulator::Result MPSSimulator::run(
                 "the final state is zero or not finite, so there is no state to return; "
                 "a matrix let through by ValidationOptions Warn or Ignore, or a starting "
                 "chain with no norm, can do this");
+        }
+
+        if (options.loss_response == LossResponse::Warn && result.shots_over_max_loss > 0) {
+            // Which shots passed the limit matters only where they can differ.
+            const std::string which =
+                per_shot ? " in the worst of " + std::to_string(shots) + " shots, " +
+                               std::to_string(result.shots_over_max_loss) +
+                               " of which passed max_loss = "
+                         : ", over max_loss = ";
+            emit_warning("MPSSimulator::run: truncation discarded an estimated " +
+                         loss_text(result.loss) + " of the state" + which +
+                         loss_text(options.max_loss) +
+                         ", so the results are approximate" + kLossRemedy);
         }
 
         // The budget ends with this block; the chain handed back must not refer
