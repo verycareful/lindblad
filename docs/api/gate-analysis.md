@@ -5,8 +5,8 @@ to build it from one-qubit gates and an interaction, how a gate on any number of
 qubits moves the Pauli strings, the state that holds it, its Schmidt decomposition
 across a split of the qubits, how much it entangles, its concurrence canonical
 decomposition, whether it is another gate up to one-qubit gates, and random gates to try
-things on. The analysis is computed under strict
-floating point, and each function states the error it can carry.
+things on. The analysis is computed under strict floating point, and each function states
+the error it can carry.
 
 ## Header
 

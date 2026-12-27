@@ -250,6 +250,8 @@ Responsibilities:
   gate, the Pauli transfer matrix of any gate, and Haar-random gates
 - Choi states, Schmidt decompositions of gates and states, the entangling power of a
   gate and the three-tangle of a state
+- The concurrence canonical decomposition of a gate and its spectrum, the standard form
+  of a state, and whether two gates or two states differ only by one-qubit gates
 
 ### 5. Transpiler
 

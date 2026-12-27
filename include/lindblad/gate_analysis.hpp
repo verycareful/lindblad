@@ -381,9 +381,10 @@ OperatorSchmidt operator_schmidt(const Operator& op, const std::vector<int>& sub
 // 53, 125303 (2020).
 //
 // The mean is exact, not sampled: four states of each qubit average as all of them do,
-// so 4^n inputs are enough. The time grows by about 20 with each qubit. Tested: for a gate that is unitary to rounding, within
-// 64·2^n·eps of the true value, so a gate that entangles nothing can return a value of
-// that size, of either sign.
+// so 4^n inputs are enough. The time grows by about 20 with each qubit.
+//
+// Tested: for a gate that is unitary to rounding, within 64·2^n·eps of the true value, so
+// a gate that entangles nothing can return a value of that size, of either sign.
 //
 // Under a policy that lets a matrix that is not unitary through, ρ is not normalised
 // and the value is only what the formula gives. RuntimeFailure when it overflows.
