@@ -34,7 +34,6 @@ Fields and defaults (from the header):
   which term of a custom mixer
 - `initial_thetas`: optional per-qubit `Ry(theta)` initialization
 - `beta_base = pi / 4`: base scale for PI-MA-QAOA betas
-- `lambda_co2 = 0.0`: stored but not referenced in the current implementation
 
 Orbit behavior:
 
