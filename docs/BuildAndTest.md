@@ -122,7 +122,8 @@ on every run, alongside the unit tests for the scanner itself.
 ## Coverage
 
 `LINDBLAD_BUILD_COVERAGE=ON` compiles `lindblad_core` and the test tree with
-`--coverage -O0 -g` on GCC and Clang (the option is ignored on MSVC). Build a
+`--coverage -O0 -g` on GCC and Clang (the option is ignored on MSVC), and with
+`-fno-cx-limited-range`, which keeps complex division correct at `-O0`. Build a
 dedicated coverage tree, run the suite, then generate a report with gcovr:
 
 ```bash
