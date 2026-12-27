@@ -571,14 +571,15 @@ lindblad::QuantumCircuit optimized = lindblad::transpile(
 
 ## Integration with Simulators and Primitives
 
-- **StatevectorSimulator** and **DensityMatrixSimulator** can optionally transpile circuits via:
+- **Simulators** and **Sampler** do not transpile. They run the circuit they are given, so call `transpile` first when it has to fit a device:
+
   ```cpp
-  StatevectorSimulator::Options opts;
-  opts.transpile = true;
-  opts.coupling_map = CouplingMap::linear(5);
+  lindblad::QuantumCircuit routed =
+      lindblad::transpile(circuit, lindblad::CouplingMap::linear(5));
+  auto result = lindblad::StatevectorSimulator().run(routed);
   ```
 
-- **Estimator** and **Sampler** internally transpile circuits before simulation if a coupling map is provided
+- **Estimator** transpiles the circuit when its `options.optimization_level` is above 0 (the default is 0). It runs the optimisation passes only, with no coupling map and no basis gates.
 
 - **Caching**: Estimator caches transpilation results keyed on the whole unbound circuit and the optimisation level; only symbolic parameter values, bound afterwards, share an entry (see [estimator.md](estimator.md))
 
