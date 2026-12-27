@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(lindblad VERSION 1.1.33.0 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.33.0.13")
+set(LINDBLAD_VERSION_LABEL "1.1.33.0.14")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -224,6 +224,24 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
        AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19)
         set_property(SOURCE src/quantum_info/kak.cpp APPEND PROPERTY
             COMPILE_OPTIONS "-fno-slp-vectorize")
+    endif()
+
+    # Clang 18 to 20 keep the short complex division that -ffast-math selects
+    # after -fno-fast-math has been given. It overflows and underflows long
+    # before the quotient does (issue #180), so every strict unit asks for the
+    # full one by name. These compilers note the overridden option once a file.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+       AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18
+       AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 21)
+        set_property(SOURCE
+            src/eigen_backend.cpp
+            src/svd_verify.cpp
+            src/validate_physical.cpp
+            src/linalg.cpp
+            src/quantum_info/gate_analysis.cpp
+            src/quantum_info/joint_diagonalise.cpp
+            src/quantum_info/kak.cpp
+            APPEND PROPERTY COMPILE_OPTIONS "-fno-cx-limited-range")
     endif()
 endif()
 
