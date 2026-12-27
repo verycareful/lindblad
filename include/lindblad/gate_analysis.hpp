@@ -10,6 +10,8 @@
 #pragma once
 
 #include "lindblad/operators.hpp"
+#include "lindblad/state_analysis.hpp"
+#include "lindblad/statevector.hpp"
 #include "lindblad/types.hpp"
 #include "lindblad/validation.hpp"
 
@@ -22,8 +24,9 @@
 // gate_analysis - what a gate does
 // =============================================================================
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
-// invariants. For a gate on any number of qubits: its Pauli transfer matrix. And
-// random gates to try them on. The analysis is computed under strict floating point
+// invariants. For a gate on any number of qubits: its Pauli transfer matrix, the
+// state that holds it, and its Schmidt decomposition across a split of the qubits.
+// And random gates to try them on. The analysis is computed under strict floating point
 // with no contraction, so the error bounds below hold in every build. The random
 // gates come from linalg::qr, whose last digits can differ between builds.
 //
@@ -36,6 +39,8 @@
 //     data is not 4^n entries
 //   - an entry that is NaN or infinite
 //   - an option outside its range
+//   - a subsystem that is empty, holds every qubit, or names one twice
+// A qubit that does not exist throws OutOfRange.
 // A matrix that is not unitary goes by the ValidationOptions. Repair::Attempt
 // analyses the nearest unitary instead. RuntimeFailure when what was accepted
 // still has no answer. No result is ever empty.
@@ -97,6 +102,22 @@ struct PauliTransferMatrix {
     std::vector<double> data;  // 4^n x 4^n, row-major: R[P,Q] is data[P·4^n + Q]
 };
 
+// U = Σ_k s[k] · A[k] ⊗ B[k], where A[k] is on the qubits of `subsystem` and B[k] on
+// those of `rest`.
+//
+// The factors are scaled as Pauli strings are: Tr(A[j]†·A[k]) = 2^|A| for j = k and 0
+// otherwise, and the same for B. So Σ s[k]² = Tr(U†U) / 2^n, which is 1 for a unitary.
+// CX has two terms of 1/√2 and SWAP four of 1/2, across their one split.
+struct OperatorSchmidt {
+    std::vector<double> s;       // min(4^|A|, 4^|B|) values, descending, zeros included
+    std::vector<Operator> A, B;  // qubit i of A[k] is subsystem[i], of B[k] rest[i]
+    std::vector<int> rest;       // the qubits not in subsystem, ascending
+    // The kernel that produced it: the one asked for, or Jacobi after a repair.
+    SVDMethod method = SVDMethod::BDC;
+    // false only under SvdRejection::Ignore, for factors that failed the check.
+    bool verified = true;
+};
+
 // -----------------------------------------------------------------------------
 // Options
 // -----------------------------------------------------------------------------
@@ -150,6 +171,9 @@ struct TransferMatrixOptions {
     // gives no coherent reading. NO_MEMORY_CAP means no cap.
     std::uint64_t max_memory_mb = 0;
 };
+
+// The widest gate choi_state takes: its state is on twice as many qubits.
+inline constexpr int MAX_CHOI_QUBITS = 15;
 
 namespace QuantumInfo {
 
@@ -211,6 +235,45 @@ MakhlinInvariants makhlin_invariants(const Operator& op,
 // to rounding, each entry is within 64·eps of the true one.
 PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
                                           const TransferMatrixOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// choi_state
+// -----------------------------------------------------------------------------
+//   op         = a gate on 1 to MAX_CHOI_QUBITS qubits
+//   validation = what happens when op is not unitary
+//
+// The state on 2n qubits that holds the gate: U applied to one half of n maximally
+// entangled pairs. Qubits 0 to n-1 are the outputs of U and qubits n to 2n-1 its
+// inputs:
+//
+//     amplitude[out + in·2^n] = U[out, in] / √(2^n)
+//
+// So a gate V on qubits 0 to n-1 turns the state of U into that of V·U, and V on
+// qubits n to 2n-1 turns it into that of U·Vᵀ.
+//
+// Each amplitude is within 2·eps of the true one, relatively. Under a policy that
+// lets a matrix that is not unitary through, the state has norm² Tr(U†U) / 2^n.
+Statevector choi_state(const Operator& op, const ValidationOptions& validation = {});
+
+// -----------------------------------------------------------------------------
+// operator_schmidt
+// -----------------------------------------------------------------------------
+//   op        = a matrix on at least two qubits. Any finite one is decomposed,
+//               unitary or not
+//   subsystem = the qubits of the A side, in any order; bit i of an index into A[k]
+//               is subsystem[i], so that circuit.unitary(A[k].data, subsystem) puts
+//               a unitary factor back
+//   options   = see SchmidtOptions
+//
+// The phases of A[k] and B[k] are not unique, only their product is. For a repeated
+// coefficient, neither are the factors.
+//
+// With N = max(4^|A|, 4^|B|) and ‖·‖ the Frobenius norm, tested: the terms rebuild U
+// to within 64·N·eps·‖U‖, and each s[k] is within 64·N·eps·s[0] of the true one.
+// The second is the tolerance to count an operator Schmidt rank with. The time grows
+// as max(4^|A|, 4^|B|)·min(4^|A|, 4^|B|)².
+OperatorSchmidt operator_schmidt(const Operator& op, const std::vector<int>& subsystem,
+                                 const SchmidtOptions& options = {});
 
 // -----------------------------------------------------------------------------
 // random_unitary, random_local_unitary

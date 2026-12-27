@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.25)
 project(lindblad VERSION 1.1.33.1 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.33.1.10")
+set(LINDBLAD_VERSION_LABEL "1.1.33.1.11")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -183,6 +183,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
         src/quantum_info/gate_analysis.cpp
         src/quantum_info/joint_diagonalise.cpp
         src/quantum_info/kak.cpp
+        src/quantum_info/bipartition.cpp
+        src/quantum_info/gate_states.cpp
+        src/quantum_info/state_analysis.cpp
         PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
 
     # Clang 18's SLP vectoriser, on a Zen 4 target, breaks kak_core: the matrix
@@ -210,6 +213,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
             src/quantum_info/gate_analysis.cpp
             src/quantum_info/joint_diagonalise.cpp
             src/quantum_info/kak.cpp
+            src/quantum_info/bipartition.cpp
+            src/quantum_info/gate_states.cpp
+            src/quantum_info/state_analysis.cpp
             APPEND PROPERTY COMPILE_OPTIONS "-fno-cx-limited-range")
     endif()
 endif()
@@ -310,6 +316,9 @@ add_library(lindblad_core STATIC
     src/quantum_info/gate_analysis.cpp
     src/quantum_info/joint_diagonalise.cpp
     src/quantum_info/kak.cpp
+    src/quantum_info/bipartition.cpp
+    src/quantum_info/gate_states.cpp
+    src/quantum_info/state_analysis.cpp
     src/transpiler/basis_translator.cpp
     src/transpiler/high_level_decompose.cpp
     src/transpiler/preset_pass_manager.cpp
