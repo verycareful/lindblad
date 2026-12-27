@@ -90,7 +90,7 @@ struct Outcome {
 
 Outcome diagonalise(const Pair& s) {
     std::array<double, 16> O;
-    detail::joint_diagonalise_4x4(s.A.data(), s.B.data(), O.data());
+    detail::joint_diagonalise(s.A.data(), s.B.data(), 4, O.data());
 
     Outcome out;
     for (int p = 0; p < 4; ++p) {
