@@ -133,9 +133,10 @@ public:
     // default, repairs it down the ladder: autonne's Jacobi, then the Gram
     // route only when svd_accept_gram is on (off by default), throwing when no
     // permitted rung repairs it. Throw ends the run at the first rejection;
-    // Ignore uses the factorisation as it is, unverified. svd_report governs
-    // the warnings a repair or an unverified use emits. Each non-default
-    // setting emits a one-time note.
+    // Ignore uses the factorisation as it is, unverified, and reports nothing:
+    // the state can be wrong, and only ignored_rejection_count() and the
+    // withdrawn fidelity figures tell. svd_report governs the warnings a repair
+    // emits. Each other non-default setting emits a one-time note.
     SvdRejection svd_rejection = SvdRejection::Fix;
     bool svd_accept_gram = false;
     SvdReport svd_report = SvdReport::Warn;

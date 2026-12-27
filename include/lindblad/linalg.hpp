@@ -101,9 +101,11 @@ struct RealEigh {
 //           fails too, or when Jacobi was the kernel that failed. There is no Gram
 //           route here, since it loses small singular values.
 //   Throw   RuntimeFailure at the first failure.
-//   Ignore  returns the factors as they are, with `verified` false. A kernel that
-//           produced nothing leaves nothing to return, so that case goes on to
-//           Jacobi as under Fix.
+//   Ignore  returns the factors as they are, with `verified` false. WARNING: it
+//           reports nothing, whatever svd_report says. The factors can fail to
+//           rebuild the matrix or not be orthonormal, and only `verified` tells.
+//           A kernel that produced nothing leaves nothing to return, so that case
+//           goes on to Jacobi as under Fix.
 struct SvdOptions {
     SvdRejection svd_rejection = SvdRejection::Fix;
     SvdReport svd_report = SvdReport::Warn;

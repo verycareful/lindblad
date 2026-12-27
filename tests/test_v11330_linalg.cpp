@@ -418,7 +418,7 @@ TYPED_TEST(V11330Linalg, SvdAppliesItsRejectionOptions) {
 
         const std::string ignored = attempt(method, {SvdRejection::Ignore}, &reported);
         EXPECT_EQ(ignored == "unverified", eigen) << ignored;
-        EXPECT_EQ(reported, jacobi ? 0 : 1);
+        EXPECT_EQ(reported, 0) << "Ignore reports nothing";
 
         attempt(method, {SvdRejection::Fix, SvdReport::Silent}, &reported);
         EXPECT_EQ(reported, 0);
@@ -697,6 +697,9 @@ TEST(V11330LinalgNotes, WhatIsNotTheDefaultIsNotedOnce) {
     EXPECT_EXIT(exit_with_notes(SVDMethod::EigenBDC, {}), ::testing::ExitedWithCode(11), "");
     EXPECT_EXIT(exit_with_notes(SVDMethod::BDC, {SvdRejection::Throw}),
                 ::testing::ExitedWithCode(11), "");
+    // Ignore has no note of its own; Silent keeps its one.
+    EXPECT_EXIT(exit_with_notes(SVDMethod::BDC, {SvdRejection::Ignore}),
+                ::testing::ExitedWithCode(10), "");
     EXPECT_EXIT(exit_with_notes(SVDMethod::BDC, {SvdRejection::Ignore, SvdReport::Silent}),
-                ::testing::ExitedWithCode(12), "");
+                ::testing::ExitedWithCode(11), "");
 }

@@ -71,10 +71,14 @@ those of the MPS simulators (see [simulators.md](simulators.md)).
     because it loses small singular values
   - `Throw` throws `RuntimeFailure` at the first failure
   - `Ignore` returns the factors as they are, with `verified` false. A method that
-    produced nothing leaves nothing to return, so that case continues as `Fix` does
-- `svd_report` (default `SvdReport::Warn`): whether a repair, or a result returned
-  unverified, is reported on the warning channel. `Silent` reports neither, and
-  `method` and `verified` still tell
+    produced nothing leaves nothing to return, so that case continues as `Fix` does,
+    without a report
+- `svd_report` (default `SvdReport::Warn`): whether a repair under `Fix` is reported
+  on the warning channel. `Silent` does not report it, and `method` still tells
+
+> **Warning:** `SvdRejection::Ignore` reports nothing, whatever `svd_report` says.
+> The factors can fail to rebuild the matrix or not be orthonormal, and only
+> `verified` tells.
 
 ## Methods
 

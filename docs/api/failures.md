@@ -430,9 +430,12 @@ see [Validation](validation.md).
 Always thrown, with one exception a caller has to choose, and the failed-run
 record keeps what was computed. The exception is `SvdRejection::Ignore`: an MPS
 split whose factorisation fails verification is used as it is, so the state is
-unverified and can be wrong with nothing further to say so. It is not the
-default, a one-time note says it is in force, and both fidelity figures are
-withdrawn once it is used.
+unverified and can be wrong. It is not the default.
+
+> **Warning:** `SvdRejection::Ignore` reports nothing: no exception, no warning and
+> no note that it is in force, whatever `svd_report` says. Amplitudes, counts and
+> expectation values can all be wrong. The only trace is on the chain:
+> `ignored_rejection_count()` is above zero and both fidelity figures are empty.
 
 - A state with no norm, zero or non-finite, met at a collapse or a sample:
   `RuntimeFailure`, before anything is drawn.

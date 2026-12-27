@@ -309,10 +309,11 @@ loss limit as arguments and keeps it in the fields below. `MPS_DEFAULT_CUTOFF`
   default `false`) and `svd_report` (`SvdReport`, default `Warn`): what a
   factorisation the verify rung rejects gets (repaired down the ladder,
   autonne `Jacobi` and then the Gram route when it is accepted; the end of the
-  run; or used as it is, unverified), and whether a fix or an unverified use is
-  reported. Same meaning as the qubit `MPSState`'s fields of the same names;
+  run; or used as it is, unverified), and whether a fix is reported. `Ignore`
+  reports nothing, and the state can be wrong: only `ignored_rejection_count()`
+  and the empty fidelity figures tell. Same meaning as the qubit `MPSState`'s fields of the same names;
   the enums are declared in `lindblad/types.hpp`. Each non-default setting
-  emits a one-time note for the qudit layer
+  except `Ignore` emits a one-time note for the qudit layer
 - `canonical_form` (`CanonicalForm`, default `Always`): every bond split moves
   the orthogonality centre onto its block first. `Auto` moves it only when the
   bond cap can bind or the cutoff is above `MPS_DEFAULT_CUTOFF`, which skips QR
