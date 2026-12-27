@@ -1417,7 +1417,7 @@ public:
     SVDMethod svd_method = SVDMethod::BDC;            // bond-split kernel
     SvdRejection svd_rejection = SvdRejection::Fix;   // what a rejected factorisation gets
     bool svd_accept_gram = false;                     // whether the Gram rung exists
-    SvdReport svd_report = SvdReport::Warn;           // how a fix or an ignore is reported
+    SvdReport svd_report = SvdReport::Warn;           // how a fix is reported
     CanonicalForm canonical_form = CanonicalForm::Always;  // when a split moves the centre first
 
     MPSState(int n_qubits, int max_bond_dim = 64,
@@ -1516,23 +1516,26 @@ What a rejection gets is set by three fields:
   caller who would rather stop than take a tensor from a kernel they did not
   name. `svd_report` is never read.
 - **`Ignore`** uses a rejected factorisation as it is. The state built from it
-  is **unverified** and can be wrong with nothing further to say so, and both
-  fidelity figures are withdrawn. A kernel that returned nothing still leaves
+  is **unverified**, and both fidelity figures are withdrawn. A kernel that returned nothing still leaves
   nothing to use, so that case descends the same ladder as `Fix`, and the first
   rung to produce a factorisation is used whether or not it verifies. A
   non-finite entry carried into the chain is refused where every state's is: at
-  a collapse or a sample, and in the final state.
+  a collapse or a sample, and in the final state. `svd_report` is never read.
 - **`svd_accept_gram`** is off by default because forming $M^\dagger M$ squares
   the condition number, so the Gram route drops singular values below its
   validity floor (see the rebuild section below).
-- **`svd_report`**, read only after a fix or an unverified use: `Warn` emits one
-  warning per rung taken and per factorisation used unverified, naming the
-  layer, the block shape, the kernel and what verification found, so a run
-  rescued on every bond reads as one; `Silent` emits none. Every fix and every
-  unverified use is counted either way.
+- **`svd_report`**, read only under `Fix`: `Warn` emits one warning per rung
+  taken, naming the layer, the block shape, the kernel and what verification
+  found, so a run rescued on every bond reads as one; `Silent` emits none. Every
+  fix is counted either way.
 
-Each setting that is not its default emits a short one-time note per MPS layer
-saying it is in force. `MPSSimulator::Options` carries the same fields, with
+> **Warning:** `SvdRejection::Ignore` reports nothing: no exception, no warning and
+> no note that it is in force. Amplitudes, counts and expectation values can all be
+> wrong. Only `ignored_rejection_count()` above zero and the empty fidelity figures
+> tell.
+
+Each other setting that is not its default emits a short one-time note per MPS
+layer saying it is in force. `MPSSimulator::Options` carries the same fields, with
 `svd_method` and `canonical_form`, and copies them onto every chain it builds.
 
 That identity is an equality for a true truncated SVD, so the allowance above
@@ -1634,9 +1637,8 @@ and `gram_fallback_count()` are.
 
 A rescue warning under `Fix` needs no action from a caller. The tensor that
 continues has passed verification, and a split no permitted rung can serve
-throws instead of continuing. A warning that a factorisation was used
-unverified, under `Ignore`, is the opposite: the result is not verified. The warning matters only to someone developing the kernel that
-declined (autonne or Eigen) or Lindblad itself. Under the default `BDC`, some
+throws instead of continuing. The warning matters only to someone developing the
+kernel that declined (autonne or Eigen) or Lindblad itself. Under the default `BDC`, some
 blocks are declined and served by the `Jacobi` rung, mostly from qudit chains
 at `d = 3`, and which blocks depends on the compiler.
 
@@ -2158,12 +2160,12 @@ simulators' `run(circuit, shots, seed)`.
   `MPSState` driven directly
 - **svd_rejection** (`SvdRejection`, default `Fix`): what a factorisation the
   verify rung rejects gets: repaired down the ladder (`Fix`), the end of the run
-  (`Throw`), or used as it is, unverified (`Ignore`)
+  (`Throw`), or used as it is, unverified and with nothing reported (`Ignore`)
 - **svd_accept_gram** (`bool`, default `false`): whether the Gram route is the
   ladder's last rung
-- **svd_report** (`SvdReport`, default `Warn`): whether a fix or an unverified
-  use is reported, one warning per rung (identical warnings collapse into a
-  repeat count), or only counted (`Silent`)
+- **svd_report** (`SvdReport`, default `Warn`): whether a fix is
+  reported, one warning per rung (identical warnings collapse into a repeat
+  count), or only counted (`Silent`)
 - **canonical_form** (`CanonicalForm`, default `Always`): which bond splits
   first move the orthogonality centre onto their block; `Auto` moves it only
   where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator::options` for

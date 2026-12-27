@@ -49,7 +49,12 @@ Rules that go with it:
 - Anything the circuit, options or plan decide on their own is checked before
   the first gate. A check that fires only when execution reaches a gate belongs
   in the pass before it.
-- Never add a knob to soften a failure that makes the answer wrong.
+- Never add a knob to soften a failure that makes the answer wrong. One
+  exception: an `Ignore` value may let an unverified or inaccurate answer
+  through. It is never the default, and it does what its name says: whoever sets
+  it has asked not to be told, so it emits nothing. Its documentation, in the
+  header and under `docs/`, has to warn that it reports nothing and say what can
+  be wrong in the answer.
 - Inside a `run()`, never catch to convert: the failure path has to see the
   exception to keep and save the partial run. Your caller's exceptions and
   `std::bad_alloc` are never wrapped.

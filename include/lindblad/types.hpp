@@ -309,17 +309,19 @@ constexpr const char* to_string(SVDMethod m) noexcept {
 // Throw ends the run with RuntimeFailure at the first rejection, for a caller
 // who would rather stop than take a tensor from a kernel they did not name.
 //
-// Ignore uses a rejected factorisation as it is. The state built from it is
-// UNVERIFIED and can be wrong with nothing further to say so; the fidelity
+// Ignore uses a rejected factorisation as it is. WARNING: it reports nothing,
+// neither a note that it is in force nor a warning when it uses one, whatever
+// SvdReport says. The state built from such a factorisation is UNVERIFIED, so
+// amplitudes, counts and expectation values can all be wrong. The only trace is
+// on the chain: ignored_rejection_count() is above zero, and the fidelity
 // figures are withdrawn, since they would describe a factorisation that did
-// not happen. A kernel that returned nothing still leaves nothing to use, so
+// not happen. For linalg::svd it is the result's `verified` field. A kernel that returned nothing still leaves nothing to use, so
 // that case descends the ladder as under Fix, and whatever the first rung to
 // produce a factorisation gives is used, verified or not. A non-finite entry
 // carried into the chain is still refused where every state's is: at a
 // collapse or a sample, and in the final state.
 //
-// Throw and Ignore are not the default, and each emits a one-time note per MPS
-// layer saying so.
+// Throw is not the default and emits a one-time note per MPS layer saying so.
 enum class SvdRejection { Fix, Throw, Ignore };
 
 constexpr const char* to_string(SvdRejection r) noexcept {
@@ -332,12 +334,12 @@ constexpr const char* to_string(SvdRejection r) noexcept {
 }
 
 // =============================================================================
-// SvdReport - how a repaired or ignored rejection is reported
+// SvdReport - how a repaired rejection is reported
 // =============================================================================
-// Read only after SvdRejection::Fix repaired a factorisation or Ignore used one;
-// Throw ends the run before there is anything to report. Warn, the DEFAULT,
-// emits one warning per rung taken and per factorisation used unverified,
-// naming the layer, the block shape, the kernel and what verification found.
+// Read only when SvdRejection::Fix descends the ladder: Throw ends the run
+// before there is anything to report, and Ignore reports nothing. Warn, the
+// DEFAULT, emits one warning per rung taken, naming the layer, the block shape,
+// the kernel and what verification found.
 // Silent emits none. Either way every repair and every unverified use is
 // counted on the chain (jacobi_rescue_count(), gram_fallback_count(),
 // ignored_rejection_count()). Silent is not the default and emits a one-time

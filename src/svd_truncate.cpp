@@ -418,7 +418,8 @@ SvdTruncation run_ladder(const MapT& mat, int rows, int cols, int max_bond_dim,
     }
 
     const bool keep = policy.rejection == SvdRejection::Ignore;
-    const bool report = policy.report == SvdReport::Warn;
+    // Ignore emits nothing, whatever svd_report says.
+    const bool report = !keep && policy.report == SvdReport::Warn;
 
     // Rung 1: the kernel the caller selected.
     SvdTruncation out;
@@ -445,13 +446,7 @@ SvdTruncation run_ladder(const MapT& mat, int rows, int cols, int max_bond_dim,
                                        " and svd_rejection is SvdRejection::Throw; "
                                        "refusing to continue with it");
     }
-    if (got == Candidate::Rejected && keep) {
-        if (report) {
-            emit_warning(where + outcome(got, why) +
-                         "; used as it is, unverified, under SvdRejection::Ignore");
-        }
-        return out;
-    }
+    if (got == Candidate::Rejected && keep) return out;
 
     // The ladder: under Fix for any rejection, under Ignore only when the kernel
     // produced nothing to use. Under Ignore a rung's candidate is used whether
@@ -467,10 +462,6 @@ SvdTruncation run_ladder(const MapT& mat, int rows, int cols, int max_bond_dim,
                          m_fro_sq, keep, out, why);
         if (got == Candidate::Accepted || (got == Candidate::Rejected && keep)) {
             out.used_jacobi_rescue = true;
-            if (out.used_unverified && report) {
-                emit_warning(where + ": the Jacobi rescue" + outcome(got, why) +
-                             "; used as it is, unverified, under SvdRejection::Ignore");
-            }
             return out;
         }
         trail += "; the Jacobi rescue" + outcome(got, why);
@@ -488,10 +479,6 @@ SvdTruncation run_ladder(const MapT& mat, int rows, int cols, int max_bond_dim,
     got = try_gram(mat, rows, cols, max_bond_dim, cutoff, m_fro_sq, keep, out, why);
     if (got == Candidate::Accepted || (got == Candidate::Rejected && keep)) {
         out.used_gram_fallback = true;
-        if (out.used_unverified && report) {
-            emit_warning(where + ": the Gram route" + outcome(got, why) +
-                         "; used as it is, unverified, under SvdRejection::Ignore");
-        }
         return out;
     }
 
@@ -564,8 +551,9 @@ void note_nondefault_svd_method(SvdLayer layer, SVDMethod method) {
 
 void note_nondefault_svd_policy(SvdLayer layer, const SvdPolicy& policy) {
     // One flag per layer and per setting, so each note is emitted once in the
-    // process whichever thread splits first.
-    enum Setting { Throw, Ignore, AcceptGram, Silent, SettingCount };
+    // process whichever thread splits first. SvdRejection::Ignore has none: it
+    // is the caller asking not to be told.
+    enum Setting { Throw, AcceptGram, Silent, SettingCount };
     static std::atomic<bool> noted[kSvdLayers][SettingCount] = {};
     const int l = static_cast<int>(layer);
     const bool chain = layer != SvdLayer::Linalg;
@@ -579,14 +567,6 @@ void note_nondefault_svd_policy(SvdLayer layer, const SvdPolicy& policy) {
                                 "factorisation that fails verification ") +
                         (chain ? "ends the run" : "throws") +
                         " instead of being repaired. Be alert to it.");
-    }
-    if (policy.rejection == SvdRejection::Ignore) {
-        once(Ignore, std::string("svd_rejection = SvdRejection::Ignore, not the default (Fix): a "
-                                 "factorisation that fails verification is ") +
-                         (chain ? "used as it is, so the state can be wrong with nothing "
-                                  "further to say so"
-                                : "returned as it is, and only its `verified` field says so") +
-                         ". Be alert to the results.");
     }
     if (policy.accept_gram) {
         once(AcceptGram, "svd_accept_gram on, not the default: the ladder may end on "
