@@ -1,7 +1,7 @@
 # Lindblad
 [![CI](https://img.shields.io/github/actions/workflow/status/verycareful/lindblad/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/verycareful/lindblad/actions/workflows/ci.yml)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square&logo=cplusplus&logoColor=white)](https://isocpp.org/)
-[![CMake](https://img.shields.io/badge/CMake-3.21+-064F8C?style=flat-square&logo=cmake&logoColor=white)](https://cmake.org/)
+[![CMake](https://img.shields.io/badge/CMake-3.25+-064F8C?style=flat-square&logo=cmake&logoColor=white)](https://cmake.org/)
 [![License: Lindblad v2.3](https://img.shields.io/badge/License-Lindblad%20v2.3-red.svg)](LICENSE)
 [![Status: Active](https://img.shields.io/badge/Status-Active-brightgreen?style=flat-square)](.)
 [![Version](https://img.shields.io/badge/version-1.1.33.1.9-blue?style=flat-square)](CHANGELOG.md)
@@ -160,7 +160,7 @@ docs/
 
 ## Build Requirements
 
-- CMake 3.21 or newer
+- CMake 3.25 or newer
 - Linux with a C++23 compiler: GCC or Clang, with OpenMP. Windows is not
   supported (see [docs/BuildAndTest.md](docs/BuildAndTest.md#supported-toolchains))
 - Git (for CMake FetchContent)

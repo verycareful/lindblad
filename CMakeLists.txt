@@ -7,7 +7,7 @@
 # non-commercial and academic use; commercial use requires a separate
 # Commercial License Agreement with the Author.
 
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.25)
 project(lindblad VERSION 1.1.33.1 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
 set(LINDBLAD_VERSION_LABEL "1.1.33.1.9")

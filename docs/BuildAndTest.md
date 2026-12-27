@@ -5,7 +5,7 @@
 lindblad targets modern C++23 toolchains on Linux.
 
 - Linux: GCC or Clang
-- CMake: 3.21+
+- CMake: 3.25+
 
 Windows is not supported. The sources carry Windows code paths and the CI
 workflow can build and test a Windows leg on request, but no release is gated on
