@@ -350,14 +350,14 @@ TEST(V11340JointDiagonalise, ThePartWithoutTheSymmetryIsAveragedAway) {
     expect_diagonal(real, diagonalise_real(skewed), phases, "real");
 
     // For a real diagonal D, diag(D, -D) is Hermitian and not self-dual, and
-    // i·diag(D, D) is the other way round. A multiple of the identity would leave the
+    // i·diag(D, -D) belongs to a quaternion matrix that is not Hermitian. A multiple of the identity would leave the
     // eigenvectors alone, so the entries of D differ.
     const Parts dual = parts_of(random_symplectic(kSide, rng), phases);
     for (const Cx& part : {Cx{kPart, 0}, Cx{0, kPart}}) {
         Parts broken = dual;
         for (Matrix* m : {&broken.cosine, &broken.sine})
             for (int i = 0; i < 2 * kSide; ++i) {
-                const Real sign = i >= kSide && part.re != 0 ? -1 : 1;
+                const Real sign = i >= kSide ? -1 : 1;
                 Cx& z = (*m)[i * 2 * kSide + i];
                 z = z + Cx{sign * (i % kSide), 0} * part;
             }

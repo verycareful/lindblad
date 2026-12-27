@@ -25,8 +25,8 @@
 // =============================================================================
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
 // invariants. For a gate on any number of qubits: its Pauli transfer matrix, the
-// state that holds it, its Schmidt decomposition across a split of the qubits, and how
-// much it entangles on average. And random gates to try them on. The analysis is computed under strict floating point
+// state that holds it, its Schmidt decomposition across a split of the qubits, how much
+// it entangles on average, and its concurrence canonical decomposition. And random gates to try them on. The analysis is computed under strict floating point
 // with no contraction, so the error bounds below hold in every build. The random
 // gates come from linalg::qr, whose last digits can differ between builds.
 //
@@ -118,6 +118,35 @@ struct OperatorSchmidt {
     bool verified = true;
 };
 
+// U = e^(i·phase) · K1 · A · K2, with A = E·diag(e^(i·angles))·E†
+//
+// With S = (-iY)⊗...⊗(-iY), the matrix of the spin flip, K1 and K2 are unitaries of
+// determinant 1 with KᵀSK = S: those that leave the concurrence |⟨ψ*|S|ψ⟩| of a pure
+// state and the overlap ⟨φ*|S|ψ⟩ of any two as they are. A local gate is one when the
+// gate on each qubit has determinant 1.
+//
+// E is the entangler basis, the same for every gate on n qubits. With x̄ the complement
+// of x, s = (-1)^(number of ones in x) and 0 <= x < 2^(n-1), its columns are
+//
+//              column 2x                 column 2x + 1
+//     n even   (|x⟩ + s|x̄⟩) / √2         i(|x⟩ - s|x̄⟩) / √2
+//     n odd    |x⟩                       s|x̄⟩
+//
+// In it K1 and K2 are real orthogonal for even n and symplectic for odd n. For odd n
+// angles[2x] = angles[2x + 1], and A is diagonal without E too.
+//
+// phase and angles are unique once a root is chosen, as concurrence_spectrum says. K1
+// and K2 are not: another choice can give the same gate.
+struct ConcurrenceCanonical {
+    double phase = 0.0;  // arg(det U) / 2^n
+    Operator K1, K2;     // K2 acts first
+    Operator E;
+    // 2^n, in the order of concurrence_spectrum and half of it. Where those halves add
+    // up to an odd multiple of π, the last is lower by π. So the sum is a multiple of
+    // 2π and A has determinant 1.
+    std::vector<double> angles;
+};
+
 // -----------------------------------------------------------------------------
 // Options
 // -----------------------------------------------------------------------------
@@ -184,6 +213,30 @@ inline constexpr int max_entangling_qubits(QubitLimit limit) {
 struct EntanglingPowerOptions {
     ValidationOptions validation{};
     QubitLimit qubit_limit = QubitLimit::Enforce;
+};
+
+// The widest gate concurrence_canonical_decomposition and concurrence_spectrum take
+// under QubitLimit::Enforce, and under QubitLimit::Lift.
+inline constexpr int ENFORCED_MAX_CANONICAL_QUBITS = 6;
+inline constexpr int LIFTED_MAX_CANONICAL_QUBITS = 8;
+inline constexpr int max_canonical_qubits(QubitLimit limit) {
+    return limit == QubitLimit::Lift ? LIFTED_MAX_CANONICAL_QUBITS
+                                     : ENFORCED_MAX_CANONICAL_QUBITS;
+}
+
+struct CanonicalOptions {
+    ValidationOptions validation{};
+    QubitLimit qubit_limit = QubitLimit::Enforce;
+
+    // How far above -π an angle still counts as -π, in radians. There it is raised by
+    // 2π, for arg(det U) and for each angle of the spectrum, so either can then exceed π
+    // by at most this. Without it, two copies of one gate that differ by rounding could
+    // have different spectra: det U is -1 for CCZ, whose phase would be π/8 or -π/8. 0
+    // joins the two only at -π itself.
+    //
+    // A gate accepted with an error of validation.atol can have angles that far off, and
+    // arg(det U) 2^n times as far. Raise this with it.
+    double boundary_atol = DEFAULT_PHYSICAL_ATOL;
 };
 
 // The widest gate choi_state takes: its state is on twice as many qubits.
@@ -317,6 +370,41 @@ OperatorSchmidt operator_schmidt(const Operator& op, const std::vector<int>& sub
 double entangling_power(const Operator& op, const EntanglingPowerOptions& options = {});
 double entangling_power(const Operator& op, const std::vector<int>& subsystem,
                         const EntanglingPowerOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// concurrence_canonical_decomposition, concurrence_spectrum
+// -----------------------------------------------------------------------------
+//   op      = a gate on 2 to max_canonical_qubits(options.qubit_limit) qubits
+//   options = see CanonicalOptions
+//
+// The concurrence canonical decomposition, the counterpart of the KAK decomposition on
+// any number of qubits. Bullock and Brennen, J. Math. Phys. 45, 2447 (2004) for an even
+// number, and Bullock, Brennen and O'Leary, J. Math. Phys. 46, 062104 (2005) for an odd
+// one. For two qubits K1 and K2 are the local gates and A the interaction, in another
+// form than KakDecomposition has.
+//
+// concurrence_spectrum returns the 2^n angles of A², ascending, in (-π, π] but for
+// boundary_atol. They are the angles of the eigenvalues of S†·V·S·Vᵀ, where V is
+// e^(-i·phase)·U. For odd n each occurs twice.
+//
+// Every K before and after leaves the spectrum alone, one-qubit gates of determinant 1
+// included. A global phase, which is all that any other local gate adds, can move the
+// choice among the 2^n roots of det U: the whole spectrum then turns by a multiple of
+// 4π/2^n. Gates whose spectra differ, whichever turn is tried, are not locally
+// equivalent. Beyond two qubits, gates whose spectra agree need not be either.
+//
+// The product is compared with op, and K1ᵀSK1 and K2ᵀSK2 with S, before anything is
+// returned. An entry that differs by more than 256·2^n·eps + 8·max|U†U - I|, or by more
+// than 1e-6, throws RuntimeFailure under every policy: a matrix that far from unitary
+// has no such decomposition.
+//
+// Tested: for a gate that is unitary to rounding, each angle of the spectrum is within
+// 64·2^n·eps of the true one, or of that plus 2π within boundary_atol of -π. It takes
+// milliseconds at 6 qubits and about a second at 8.
+ConcurrenceCanonical concurrence_canonical_decomposition(
+    const Operator& op, const CanonicalOptions& options = {});
+std::vector<double> concurrence_spectrum(const Operator& op,
+                                         const CanonicalOptions& options = {});
 
 // -----------------------------------------------------------------------------
 // random_unitary, random_local_unitary
