@@ -393,8 +393,8 @@ set_property(TEST lindblad_process_bound PROPERTY
 
 # R.1.12.1 Batch 5 : Python bindings test. Registered ONLY when the pybind
 # module is built (LINDBLAD_BUILD_PYTHON=ON); otherwise it is not added, so the
-# default C++-only build is unaffected. The test file itself also skips every
-# case when the module cannot be imported.
+# default C++-only build is unaffected. The test file never skips: a module that
+# cannot be imported fails the test.
 if(LINDBLAD_BUILD_PYTHON)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)

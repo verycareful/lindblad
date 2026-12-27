@@ -281,10 +281,10 @@ setting both share.
 
 ## Python Binding Build
 
-The Python bindings are unmaintained. No CI leg and no test builds them
-(`LINDBLAD_BUILD_PYTHON` is `OFF` everywhere), so nothing checks that they
-compile against the current C++ API or that what they expose behaves as the C++
-does. They expose no failed-run record. Use the C++ API.
+The Python bindings are unmaintained. No CI leg builds them
+(`LINDBLAD_BUILD_PYTHON` is `OFF` everywhere), so they are checked only by a
+build that turns the option on and runs their test. They cover part of the C++
+API, and they expose no run plan and no failed-run record. Use the C++ API.
 
 Enable bindings:
 
@@ -293,7 +293,17 @@ cmake -S . -B build -DLINDBLAD_BUILD_PYTHON=ON
 cmake --build build -j
 ```
 
-This builds a `lindblad` Python extension module via pybind11.
+This builds a `lindblad` Python extension module via pybind11, and compiles the
+static libraries it links as position-independent code. The module is written to
+the build directory, which has to be on `PYTHONPATH` for `import lindblad`.
+`Statevector.to_numpy()` needs NumPy; nothing else does.
+
+Run the bindings' test, which CTest registers only in such a build. It fails
+when the module cannot be imported:
+
+```bash
+ctest --test-dir build -R '^python_bindings$' --output-on-failure
+```
 
 ## Troubleshooting
 
