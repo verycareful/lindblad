@@ -13,6 +13,7 @@
 
 #include "lindblad/gate_analysis.hpp"
 
+#include "analysis_checks.hpp"
 #include "kak.hpp"
 #include "strict_matrix.hpp"
 
@@ -49,18 +50,6 @@ using detail::strict::Mat4;
 
 constexpr std::size_t kRows = 4;
 
-// Refuses an operator whose data is not rows x rows finite entries.
-//   ctx = the public function, named in a refusal
-void check_entries(const Operator& op, std::size_t rows, const char* ctx) {
-    detail::check_matrix_dim(op.data.size(), rows, ctx, "operator");
-    for (std::size_t i = 0; i < op.data.size(); ++i) {
-        if (!is_finite_strict(op.data[i].real) || !is_finite_strict(op.data[i].imag))
-            detail::throw_structure(ctx, "entry (" + std::to_string(i / rows) + ", " +
-                                             std::to_string(i % rows) +
-                                             ") is not finite");
-    }
-}
-
 // The entries of a two-qubit operator that has passed every check, repaired
 // into `storage` when the options ask for that.
 const Complex128* checked_gate(const Operator& op, const ValidationOptions& validation,
@@ -69,7 +58,7 @@ const Complex128* checked_gate(const Operator& op, const ValidationOptions& vali
     if (rows != kRows)
         detail::throw_structure(ctx, "the operator must be on 2 qubits, got " +
                                          std::to_string(op.n_qubits));
-    check_entries(op, rows, ctx);
+    detail::check_entries(op, rows, ctx);
     return detail::check_unitary_fixing(op.data, rows, validation, ctx, storage).data();
 }
 
@@ -207,16 +196,6 @@ void transfer_block(const Complex128* U, std::size_t rows, std::size_t xp, std::
     }
 }
 
-// Refuses a call that needs `need` bytes when that is over the cap.
-void check_memory(std::uint64_t need, std::uint64_t max_memory_mb, const char* ctx) {
-    const detail::MemoryCap cap = detail::resolve_memory_cap(max_memory_mb);
-    if (need > cap.bytes)
-        detail::raise<InvalidArgument>(
-            ctx, "the call needs " + detail::bytes_text(need) + ", over the cap of " +
-                     detail::bytes_text(cap.bytes) + " from " +
-                     detail::memory_cap_source(cap, max_memory_mb));
-}
-
 // The rows of a random gate that takes `copies` matrices of its size to make.
 std::size_t random_gate_rows(int n_qubits, std::uint64_t copies, const char* ctx) {
     if (n_qubits < 1)
@@ -224,7 +203,7 @@ std::size_t random_gate_rows(int n_qubits, std::uint64_t copies, const char* ctx
                                          std::to_string(n_qubits));
     const std::size_t rows = detail::matrix_rows(n_qubits, ctx);
     const std::uint64_t entries = std::uint64_t{rows} * rows;
-    check_memory(detail::saturating_mul(copies, detail::complex_bytes(entries)), 0, ctx);
+    detail::check_memory(detail::saturating_mul(copies, detail::complex_bytes(entries)), 0, ctx);
     return rows;
 }
 
@@ -325,7 +304,7 @@ PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
                                 std::to_string(LIFTED_MAX_TRANSFER_QUBITS) + ")"
                           : ""));
     const detail::ScopedThreadCap thread_cap(options.max_parallel_threads, ctx);
-    check_entries(op, rows, ctx);
+    detail::check_entries(op, rows, ctx);
 
     // One Pauli string per pair of masks, so as many strings as entries of U.
     const std::size_t strings = rows * rows;
@@ -339,10 +318,10 @@ PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
 
     // The result, one scratch block per thread, the index table and the copy a
     // repair makes.
-    check_memory(entries * sizeof(double) +
-                     strings * (static_cast<std::size_t>(team) * sizeof(Cx) +
-                                sizeof(std::size_t) + sizeof(Complex128)),
-                 options.max_memory_mb, ctx);
+    detail::check_memory(entries * sizeof(double) +
+                             strings * (static_cast<std::size_t>(team) * sizeof(Cx) +
+                                        sizeof(std::size_t) + sizeof(Complex128)),
+                         options.max_memory_mb, ctx);
 
     std::vector<Complex128> storage;
     const Complex128* U =

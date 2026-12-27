@@ -257,7 +257,7 @@ std::optional<KakCore> kak_core(const Complex128* U, double allowed,
             B[i * 4 + j] = s.a[i][j].im;
         }
     }
-    joint_diagonalise_4x4(A, B, O);
+    joint_diagonalise(A, B, 4, O);
 
     // Half the phase of each diagonal entry of OᵀSO.
     std::array<double, 4> base;

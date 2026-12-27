@@ -259,6 +259,14 @@ set(LINDBLAD_TEST_SOURCES
     test_v11331_density_matrix.cpp
     test_v11332_mps_loss.cpp
     test_v11332_qudit_mps_loss.cpp
+    test_v11340_joint_diagonalise.cpp
+    test_v11340_concurrence_canonical.cpp
+    test_v11340_gate_states.cpp
+    test_v11340_state_analysis.cpp
+    test_v11340_phase_system.cpp
+    test_v11340_standard_form.cpp
+    test_v11340_lu_axes.cpp
+    test_v11340_lu_equivalence.cpp
     v11321_helpers.cpp
 )
 

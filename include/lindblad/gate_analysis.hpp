@@ -10,22 +10,29 @@
 #pragma once
 
 #include "lindblad/operators.hpp"
+#include "lindblad/state_analysis.hpp"
+#include "lindblad/statevector.hpp"
 #include "lindblad/types.hpp"
 #include "lindblad/validation.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <string>
 #include <vector>
 
 // =============================================================================
 // gate_analysis - what a gate does
 // =============================================================================
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
-// invariants. For a gate on any number of qubits: its Pauli transfer matrix. And
-// random gates to try them on. The analysis is computed under strict floating point
-// with no contraction, so the error bounds below hold in every build. The random
-// gates come from linalg::qr, whose last digits can differ between builds.
+// invariants. For a gate on any number of qubits: its Pauli transfer matrix, the
+// state that holds it, its Schmidt decomposition across a split of the qubits, how much
+// it entangles on average, its concurrence canonical decomposition, and whether it is
+// another gate up to one-qubit gates. And random gates to try them on. The analysis is
+// computed under strict floating point with no contraction, so the error bounds below
+// hold in every build. The random gates come from linalg::qr, whose last digits can
+// differ between builds.
 //
 // A local gate is a one-qubit gate on each qubit. Two gates that differ only by
 // local gates before and after, and by a global phase, have the same Weyl
@@ -36,6 +43,8 @@
 //     data is not 4^n entries
 //   - an entry that is NaN or infinite
 //   - an option outside its range
+//   - a subsystem that is empty, holds every qubit, or names one twice
+// A qubit that does not exist throws OutOfRange.
 // A matrix that is not unitary goes by the ValidationOptions. Repair::Attempt
 // analyses the nearest unitary instead. RuntimeFailure when what was accepted
 // still has no answer. No result is ever empty.
@@ -97,6 +106,67 @@ struct PauliTransferMatrix {
     std::vector<double> data;  // 4^n x 4^n, row-major: R[P,Q] is data[P·4^n + Q]
 };
 
+// U = Σ_k s[k] · A[k] ⊗ B[k], where A[k] is on the qubits of `subsystem` and B[k] on
+// those of `rest`.
+//
+// The factors are scaled as Pauli strings are: Tr(A[j]†·A[k]) = 2^|A| for j = k and 0
+// otherwise, and the same for B. So Σ s[k]² = Tr(U†U) / 2^n, which is 1 for a unitary.
+// CX has two terms of 1/√2 and SWAP four of 1/2, across their one split.
+struct OperatorSchmidt {
+    std::vector<double> s;       // min(4^|A|, 4^|B|) values, descending, zeros included
+    std::vector<Operator> A, B;  // qubit i of A[k] is subsystem[i], of B[k] rest[i]
+    std::vector<int> rest;       // the qubits not in subsystem, ascending
+    // The kernel that produced it: the one asked for, or Jacobi after a repair.
+    SVDMethod method = SVDMethod::BDC;
+    // false only under SvdRejection::Ignore, for factors that failed the check.
+    bool verified = true;
+};
+
+// U = e^(i·phase) · K1 · A · K2, with A = E·diag(e^(i·angles))·E†
+//
+// With S = (-iY)⊗...⊗(-iY), the matrix of the spin flip, K1 and K2 are unitaries of
+// determinant 1 with KᵀSK = S: those that leave the concurrence |⟨ψ*|S|ψ⟩| of a pure
+// state and the overlap ⟨φ*|S|ψ⟩ of any two as they are. A local gate is one when the
+// gate on each qubit has determinant 1.
+//
+// E is the entangler basis, the same for every gate on n qubits. With x̄ the complement
+// of x, s = (-1)^(number of ones in x) and 0 <= x < 2^(n-1), its columns are
+//
+//              column 2x                 column 2x + 1
+//     n even   (|x⟩ + s|x̄⟩) / √2         i(|x⟩ - s|x̄⟩) / √2
+//     n odd    |x⟩                       s|x̄⟩
+//
+// In it K1 and K2 are real orthogonal for even n and symplectic for odd n. For odd n
+// angles[2x] = angles[2x + 1], and A is diagonal without E too.
+//
+// phase and angles are unique once a root is chosen, as concurrence_spectrum says. K1
+// and K2 are not: another choice can give the same gate.
+struct ConcurrenceCanonical {
+    double phase = 0.0;  // arg(det U) / 2^n
+    Operator K1, K2;     // K2 acts first
+    Operator E;
+    // 2^n, in the order of concurrence_spectrum and half of it. Where those halves add
+    // up to an odd multiple of π, the last is lower by π. So the sum is a multiple of
+    // 2π and A has determinant 1.
+    std::vector<double> angles;
+};
+
+// U1 = e^(i·phase) · (after[n-1] ⊗ ... ⊗ after[0]) · U2 · (before[n-1] ⊗ ... ⊗ before[0])
+//
+// The other fields are as in LuResult. The distance between two gates on n qubits is the
+// Frobenius norm of their difference over √(2^n), which is that of their states
+// (choi_state).
+struct GateLuResult {
+    LuVerdict verdict = LuVerdict::Undecided;
+    LuReason reason = LuReason::FreeRotation;
+    // The numbers behind the reason. Its qubits are those of the states: q below n is the
+    // output q of the gate, and n + q the input q.
+    std::string detail;
+    double error = std::numeric_limits<double>::infinity();
+    double phase = 0.0;
+    std::vector<std::array<Complex128, 4>> before, after;  // empty unless Equivalent
+};
+
 // -----------------------------------------------------------------------------
 // Options
 // -----------------------------------------------------------------------------
@@ -150,6 +220,47 @@ struct TransferMatrixOptions {
     // gives no coherent reading. NO_MEMORY_CAP means no cap.
     std::uint64_t max_memory_mb = 0;
 };
+
+// The widest gate entangling_power takes under QubitLimit::Enforce, and under
+// QubitLimit::Lift, where the mean over all splits takes seconds.
+inline constexpr int ENFORCED_MAX_ENTANGLING_QUBITS = 6;
+inline constexpr int LIFTED_MAX_ENTANGLING_QUBITS = 8;
+inline constexpr int max_entangling_qubits(QubitLimit limit) {
+    return limit == QubitLimit::Lift ? LIFTED_MAX_ENTANGLING_QUBITS
+                                     : ENFORCED_MAX_ENTANGLING_QUBITS;
+}
+
+struct EntanglingPowerOptions {
+    ValidationOptions validation{};
+    QubitLimit qubit_limit = QubitLimit::Enforce;
+};
+
+// The widest gate concurrence_canonical_decomposition and concurrence_spectrum take
+// under QubitLimit::Enforce, and under QubitLimit::Lift.
+inline constexpr int ENFORCED_MAX_CANONICAL_QUBITS = 6;
+inline constexpr int LIFTED_MAX_CANONICAL_QUBITS = 8;
+inline constexpr int max_canonical_qubits(QubitLimit limit) {
+    return limit == QubitLimit::Lift ? LIFTED_MAX_CANONICAL_QUBITS
+                                     : ENFORCED_MAX_CANONICAL_QUBITS;
+}
+
+struct CanonicalOptions {
+    ValidationOptions validation{};
+    QubitLimit qubit_limit = QubitLimit::Enforce;
+
+    // How far above -π an angle still counts as -π, in radians. There it is raised by
+    // 2π, for arg(det U) and for each angle of the spectrum, so either can then exceed π
+    // by at most this. Without it, two copies of one gate that differ by rounding could
+    // have different spectra: det U is -1 for CCZ, whose phase would be π/8 or -π/8. 0
+    // joins the two only at -π itself.
+    //
+    // A gate accepted with an error of validation.atol can have angles that far off, and
+    // arg(det U) 2^n times as far. Raise this with it.
+    double boundary_atol = DEFAULT_PHYSICAL_ATOL;
+};
+
+// The widest gate choi_state takes: its state is on twice as many qubits.
+inline constexpr int MAX_CHOI_QUBITS = 15;
 
 namespace QuantumInfo {
 
@@ -211,6 +322,125 @@ MakhlinInvariants makhlin_invariants(const Operator& op,
 // to rounding, each entry is within 64·eps of the true one.
 PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
                                           const TransferMatrixOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// choi_state
+// -----------------------------------------------------------------------------
+//   op         = a gate on 1 to MAX_CHOI_QUBITS qubits
+//   validation = what happens when op is not unitary
+//
+// The state on 2n qubits that holds the gate: U applied to one half of n maximally
+// entangled pairs. Qubits 0 to n-1 are the outputs of U and qubits n to 2n-1 its
+// inputs:
+//
+//     amplitude[out + in·2^n] = U[out, in] / √(2^n)
+//
+// So a gate V on qubits 0 to n-1 turns the state of U into that of V·U, and V on
+// qubits n to 2n-1 turns it into that of U·Vᵀ.
+//
+// Each amplitude is within 2·eps of the true one, relatively. Under a policy that
+// lets a matrix that is not unitary through, the state has norm² Tr(U†U) / 2^n.
+Statevector choi_state(const Operator& op, const ValidationOptions& validation = {});
+
+// -----------------------------------------------------------------------------
+// operator_schmidt
+// -----------------------------------------------------------------------------
+//   op        = a matrix on at least two qubits. Any finite one is decomposed,
+//               unitary or not
+//   subsystem = the qubits of the A side, in any order; bit i of an index into A[k]
+//               is subsystem[i], so that circuit.unitary(A[k].data, subsystem) puts
+//               a unitary factor back
+//   options   = see SchmidtOptions
+//
+// The phases of A[k] and B[k] are not unique, only their product is. For a repeated
+// coefficient, neither are the factors.
+//
+// With N = max(4^|A|, 4^|B|) and ‖·‖ the Frobenius norm, tested: the terms rebuild U
+// to within 64·N·eps·‖U‖, and each s[k] is within 64·N·eps·s[0] of the true one.
+// The second is the tolerance to count an operator Schmidt rank with. The time grows
+// as max(4^|A|, 4^|B|)·min(4^|A|, 4^|B|)².
+OperatorSchmidt operator_schmidt(const Operator& op, const std::vector<int>& subsystem,
+                                 const SchmidtOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// entangling_power
+// -----------------------------------------------------------------------------
+//   op        = a gate on 2 to max_entangling_qubits(options.qubit_limit) qubits
+//   subsystem = the qubits of one side of a split, in any order. The other side gives
+//               the same value
+//   options   = the validation policy and the qubit limit
+//
+// How much the gate entangles an input that is not: the mean, over product states
+// drawn uniformly on every qubit, of the one-tangle 2·(1 - Tr ρ²) of the output, where
+// ρ is its reduced state on the subsystem. Without a subsystem, the mean of that over
+// all 2^(n-1) - 1 splits of the qubits, which does not tell which split entangles.
+//
+// 0 for a local gate, 4/9 for CX and 10/27 for CCZ. For two qubits it is twice the
+// value of the convention that takes 1 - Tr ρ². Local gates before and after, and a
+// global phase, change nothing. Linowski, Rajchel-Mieldzioć and Życzkowski, J. Phys. A
+// 53, 125303 (2020).
+//
+// The mean is exact, not sampled: four states of each qubit average as all of them do,
+// so 4^n inputs are enough. The time grows by about 20 with each qubit.
+//
+// Tested: for a gate that is unitary to rounding, within 64·2^n·eps of the true value, so
+// a gate that entangles nothing can return a value of that size, of either sign.
+//
+// Under a policy that lets a matrix that is not unitary through, ρ is not normalised
+// and the value is only what the formula gives. RuntimeFailure when it overflows.
+double entangling_power(const Operator& op, const EntanglingPowerOptions& options = {});
+double entangling_power(const Operator& op, const std::vector<int>& subsystem,
+                        const EntanglingPowerOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// concurrence_canonical_decomposition, concurrence_spectrum
+// -----------------------------------------------------------------------------
+//   op      = a gate on 2 to max_canonical_qubits(options.qubit_limit) qubits
+//   options = see CanonicalOptions
+//
+// The concurrence canonical decomposition, the counterpart of the KAK decomposition on
+// any number of qubits. Bullock and Brennen, J. Math. Phys. 45, 2447 (2004) for an even
+// number, and Bullock, Brennen and O'Leary, J. Math. Phys. 46, 062104 (2005) for an odd
+// one. For two qubits K1 and K2 are the local gates and A the interaction, in another
+// form than KakDecomposition has.
+//
+// concurrence_spectrum returns the 2^n angles of A², ascending, in (-π, π] but for
+// boundary_atol. They are the angles of the eigenvalues of S†·V·S·Vᵀ, where V is
+// e^(-i·phase)·U. For odd n each occurs twice.
+//
+// Every K before and after leaves the spectrum alone, one-qubit gates of determinant 1
+// included. A global phase, which is all that any other local gate adds, can move the
+// choice among the 2^n roots of det U: the whole spectrum then turns by a multiple of
+// 4π/2^n. Gates whose spectra differ, whichever turn is tried, are not locally
+// equivalent. Beyond two qubits, gates whose spectra agree need not be either.
+//
+// The product is compared with op, and K1ᵀSK1 and K2ᵀSK2 with S, before anything is
+// returned. An entry that differs by more than 256·2^n·eps + 8·max|U†U - I|, or by more
+// than 1e-6, throws RuntimeFailure under every policy: a matrix that far from unitary
+// has no such decomposition.
+//
+// Tested: for a gate that is unitary to rounding, each angle of the spectrum is within
+// 64·2^n·eps of the true one, or of that plus 2π within boundary_atol of -π. It takes
+// milliseconds at 6 qubits and about a second at 8.
+ConcurrenceCanonical concurrence_canonical_decomposition(
+    const Operator& op, const CanonicalOptions& options = {});
+std::vector<double> concurrence_spectrum(const Operator& op,
+                                         const CanonicalOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// locally_equivalent
+// -----------------------------------------------------------------------------
+//   u1, u2  = gates on the same number of qubits, 1 to
+//             max_lu_qubits(options.qubit_limit) / 2: 4, or 5 with QubitLimit::Lift
+//   options = see LuOptions. atol is a distance as GateLuResult measures it
+//
+// Whether u1 is u2 with one-qubit gates before and after it and a global phase, and with
+// which: local_unitary_equivalence of the two choi_states, whose header says how it decides
+// and what each verdict claims. A permutation of the qubits is not tried.
+//
+// For two qubits weyl_coordinates decides it as well, and never leaves it open.
+GateLuResult locally_equivalent(const Operator& u1, const Operator& u2,
+                                const LuOptions& options = {});
 
 // -----------------------------------------------------------------------------
 // random_unitary, random_local_unitary
