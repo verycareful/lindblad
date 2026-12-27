@@ -124,6 +124,8 @@ public:
 - The edge list is LITERAL: `CouplingMap(n)` with no edges declares n qubits where no pair may interact. Routing a 2-qubit gate against it throws a routing error.
 - "Unconstrained" is expressed by the ABSENCE of a map: `CouplingMap()` (n = 0). Routing passes skip it entirely. Matches Qiskit/tket semantics.
 - `is_connected_graph()` is true when every qubit can be reached from every other. An edge joins its two qubits whichever way it is listed. A map of one qubit, or of none, is connected.
+- Every edge must name qubits in `[0, n_physical_qubits)`. Both members are public, so the map is checked when it is used: `shortest_path`, `distance_matrix`, `is_connected_graph` and `transpile` throw `lindblad::OutOfRange` (a `std::out_of_range`) naming the first edge that does not, and `lindblad::InvalidArgument` (a `std::invalid_argument`) when `n_physical_qubits` is negative. `transpile` checks before any pass runs, so `CouplingMap()` with edges added but no qubit count set is refused, not taken as unconstrained.
+- `shortest_path(q1, q2)` throws `lindblad::OutOfRange` when `q1` or `q2` is not a qubit of the map. An empty path means only that the two are not connected.
 - SABRE never silently drops gates: a routing stall (no viable SWAP candidates, or a gate spanning disconnected components) throws `std::runtime_error` describing the cause. Before R.1.12 the unroutable remainder of the circuit was silently discarded.
 - 3+ qubit gates are routed only if every wire pair is already adjacent; otherwise SABRE throws and asks for decomposition to 1q/2q gates first. Barriers carry no routing constraint.
 - Classically-conditioned instructions are ordered in the DAG after the measurement writing their condition bit (read-after-write, plus write-after-read for re-measurement), and the optimisation passes (`Optimize1qGates`, `CXCancellation`, `CommutativeCancellation`, `ConsolidateBlocks`) never merge, cancel, or absorb them.
@@ -295,7 +297,7 @@ private:
 };
 ```
 
-**Behavior**: Run SABRE routing `trials` times with different random seeds and layout perturbations; return the result with fewest SWAPs.
+**Behavior**: Run SABRE routing `trials` times with different random seeds and layout perturbations; return the result with fewest SWAPs. A circuit with more qubits than the coupling map throws `lindblad::InvalidArgument`, as in `SabreSwap`.
 
 **Use**: When circuit quality is critical and computation time is available.
 
@@ -540,6 +542,8 @@ QuantumCircuit transpile(
 
 **Output width**: when a coupling map is present, the returned circuit has `n_qubits == n_physical_qubits` (device width); circuits larger than the device throw `std::invalid_argument`.
 
+**Coupling map**: a map with an edge outside its qubits throws `lindblad::OutOfRange` before any pass runs (see `CouplingMap` above).
+
 **basis_gates**: non-empty means the output contains only those gates or `std::invalid_argument` is thrown (see `BasisTranslator`). Before R.1.15.0 this parameter was silently ignored — `BasisTranslator` was composed into no preset level.
 
 **Use**: Quick transpilation without manual pass construction.
@@ -567,14 +571,15 @@ lindblad::QuantumCircuit optimized = lindblad::transpile(
 
 ## Integration with Simulators and Primitives
 
-- **StatevectorSimulator** and **DensityMatrixSimulator** can optionally transpile circuits via:
+- **Simulators** and **Sampler** do not transpile. They run the circuit they are given, so call `transpile` first when it has to fit a device:
+
   ```cpp
-  StatevectorSimulator::Options opts;
-  opts.transpile = true;
-  opts.coupling_map = CouplingMap::linear(5);
+  lindblad::QuantumCircuit routed =
+      lindblad::transpile(circuit, lindblad::CouplingMap::linear(5));
+  auto result = lindblad::StatevectorSimulator().run(routed);
   ```
 
-- **Estimator** and **Sampler** internally transpile circuits before simulation if a coupling map is provided
+- **Estimator** transpiles the circuit when its `options.optimization_level` is above 0 (the default is 0). It runs the optimisation passes only, with no coupling map and no basis gates.
 
 - **Caching**: Estimator caches transpilation results keyed on the whole unbound circuit and the optimisation level; only symbolic parameter values, bound afterwards, share an entry (see [estimator.md](estimator.md))
 

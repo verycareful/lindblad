@@ -7,6 +7,8 @@
 // non-commercial and academic use; commercial use requires a separate
 // Commercial License Agreement with the Author.
 
+#include "coupling_map_check.hpp"
+#include "lindblad/detail/validate.hpp"
 #include "lindblad/transpiler.hpp"
 
 #include <algorithm>
@@ -28,7 +30,7 @@ namespace {
 // The neighbours of every physical qubit. An edge joins its two qubits
 // whichever way it is listed.
 //
-// map = coupling map whose edges are read
+// map = coupling map whose edges are read; the caller has checked it
 std::vector<std::vector<int>> undirected_adjacency(const CouplingMap& map) {
     std::vector<std::vector<int>> adj(map.n_physical_qubits);
     for (const auto& [a, b] : map.edges) {
@@ -48,6 +50,10 @@ bool CouplingMap::is_connected(int q1, int q2) const {
 }
 
 std::vector<int> CouplingMap::shortest_path(int q1, int q2) const {
+    static constexpr const char* CTX = "CouplingMap::shortest_path";
+    detail::check_coupling_map(*this, CTX);
+    detail::check_qubit(q1, n_physical_qubits, CTX);
+    detail::check_qubit(q2, n_physical_qubits, CTX);
     if (q1 == q2) return {q1};
 
     // BFS
@@ -88,6 +94,7 @@ std::vector<int> CouplingMap::shortest_path(int q1, int q2) const {
 }
 
 std::vector<std::vector<int>> CouplingMap::distance_matrix() const {
+    detail::check_coupling_map(*this, "CouplingMap::distance_matrix");
     const int n = n_physical_qubits;
     const int INF = std::numeric_limits<int>::max() / 2;
     std::vector<std::vector<int>> dist(n, std::vector<int>(n, INF));
@@ -118,6 +125,7 @@ std::vector<std::vector<int>> CouplingMap::distance_matrix() const {
 }
 
 bool CouplingMap::is_connected_graph() const {
+    detail::check_coupling_map(*this, "CouplingMap::is_connected_graph");
     if (n_physical_qubits <= 1) return true;
 
     // The graph is connected exactly when a BFS from qubit 0 reaches every
