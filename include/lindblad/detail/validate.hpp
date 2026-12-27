@@ -184,7 +184,8 @@ inline void check_circuit_has_qubits(int n_qubits, const char* ctx) {
 
 // The loss an MPS run accepts is a share of the state, so a value outside
 // [0, 1], NaN included, has no meaning.
-// max_loss = MPSSimulator::Options::max_loss or LocalBackend::Config::max_loss
+// max_loss = MPSSimulator::Options::max_loss, LocalBackend::Config::max_loss,
+//            QuditMPS::max_loss or QuditMPSOptions::max_loss
 inline void check_max_loss(const char* ctx, double max_loss) {
     check_require(is_finite_strict(max_loss) && max_loss >= 0.0 && max_loss <= 1.0, ctx,
                   "max_loss must be in [0, 1], got " + double_text(max_loss, 6));

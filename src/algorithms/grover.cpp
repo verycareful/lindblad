@@ -12,6 +12,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
+#include "lindblad/detail/qudit_mps_run.hpp"
 #include "lindblad/qudit/qudit_mps.hpp"
 #include "lindblad/qudit/qudit_clifford.hpp"
 #include "lindblad/qudit/qudit_noise_model.hpp"
@@ -132,7 +133,8 @@ QuditGrover::Result QuditGrover::search(
     int n, int d,
     const std::vector<int>& target,
     int num_iterations, int shots, uint64_t seed,
-    QuditBackend backend, const QuditNoiseModel* noise)
+    QuditBackend backend, const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
     if (d < 2)
         throw std::invalid_argument("QuditGrover::search: d must be >= 2");
@@ -148,15 +150,17 @@ QuditGrover::Result QuditGrover::search(
 
     return search_with_oracle(n, d,
         [&](const std::vector<int>& x) -> bool { return x == target; },
-        num_iterations, shots, seed, backend, noise);
+        num_iterations, shots, seed, backend, noise, mps_options);
 }
 
 QuditGrover::Result QuditGrover::search_with_oracle(
     int n, int d,
     const std::function<bool(const std::vector<int>&)>& is_marked,
     int num_iterations, int shots, uint64_t seed,
-    QuditBackend backend, const QuditNoiseModel* noise)
+    QuditBackend backend, const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditGrover::search_with_oracle", mps_options);
     if (d < 2)
         throw std::invalid_argument(
             "QuditGrover::search_with_oracle: d must be >= 2");
@@ -206,7 +210,7 @@ QuditGrover::Result QuditGrover::search_with_oracle(
     // ── MPS path ─────────────────────────────────────────────────────────────
     else if (backend == QuditBackend::MPS) {
         for (int shot = 0; shot < shots; ++shot) {
-            QuditMPS mps(n, d);
+            QuditMPS mps = mps_run.chain(n, d);
             for (int q = 0; q < n; ++q) mps.apply_1qudit(q, F);
             for (int iter = 0; iter < num_iterations; ++iter) {
                 mps.apply_phase_oracle(oracle_phase);
@@ -214,6 +218,7 @@ QuditGrover::Result QuditGrover::search_with_oracle(
                 mps.apply_phase_oracle(diffusion_phase);
                 for (int q = 0; q < n; ++q) mps.apply_1qudit(q, F);
             }
+            mps_run.record(mps);
             counts[mps.measure(rng())]++;
         }
     }
@@ -237,6 +242,7 @@ QuditGrover::Result QuditGrover::search_with_oracle(
     result.num_iterations = num_iterations;
     result.d = d;
     result.n = n;
+    result.loss = mps_run.finish();
     int max_count = 0;
     for (const auto& [outcome, count] : counts) {
         if (count > max_count) {

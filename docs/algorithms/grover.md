@@ -163,6 +163,7 @@ Initial state: F_d^n\|0...0⟩ = uniform superposition (1/√(d^n)) Σ_x \|x⟩.
 - `shots` — number of independent circuit executions (default 100)
 - `backend` (optional): `QuditBackend` — simulator to use (default `STATEVECTOR`); `CLIFFORD` throws
 - `noise` (optional): `const QuditNoiseModel*` — noise model; only applied with `DENSITY_MATRIX` (default `nullptr`)
+- `mps_options` (optional): `const QuditMPSOptions&`, the bond cap and loss limit of the chains built with `MPS` (default: cap 64, warn past 1%). `Result::loss` carries what truncation discarded. See [Chain options](../api/qudit-simulators.md#chain-options-for-the-algorithms)
 
 **How to Invoke:**
 ```cpp

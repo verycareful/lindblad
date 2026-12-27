@@ -107,6 +107,7 @@ struct Result {
     int num_iterations;
     int d;
     int n;
+    double loss = 0.0;           // largest share of the state an MPS chain discarded
 };
 ```
 
@@ -118,9 +119,17 @@ static Result search(
     const std::vector<int>& target,
     int num_iterations = -1,   // -1 = auto: round(π/4 · √(d^n))
     int shots = 100,
-    uint64_t seed = 0
+    uint64_t seed = 0,
+    QuditBackend backend = QuditBackend::STATEVECTOR,
+    const QuditNoiseModel* noise = nullptr,
+    const QuditMPSOptions& mps_options = {}
 );
 ```
+
+- `backend`: the simulator; `noise` is applied on `DENSITY_MATRIX` only
+- `mps_options`: bond cap and loss limit of the chains built on
+  `QuditBackend::MPS`. By default a call that discards more than 1% of the state
+  warns; see [Chain options](qudit-simulators.md#chain-options-for-the-algorithms)
 
 Marks a single explicit target state. Equivalent to `search_with_oracle` with predicate `x == target`.
 
@@ -134,13 +143,18 @@ static Result search_with_oracle(
     const std::function<bool(const std::vector<int>&)>& is_marked,
     int num_iterations = -1,
     int shots = 100,
-    uint64_t seed = 0
+    uint64_t seed = 0,
+    QuditBackend backend = QuditBackend::STATEVECTOR,
+    const QuditNoiseModel* noise = nullptr,
+    const QuditMPSOptions& mps_options = {}
 );
 ```
 
 Marks states via an arbitrary predicate. Suitable for multiple marked states (pass `num_iterations` explicitly for non-unit marked count).
 
 **Throws** `std::invalid_argument` if `d < 2` or `n < 1`.
+
+Also throws `InvalidArgument` (a `std::invalid_argument`) if `mps_options` holds a bond cap below 1 or a `max_loss` outside $[0, 1]$, on every backend, and `RuntimeFailure` under `LossResponse::Throw` when a chain passes the limit.
 
 ## Related Pages
 

@@ -361,6 +361,9 @@ constexpr const char* to_string(SvdReport r) noexcept {
 // above this one as that request.
 inline constexpr double MPS_DEFAULT_CUTOFF = 1e-16;
 
+// The bond cap a QuditMPS and the qudit algorithms that build one start from.
+inline constexpr int QUDIT_MPS_DEFAULT_BOND_DIM = 64;
+
 // =============================================================================
 // LossResponse - what an MPS run does once truncation has discarded too much
 // =============================================================================
@@ -369,6 +372,9 @@ inline constexpr double MPS_DEFAULT_CUTOFF = 1e-16;
 // share of the state its splits have discarded so far
 // (MPSState::discarded_share), from 0, nothing, to 1. A run compares it with
 // the simulator's max_loss, and this decides what follows when it is larger.
+// A QuditMPS is driven operation by operation and has no end of a run, so it
+// compares after every operation that can truncate: Throw stops at that
+// operation, and Warn reports there, once per chain.
 //
 //   Throw  = stop at the instruction that passed the limit, with
 //            RuntimeFailure. For a caller who would rather have no answer than

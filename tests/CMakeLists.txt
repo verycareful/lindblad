@@ -258,6 +258,7 @@ set(LINDBLAD_TEST_SOURCES
     test_v11331_existing.cpp
     test_v11331_density_matrix.cpp
     test_v11332_mps_loss.cpp
+    test_v11332_qudit_mps_loss.cpp
     v11321_helpers.cpp
 )
 

@@ -104,17 +104,38 @@ public:
     // records anyway. Same meaning as MPSState::unchecked_gates; the enum is
     // documented in types.hpp.
     UncheckedGates unchecked_gates = UncheckedGates::Track;
+    // The estimated share of the state truncation may discard
+    // (discarded_share), in [0, 1], and what happens past it; LossResponse and
+    // the named MPS_LOSS_* values are documented in types.hpp. Compared after
+    // every operation that splits a bond: apply_2qudit_adjacent, apply_2qudit,
+    // both oracles, both canonicalisation sweeps and construction from a
+    // statevector. A loss equal to the limit is accepted.
+    //   Throw  = RuntimeFailure naming the operation. The operation has
+    //            completed, so the chain holds the truncated state, and every
+    //            later one that splits throws too.
+    //   Warn   = one warning per chain, with the loss at that operation. It can
+    //            grow afterwards: discarded_share() reads it at any time. A
+    //            chain that later passes a raised limit warns again.
+    //   Ignore = nothing. WARNING: samples and amplitudes can be far from the
+    //            exact ones, and discarded_share() is the only trace.
+    // A max_loss outside [0, 1], NaN included, is refused with InvalidArgument
+    // by the same operations, before the chain changes.
+    double max_loss = MPS_LOSS_DEFAULT;
+    LossResponse loss_response = LossResponse::Warn;
 
     // Construct in state |0...0> with bond dim 1, centred on site 0.
-    QuditMPS(int n_qudits, int d, int max_bond_dim = 64,
+    QuditMPS(int n_qudits, int d, int max_bond_dim = QUDIT_MPS_DEFAULT_BOND_DIM,
              double svd_cutoff = MPS_DEFAULT_CUTOFF);
 
     // Construct from a dense statevector via sequential left-to-right SVDs,
     // which leave the centre on the last site. Its splits run with the default
-    // factorisation settings and count towards the new object's figures.
+    // factorisation settings and count towards the new object's figures. They
+    // can truncate, so the limit on the loss is taken here and kept.
     explicit QuditMPS(const QuditStatevector& sv,
-                      int max_bond_dim = 64,
-                      double svd_cutoff = MPS_DEFAULT_CUTOFF);
+                      int max_bond_dim = QUDIT_MPS_DEFAULT_BOND_DIM,
+                      double svd_cutoff = MPS_DEFAULT_CUTOFF,
+                      double max_loss = MPS_LOSS_DEFAULT,
+                      LossResponse loss_response = LossResponse::Warn);
 
     // The site tensors, left to right, one per qudit. Read-only, so reading
     // them cannot disturb the open span the chain's operations rely on.
@@ -192,9 +213,10 @@ public:
                       ValidationOptions validation = {});
 
     // Per-basis-state phase: amplitude[idx] *= phase_fn(digits(idx)).
-    // Fallback path via dense statevector (always exact, may be slow). The
-    // chain is rebuilt with this object's own settings, the rebuild's splits
-    // count like any other, and the centre ends on the last site.
+    // Fallback path via dense statevector, O(d^n): the oracle itself is exact.
+    // The chain is rebuilt with this object's own settings, so the rebuild
+    // truncates to its cap, its splits count like any other, and the centre
+    // ends on the last site.
     void apply_phase_oracle(
         const std::function<Complex128(const std::vector<int>&)>& phase_fn);
 
@@ -271,6 +293,12 @@ public:
         return fidelity.lower_bound();
     }
 
+    // The loss: the estimated share of the state the splits have discarded,
+    // which max_loss limits. As MPSState::discarded_share(): 1 -
+    // fidelity_estimate() while that is defined, still defined after a
+    // collapse, and 0 on a new chain and after set_tensors().
+    double discarded_share() const noexcept { return fidelity.discarded_share(); }
+
     // svd_call_count() is the denominator: a bond split calls the truncation
     // once, so a bare rescue count means nothing without it.
     // jacobi_rescue_count() and gram_fallback_count() count the splits a rung
@@ -309,6 +337,10 @@ private:
     int span_lo = 0;
     int span_hi = 0;
     detail::FidelityLedger fidelity;
+    // The largest max_loss this chain has warned about passing, or
+    // NO_LOSS_REPORTED, which is below every limit.
+    static constexpr double NO_LOSS_REPORTED = -1.0;
+    double reported_limit = NO_LOSS_REPORTED;
 
     double total_truncation_error = 0.0;
     std::size_t svd_calls = 0;
@@ -330,6 +362,11 @@ private:
     detail::SvdTruncation truncate_block(const detail::DenseMatrix& M,
                                          const char* ctx,
                                          detail::FidelityLedger& ledger);
+
+    // Applies max_loss and loss_response to the loss so far. The last step of
+    // every operation that splits a bond.
+    // ctx = the operation, for the message
+    void enforce_max_loss(const char* ctx);
 
     // Replace the chain with the sequential-SVD factorisation of `sv`, with
     // this object's settings, counting every split. Built beside the chain,
