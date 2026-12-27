@@ -14,7 +14,9 @@
 #include "lindblad/state_analysis.hpp"
 
 #include "bipartition.hpp"
+#include "strict_matrix.hpp"
 
+#include "lindblad/detail/report.hpp"
 #include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 
@@ -28,6 +30,8 @@ namespace lindblad {
 namespace QuantumInfo {
 
 namespace {
+
+using detail::strict::Cx;
 
 // Refuses a state with an amplitude that is not finite, judges its norm, and
 // returns the factor that a repair multiplies the amplitudes by: 1 without one.
@@ -93,6 +97,33 @@ StateSchmidt schmidt_decomposition(const Statevector& sv, const std::vector<int>
     out.method = svd.method;
     out.verified = svd.verified;
     return out;
+}
+
+double three_tangle(const Statevector& sv, const ValidationOptions& validation) {
+    constexpr const char* ctx = "QuantumInfo::three_tangle";
+    if (sv.n_qubits != 3)
+        detail::throw_structure(ctx, "the state must be on 3 qubits, got " +
+                                         std::to_string(sv.n_qubits));
+    const double scale = checked_scale(sv, validation, ctx);
+
+    // The products of the amplitudes at opposite corners of the cube of indices.
+    constexpr std::size_t kCorners = 7;
+    const auto at = [&](std::size_t i) {
+        return Cx{scale * sv.real_parts[i], scale * sv.imag_parts[i]};
+    };
+    const Cx p[4] = {at(0) * at(kCorners), at(1) * at(kCorners ^ 1), at(2) * at(kCorners ^ 2),
+                     at(4) * at(kCorners ^ 4)};
+    Cx d1, d2;
+    for (int i = 0; i < 4; ++i) {
+        d1 = d1 + p[i] * p[i];
+        for (int j = i + 1; j < 4; ++j) d2 = d2 + p[i] * p[j];
+    }
+    const Cx d3 = (at(0) * at(3)) * (at(5) * at(6)) + (at(7) * at(1)) * (at(2) * at(4));
+    const Cx sum = d1 - 2.0 * d2 + 4.0 * d3;
+    const double tangle = 4.0 * std::hypot(sum.re, sum.im);
+    if (!is_finite_strict(tangle))
+        detail::raise<RuntimeFailure>(ctx, "the products of the amplitudes overflow");
+    return tangle;
 }
 
 }  // namespace QuantumInfo

@@ -7,7 +7,8 @@
 // non-commercial and academic use; commercial use requires a separate
 // Commercial License Agreement with the Author.
 
-// 1.1.34.0 - the Choi state of a gate and its operator Schmidt decomposition.
+// 1.1.34.0 - the Choi state of a gate, its operator Schmidt decomposition and its
+// entangling power.
 
 #include <gtest/gtest.h>
 
@@ -117,6 +118,46 @@ Operator cx_gate() {
     return Operator::from_circuit(qc);
 }
 
+double power_bound(int n_qubits) { return 64.0 * std::ldexp(1.0, n_qubits) * kEps; }
+
+// The definition, in long double: the mean of 2(1 - Tr ρ²) over the products of the
+// six eigenstates of X, Y and Z, which average as all product states do.
+double reference_power(const Operator& op, const std::vector<int>& subsystem) {
+    const Real h = std::sqrt(Real(0.5));
+    const Cx states[6][2] = {{{1}, {0}},    {{0}, {1}},     {{h}, {h}},
+                             {{h}, {-h}},   {{h}, {0, h}},  {{h}, {0, -h}}};
+    const std::size_t rows = op.dim();
+    std::vector<int> rest;
+    for (int q = 0; q < op.n_qubits; ++q)
+        if (std::find(subsystem.begin(), subsystem.end(), q) == subsystem.end())
+            rest.push_back(q);
+    int inputs = 1;
+    for (int q = 0; q < op.n_qubits; ++q) inputs *= 6;
+    Real sum = 0;
+    for (int input = 0; input < inputs; ++input) {
+        Vector in(rows, Cx{1, 0}), out(rows);
+        int digits = input;
+        for (int q = 0; q < op.n_qubits; ++q, digits /= 6)
+            for (std::size_t i = 0; i < rows; ++i)
+                in[i] = in[i] * states[digits % 6][i >> q & 1U];
+        for (std::size_t i = 0; i < rows; ++i)
+            for (std::size_t j = 0; j < rows; ++j)
+                out[i] = out[i] +
+                         Cx{op.data[i * rows + j].real, op.data[i * rows + j].imag} * in[j];
+        const std::size_t a = std::size_t{1} << subsystem.size();
+        Matrix rho(a * a);
+        for (std::size_t i = 0; i < rows; ++i)
+            for (std::size_t j = 0; j < rows; ++j)
+                if (gathered(i, rest) == gathered(j, rest)) {
+                    Cx& entry = rho[gathered(i, subsystem) * a + gathered(j, subsystem)];
+                    entry = entry + out[i] * conj(out[j]);
+                }
+        const Real norm = frobenius(rho);
+        sum += 2 * (1 - norm * norm);
+    }
+    return static_cast<double>(sum / inputs);
+}
+
 }  // namespace
 
 // =============================================================================
@@ -181,7 +222,10 @@ TEST(V11340ChoiState, RefusesWhatHasNoState) {
     bad = good;
     bad.data[7].imag = std::numeric_limits<double>::quiet_NaN();
     EXPECT_THROW(QuantumInfo::choi_state(bad, {Validation::Ignore}), InvalidArgument);
-    EXPECT_THROW(QuantumInfo::choi_state(Operator({Complex128(1.0, 0.0)}, 0)), InvalidArgument);
+    EXPECT_EQ(refused_by([] {
+                  (void)QuantumInfo::choi_state(Operator({Complex128(1.0, 0.0)}, 0));
+              }),
+              "QuantumInfo::choi_state");
     // Refused by its width, before its data is looked at.
     EXPECT_THROW(QuantumInfo::choi_state(Operator({}, MAX_CHOI_QUBITS + 1)), InvalidArgument);
 }
@@ -320,7 +364,7 @@ TEST(V11340OperatorSchmidt, RefusesWhatIsNoSplit) {
     EXPECT_THROW(call(bad, {0})(), InvalidArgument);
     bad = op;
     bad.data[3].real = std::numeric_limits<double>::infinity();
-    EXPECT_THROW(call(bad, {0})(), InvalidArgument);
+    EXPECT_EQ(refused_by(call(bad, {0})), "QuantumInfo::operator_schmidt");
 }
 
 // The settings reach linalg::svd: the kernel comes back in the result, and what is
@@ -331,4 +375,137 @@ TEST(V11340OperatorSchmidt, TheSvdSettingsArePassedOn) {
         return d.method == options.svd_method && d.verified;
     };
     expect_settings_passed_on(call);
+}
+
+// =============================================================================
+// entangling_power
+// =============================================================================
+
+TEST(V11340EntanglingPower, KnownGates) {
+    QuantumCircuit ccz(3);
+    ccz.h(2).ccx(0, 1, 2).h(2);
+    EXPECT_NEAR(QuantumInfo::entangling_power(cx_gate()), 4.0 / 9.0, power_bound(2));
+    EXPECT_NEAR(QuantumInfo::entangling_power(swap_gate()), 0.0, power_bound(2));
+    EXPECT_NEAR(QuantumInfo::entangling_power(Operator::from_circuit(ccz)), 10.0 / 27.0,
+                power_bound(3));
+    for (int n = 2; n <= ENFORCED_MAX_ENTANGLING_QUBITS; ++n)
+        EXPECT_NEAR(QuantumInfo::entangling_power(QuantumInfo::random_local_unitary(n, kSeed)),
+                    0.0, power_bound(n))
+            << n;
+}
+
+TEST(V11340EntanglingPower, AgreesWithItsDefinition) {
+    std::mt19937_64 rng(kSeed + 5);
+    for (int n = 2; n <= 3; ++n) {
+        const Operator op = to_operator(haar(1 << n, rng));
+        double sum = 0.0;
+        int splits = 0;
+        for (const std::vector<int>& subsystem : every_subsystem(n)) {
+            const double want = reference_power(op, subsystem);
+            EXPECT_NEAR(QuantumInfo::entangling_power(op, subsystem), want, power_bound(n))
+                << ::testing::PrintToString(subsystem);
+            if (!std::is_sorted(subsystem.begin(), subsystem.end())) continue;
+            sum += want;
+            ++splits;
+        }
+        EXPECT_NEAR(QuantumInfo::entangling_power(op), sum / splits, power_bound(n)) << n;
+    }
+}
+
+// Theorem 8 of Linowski et al.: 2(1 - (2/3)^n Σ_x Tr ρ²) over the subsets x of the
+// inputs, where ρ is the Choi state on the subsystem's outputs and x.
+TEST(V11340EntanglingPower, AgreesWithThePuritiesOfTheChoiState) {
+    constexpr int kQubits = 4;
+    std::mt19937_64 rng(kSeed + 6);
+    const Operator op = to_operator(haar(1 << kQubits, rng));
+    const Statevector state = QuantumInfo::choi_state(op);
+    for (const std::vector<int>& subsystem :
+         {std::vector<int>{2}, std::vector<int>{0, 3}, std::vector<int>{3, 1, 0}}) {
+        double sum = 0.0;
+        for (unsigned x = 0; x < 1U << kQubits; ++x) {
+            std::vector<int> qubits = subsystem;
+            for (int q = 0; q < kQubits; ++q)
+                if (x >> q & 1U) qubits.push_back(kQubits + q);
+            for (const double s : QuantumInfo::schmidt_decomposition(state, qubits).s)
+                sum += s * s * s * s;
+        }
+        const double want = 2.0 * (1.0 - std::pow(2.0 / 3.0, kQubits) * sum);
+        EXPECT_NEAR(QuantumInfo::entangling_power(op, subsystem), want,
+                    16.0 * power_bound(kQubits))
+            << ::testing::PrintToString(subsystem);
+    }
+}
+
+TEST(V11340EntanglingPower, OneSplitTellsWhereTheGateActs) {
+    QuantumCircuit qc(3);
+    qc.cx(0, 1);
+    const Operator op = Operator::from_circuit(qc);
+    EXPECT_NEAR(QuantumInfo::entangling_power(op, {2}), 0.0, power_bound(3));
+    EXPECT_NEAR(QuantumInfo::entangling_power(op, {1, 0}), 0.0, power_bound(3));
+    for (const std::vector<int>& side : {std::vector<int>{0}, std::vector<int>{1}})
+        EXPECT_NEAR(QuantumInfo::entangling_power(op, side), 4.0 / 9.0, power_bound(3));
+}
+
+TEST(V11340EntanglingPower, LocalGatesAndAPhaseChangeNothing) {
+    std::mt19937_64 rng(kSeed + 7);
+    const Matrix u = haar(8, rng);
+    const Matrix before = tensor(haar(2, rng), tensor(haar(2, rng), haar(2, rng)));
+    const Matrix after = tensor(haar(2, rng), tensor(haar(2, rng), haar(2, rng)));
+    Matrix turned = mul(after, mul(u, before));
+    for (Cx& z : turned) z = unit(Real(0.7)) * z;
+    for (const std::vector<int>& subsystem : every_subsystem(3))
+        EXPECT_NEAR(QuantumInfo::entangling_power(to_operator(turned), subsystem),
+                    QuantumInfo::entangling_power(to_operator(u), subsystem),
+                    2.0 * power_bound(3));
+}
+
+// The output of a Haar gate is a uniformly random state, whose mean purity is
+// (d_A + d_B) / (d_A·d_B + 1).
+TEST(V11340EntanglingPower, TheMeanOverHaarGatesIsThatOfRandomStates) {
+    constexpr int kGates = 400;
+    double sum = 0.0, squares = 0.0;
+    for (int i = 0; i < kGates; ++i) {
+        const double e = QuantumInfo::entangling_power(
+            QuantumInfo::random_unitary(3, kSeed + static_cast<std::uint64_t>(i)));
+        sum += e;
+        squares += e * e;
+    }
+    const double mean = sum / kGates;
+    const double error = std::sqrt((squares / kGates - mean * mean) / kGates);
+    // Every split of three qubits is 2 by 4.
+    EXPECT_NEAR(mean, 2.0 * (1.0 - 6.0 / 9.0), 5.0 * error);
+}
+
+TEST(V11340EntanglingPower, RefusesWhatItCannotMeasure) {
+    constexpr const char* kName = "QuantumInfo::entangling_power";
+    const auto call = [](const Operator& op, const EntanglingPowerOptions& options = {}) {
+        return [=] { (void)QuantumInfo::entangling_power(op, options); };
+    };
+    const auto split = [](const Operator& op, std::vector<int> subsystem) {
+        return [=] { (void)QuantumInfo::entangling_power(op, subsystem); };
+    };
+    EXPECT_EQ(refused_by(call(to_operator(kX))), kName);
+    const Operator wide = QuantumInfo::random_local_unitary(7, kSeed);
+    EXPECT_EQ(refused_by(call(wide)), kName);
+    EXPECT_EQ(refused_by(split(wide, {0})), kName);
+    EXPECT_NEAR(QuantumInfo::entangling_power(wide, {0, 5}, {{}, QubitLimit::Lift}), 0.0,
+                power_bound(7));
+    EXPECT_EQ(refused_by(call(Operator({}, 9), {{}, QubitLimit::Lift})), kName);
+    EXPECT_EQ(refused_by(split(cx_gate(), {})), kName);
+    EXPECT_EQ(refused_by(split(cx_gate(), {0, 1})), kName);
+    EXPECT_THROW(split(cx_gate(), {2})(), OutOfRange);
+
+    Operator bad = cx_gate();
+    bad.data[2].real = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(refused_by(call(bad, {{Validation::Ignore}})), kName);
+    Operator huge = cx_gate();
+    for (Complex128& z : huge.data) z.real *= 1e200;
+    EXPECT_EQ(refused_by(call(huge)), kName);
+    EXPECT_THROW(call(huge, {{Validation::Ignore}})(), RuntimeFailure);
+    Operator doubled = cx_gate();
+    for (Complex128& z : doubled.data) z.real *= 2.0;
+    const Quiet quiet;
+    EXPECT_NEAR(QuantumInfo::entangling_power(
+                    doubled, {{Validation::Throw, DEFAULT_PHYSICAL_ATOL, Repair::Attempt}}),
+                4.0 / 9.0, power_bound(2));
 }

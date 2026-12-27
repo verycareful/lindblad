@@ -18,8 +18,9 @@
 // =============================================================================
 // state_analysis - how a pure state is entangled
 // =============================================================================
-// The Schmidt decomposition of a state across any split of its qubits. Computed
-// under strict floating point with no contraction, on linalg::svd.
+// The Schmidt decomposition of a state across any split of its qubits, and the
+// three-tangle of a state on three. Computed under strict floating point with no
+// contraction; the decomposition is that of linalg::svd.
 //
 // Refused with InvalidArgument, whatever the validation options say:
 //   - a state on a number of qubits the function does not take
@@ -93,6 +94,23 @@ namespace QuantumInfo {
 StateSchmidt schmidt_decomposition(const Statevector& sv, const std::vector<int>& subsystem,
                                    const SchmidtOptions& options = {},
                                    const ValidationOptions& validation = {});
+
+// -----------------------------------------------------------------------------
+// three_tangle
+// -----------------------------------------------------------------------------
+//   sv         = a state on exactly three qubits
+//   validation = what happens when sv is not normalised
+//
+// The entanglement shared by all three qubits and by no two of them, from 0 to 1:
+// 4·|d1 - 2·d2 + 4·d3|, a polynomial of degree four in the amplitudes (Coffman, Kundu
+// and Wootters, Phys. Rev. A 61, 052306 (2000)). It is 1 for GHZ and 0 for W and for
+// any state that is a product across some split. Local unitaries, a permutation of the
+// qubits and a global phase change nothing.
+//
+// Tested: within 64·eps of the true value for a state normalised to rounding. The
+// bound is absolute, so a value of that size does not prove that the state is of the
+// W type. RuntimeFailure when a state let through by the policy makes it overflow.
+double three_tangle(const Statevector& sv, const ValidationOptions& validation = {});
 
 }  // namespace QuantumInfo
 }  // namespace lindblad

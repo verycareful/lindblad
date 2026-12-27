@@ -7,7 +7,7 @@
 // non-commercial and academic use; commercial use requires a separate
 // Commercial License Agreement with the Author.
 
-// 1.1.34.0 - the Schmidt decomposition of a pure state.
+// 1.1.34.0 - the Schmidt decomposition of a pure state, and the three-tangle.
 
 #include <gtest/gtest.h>
 
@@ -209,7 +209,7 @@ TEST(V11340StateSchmidt, RefusesWhatIsNoSplit) {
     EXPECT_THROW(call(Vector{{1}, {0}}, {0})(), InvalidArgument);
     Vector bad = ghz(3);
     bad[5].im = std::numeric_limits<Real>::quiet_NaN();
-    EXPECT_THROW(call(bad, {0})(), InvalidArgument);
+    EXPECT_EQ(refused_by(call(bad, {0})), "QuantumInfo::schmidt_decomposition");
 }
 
 TEST(V11340StateSchmidt, TheSvdSettingsArePassedOn) {
@@ -219,4 +219,132 @@ TEST(V11340StateSchmidt, TheSvdSettingsArePassedOn) {
         return d.method == options.svd_method && d.verified;
     };
     expect_settings_passed_on(call);
+}
+
+// =============================================================================
+// three_tangle
+// =============================================================================
+
+namespace {
+
+constexpr double kTangleBound = 64.0 * kEps;
+
+// The state with a 2 x 2 matrix applied to qubit q.
+Vector turned(const Vector& v, const Matrix& u, int q) {
+    Vector out(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        const std::size_t bit = i >> q & 1U, mask = std::size_t{1} << q;
+        out[i] = u[bit * 2] * v[i & ~mask] + u[bit * 2 + 1] * v[i | mask];
+    }
+    return out;
+}
+
+// C² for the two qubits left when qubit `lost` of a three-qubit state is traced out:
+// ρ has rank two, so C = λ1 - λ2 for the singular values of the 2 x 2 matrix t of the
+// overlaps under YY, and C² = Σ|t_ij|² - 2·|det t|.
+Real concurrence_sq(const Vector& v, int lost) {
+    std::vector<int> kept;
+    for (int q = 0; q < 3; ++q)
+        if (q != lost) kept.push_back(q);
+    Cx part[2][4];
+    for (std::size_t i = 0; i < 8; ++i) part[i >> lost & 1U][gathered(i, kept)] = v[i];
+    // YY has -1, 1, 1, -1 on its antidiagonal.
+    const Real sign[4] = {-1, 1, 1, -1};
+    Cx t[2][2];
+    Real squares = 0;
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j) {
+            for (int k = 0; k < 4; ++k)
+                t[i][j] = t[i][j] + Cx{sign[k], 0} * (part[i][k] * part[j][3 - k]);
+            squares += size(t[i][j]) * size(t[i][j]);
+        }
+    return squares - 2 * size(t[0][0] * t[1][1] - t[0][1] * t[1][0]);
+}
+
+}  // namespace
+
+TEST(V11340ThreeTangle, KnownStates) {
+    EXPECT_NEAR(QuantumInfo::three_tangle(to_state(ghz(3))), 1.0, kTangleBound);
+    EXPECT_NEAR(QuantumInfo::three_tangle(to_state(w_state())), 0.0, kTangleBound);
+    for (int i = 0; i <= 8; ++i) {
+        const Real t = i * Real(PI) / 16;
+        Vector v(8);
+        v[0] = {std::cos(t), 0};
+        v[7] = {std::sin(t), 0};
+        const Real s = std::sin(2 * t);
+        EXPECT_NEAR(QuantumInfo::three_tangle(to_state(v)), static_cast<double>(s * s),
+                    kTangleBound);
+    }
+}
+
+// τ = 4·det ρ_A - C²_AB - C²_AC, from each of the three qubits.
+TEST(V11340ThreeTangle, IsWhatTheConcurrencesLeave) {
+    std::mt19937_64 rng(kSeed + 2);
+    for (int draw = 0; draw < 20; ++draw) {
+        const Vector v = random_state(3, rng);
+        for (int q = 0; q < 3; ++q) {
+            Cx cross;
+            Real zero = 0, one = 0;
+            for (std::size_t i = 0; i < 8; ++i) {
+                if (i >> q & 1U) continue;
+                const Cx low = v[i], high = v[i | std::size_t{1} << q];
+                zero += size(low) * size(low);
+                one += size(high) * size(high);
+                cross = cross + low * conj(high);
+            }
+            Real want = 4 * (zero * one - size(cross) * size(cross));
+            for (int other = 0; other < 3; ++other)
+                if (other != q) want -= concurrence_sq(v, other);
+            EXPECT_NEAR(QuantumInfo::three_tangle(to_state(v)), static_cast<double>(want),
+                        kTangleBound)
+                << "draw " << draw << ", qubit " << q;
+        }
+    }
+}
+
+TEST(V11340ThreeTangle, LocalUnitariesAndPermutationsChangeNothing) {
+    std::mt19937_64 rng(kSeed + 3);
+    const Vector v = random_state(3, rng);
+    const double tangle = QuantumInfo::three_tangle(to_state(v));
+    ASSERT_GT(tangle, 0.01);
+    Vector local = v;
+    for (int q = 0; q < 3; ++q) local = turned(local, haar(2, rng), q);
+    EXPECT_NEAR(QuantumInfo::three_tangle(to_state(local)), tangle, kTangleBound);
+    std::vector<int> order = {0, 1, 2};
+    do {
+        Vector moved(8);
+        for (std::size_t i = 0; i < 8; ++i) moved[gathered(i, order)] = v[i];
+        EXPECT_NEAR(QuantumInfo::three_tangle(to_state(moved)), tangle, kTangleBound);
+    } while (std::next_permutation(order.begin(), order.end()));
+
+    // A pair and a qubit of its own.
+    Vector split(8);
+    split[0] = split[3] = {std::sqrt(Real(0.5)), 0};
+    for (int q = 0; q < 3; ++q) split = turned(split, haar(2, rng), q);
+    EXPECT_NEAR(QuantumInfo::three_tangle(to_state(split)), 0.0, kTangleBound);
+}
+
+TEST(V11340ThreeTangle, RefusesWhatIsNotAStateOfThreeQubits) {
+    constexpr const char* kName = "QuantumInfo::three_tangle";
+    const auto call = [](const Vector& v, const ValidationOptions& validation = {}) {
+        return [=] { (void)QuantumInfo::three_tangle(to_state(v), validation); };
+    };
+    EXPECT_EQ(refused_by(call(ghz(2))), kName);
+    EXPECT_EQ(refused_by(call(ghz(4))), kName);
+    Vector bad = ghz(3);
+    bad[1].re = std::numeric_limits<Real>::infinity();
+    EXPECT_EQ(refused_by(call(bad, {Validation::Ignore})), kName);
+    Vector doubled = ghz(3), huge = ghz(3);
+    for (Cx& z : doubled) z = Cx{2, 0} * z;
+    for (Cx& z : huge) z = Cx{1e100L, 0} * z;
+    EXPECT_EQ(refused_by(call(doubled)), kName);
+    EXPECT_THROW(call(huge, {Validation::Ignore})(), RuntimeFailure);
+    // Of degree four in the amplitudes.
+    EXPECT_NEAR(QuantumInfo::three_tangle(to_state(doubled), {Validation::Ignore}), 16.0,
+                16.0 * kTangleBound);
+    const Quiet quiet;
+    EXPECT_NEAR(QuantumInfo::three_tangle(
+                    to_state(doubled),
+                    {Validation::Throw, DEFAULT_PHYSICAL_ATOL, Repair::Attempt}),
+                1.0, kTangleBound);
 }

@@ -25,8 +25,8 @@
 // =============================================================================
 // For a two-qubit gate: the KAK decomposition, the Weyl coordinates and the local
 // invariants. For a gate on any number of qubits: its Pauli transfer matrix, the
-// state that holds it, and its Schmidt decomposition across a split of the qubits.
-// And random gates to try them on. The analysis is computed under strict floating point
+// state that holds it, its Schmidt decomposition across a split of the qubits, and how
+// much it entangles on average. And random gates to try them on. The analysis is computed under strict floating point
 // with no contraction, so the error bounds below hold in every build. The random
 // gates come from linalg::qr, whose last digits can differ between builds.
 //
@@ -172,6 +172,20 @@ struct TransferMatrixOptions {
     std::uint64_t max_memory_mb = 0;
 };
 
+// The widest gate entangling_power takes under QubitLimit::Enforce, and under
+// QubitLimit::Lift, where the call takes seconds to minutes.
+inline constexpr int ENFORCED_MAX_ENTANGLING_QUBITS = 6;
+inline constexpr int LIFTED_MAX_ENTANGLING_QUBITS = 8;
+inline constexpr int max_entangling_qubits(QubitLimit limit) {
+    return limit == QubitLimit::Lift ? LIFTED_MAX_ENTANGLING_QUBITS
+                                     : ENFORCED_MAX_ENTANGLING_QUBITS;
+}
+
+struct EntanglingPowerOptions {
+    ValidationOptions validation{};
+    QubitLimit qubit_limit = QubitLimit::Enforce;
+};
+
 // The widest gate choi_state takes: its state is on twice as many qubits.
 inline constexpr int MAX_CHOI_QUBITS = 15;
 
@@ -274,6 +288,35 @@ Statevector choi_state(const Operator& op, const ValidationOptions& validation =
 // as max(4^|A|, 4^|B|)·min(4^|A|, 4^|B|)².
 OperatorSchmidt operator_schmidt(const Operator& op, const std::vector<int>& subsystem,
                                  const SchmidtOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// entangling_power
+// -----------------------------------------------------------------------------
+//   op        = a gate on 2 to max_entangling_qubits(options.qubit_limit) qubits
+//   subsystem = the qubits of one side of a split, in any order. The other side gives
+//               the same value
+//   options   = the validation policy and the qubit limit
+//
+// How much the gate entangles an input that is not: the mean, over product states
+// drawn uniformly on every qubit, of the one-tangle 2·(1 - Tr ρ²) of the output, where
+// ρ is its reduced state on the subsystem. Without a subsystem, the mean of that over
+// all 2^(n-1) - 1 splits of the qubits, which does not tell which split entangles.
+//
+// 0 for a local gate, 4/9 for CX and 10/27 for CCZ. For two qubits it is twice the
+// value of the convention that takes 1 - Tr ρ². Local gates before and after, and a
+// global phase, change nothing. Linowski, Rajchel-Mieldzioć and Życzkowski, J. Phys. A
+// 53, 125303 (2020).
+//
+// The mean is exact, not sampled: four states of each qubit average as all of them do,
+// so 4^n inputs are enough. Tested: for a gate that is unitary to rounding, within
+// 64·2^n·eps of the true value, so a gate that entangles nothing can return a value of
+// that size, of either sign.
+//
+// Under a policy that lets a matrix that is not unitary through, ρ is not normalised
+// and the value is only what the formula gives. RuntimeFailure when it overflows.
+double entangling_power(const Operator& op, const EntanglingPowerOptions& options = {});
+double entangling_power(const Operator& op, const std::vector<int>& subsystem,
+                        const EntanglingPowerOptions& options = {});
 
 // -----------------------------------------------------------------------------
 // random_unitary, random_local_unitary

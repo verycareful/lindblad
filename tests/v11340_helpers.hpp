@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include "lindblad/errors.hpp"
 #include "lindblad/state_analysis.hpp"
 #include "lindblad/statevector.hpp"
 #include "lindblad/types.hpp"
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,19 @@ struct Quiet {
     Quiet() { lindblad::set_warning_handler([](const std::string&) {}); }
     ~Quiet() { lindblad::set_warning_handler({}); }
 };
+
+// The function an InvalidArgument from `call` names, or a note when it threw none.
+template <typename Call>
+std::string refused_by(Call call) {
+    try {
+        call();
+    } catch (const lindblad::InvalidArgument& e) {
+        return e.entry_point();
+    } catch (const std::exception& e) {
+        return std::string("another type: ") + e.what();
+    }
+    return "no refusal";
+}
 
 // Every proper non-empty subset of n qubits, ascending and, from two qubits on,
 // descending as well.
