@@ -43,6 +43,7 @@ public:
 
 public:
     DensityMatrix();
+    // |0...0><0...0|. Throws InvalidArgument when n_qubits is outside [0, 31].
     explicit DensityMatrix(int n_qubits);
 
     // Reset in place to |0...0><0...0| (reuses the existing allocation; used

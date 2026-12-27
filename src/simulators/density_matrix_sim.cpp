@@ -60,7 +60,7 @@ DensityMatrix::DensityMatrix()
 }
 
 DensityMatrix::DensityMatrix(int n_qubits)
-    : n_qubits(n_qubits), dim(1ULL << n_qubits) {
+    : n_qubits(n_qubits), dim(detail::matrix_rows(n_qubits, "DensityMatrix")) {
     data.resize(dim * dim, Complex128(0.0, 0.0));
     data[0] = Complex128(1.0, 0.0);  // |0⟩⟨0|
 }

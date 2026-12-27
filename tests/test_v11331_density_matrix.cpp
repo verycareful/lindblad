@@ -85,6 +85,19 @@ void expect_refused(const std::string& entry_point, const std::function<void()>&
 // The members of a DensityMatrix
 // =============================================================================
 
+// 4^32 entries wrap to 0, the size of no data. No qubits is one entry, which is what
+// tracing out every qubit leaves.
+TEST(V11331DensityMatrix, TheConstructorRefusesAWidthWithoutASize) {
+    for (const int n : {-1, 32, 64, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        SCOPED_TRACE(n);
+        expect_refused("DensityMatrix", [&] { DensityMatrix rho(n); });
+    }
+    const DensityMatrix scalar(0);
+    EXPECT_EQ(scalar.dim, 1u);
+    ASSERT_EQ(scalar.data.size(), 1u);
+    EXPECT_EQ(scalar.data[0].real, 1.0);
+}
+
 // Ignore waives the check of the values, not of the size.
 TEST(V11331DensityMatrix, EveryMethodRefusesAWrongShape) {
     const ValidationOptions ignore{Validation::Ignore};
