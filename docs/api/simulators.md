@@ -1901,7 +1901,11 @@ LossResponse loss_response = LossResponse::Warn;  // Throw, Warn or Ignore
   with `RuntimeFailure`; the partial run is kept as for any failure during a run
 - `LossResponse::Warn` (default) finishes the run and then emits one warning with
   the loss and the limit
-- `LossResponse::Ignore` reports nothing
+- `LossResponse::Ignore` says nothing, however much was discarded
+
+> **Warning:** under `LossResponse::Ignore` the counts can be badly wrong with no
+> exception, no warning and no note that the setting is on. The only trace is
+> `Result::loss`, so read it before you trust the answer.
 
 Whatever the response, the result carries the figures:
 

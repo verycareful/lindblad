@@ -376,7 +376,9 @@ inline constexpr double MPS_DEFAULT_CUTOFF = 1e-16;
 //   Warn   = finish, then emit one warning naming the loss. The default:
 //            truncation is often what an MPS run is asked for, and a run that
 //            went past what was accepted still has to say so.
-//   Ignore = report nothing. The result still carries the loss.
+//   Ignore = say nothing, however much was discarded. WARNING: the answers can
+//            be far from the exact ones and nothing is thrown or emitted. The
+//            only trace is the loss in the result, which the caller has to read.
 //
 // The limit is compared with the estimate and not with the guaranteed bound
 // (MPSState::fidelity_lower_bound), which reaches 0 on circuits whose counts

@@ -460,8 +460,11 @@ Truncation makes an answer approximate, and it is often what an MPS run is asked
 for, so how much is too much is yours to set. When the estimated share of the
 state a chain discarded passes `max_loss`, `loss_response` decides: `Throw` raises
 `RuntimeFailure` at that instruction, `Warn` (the default) emits one warning at the
-end of the run, and `Ignore` reports nothing. The result carries the figure in all
+end of the run, and `Ignore` says nothing. The result carries the figure in all
 three cases (see [Loss Limit](simulators.md#loss-limit)).
+
+> **Warning:** `LossResponse::Ignore` ignores. The answer can be badly wrong with
+> no exception and no warning; only the `loss` in the result shows it.
 
 ### Failures that leave the answer intact
 

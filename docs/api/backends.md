@@ -131,7 +131,8 @@ Fields and defaults:
 - `mps_bond_dim = 64`: bond dimension for MPS simulator
 - `max_loss = MPS_LOSS_DEFAULT` (0.01), `loss_response = LossResponse::Warn`: the
   largest share of the state an MPS run may discard, and what happens past it (see
-  [Loss Limit](simulators.md#loss-limit)). A `max_loss` outside $[0, 1]$ is refused
+  [Loss Limit](simulators.md#loss-limit)). Under `LossResponse::Ignore` nothing is
+  reported and the counts can be badly wrong: check `BackendResult::loss`. A `max_loss` outside $[0, 1]$ is refused
   with `InvalidArgument` whichever backend the run would reach
 - `qubit_limit = QubitLimit::Enforce`: passed to the statevector simulator (30
   qubits, or 59 under `QubitLimit::Lift`) and to the MPS simulator's dense
