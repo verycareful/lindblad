@@ -21,13 +21,12 @@ Fields:
   circuit run through the estimator, and every derivative-free method here
   makes one evaluation per iteration, so the two counts coincide. Reaching
   the cap ends the run with `converged = false`; raise it and rerun
-- `convergence_threshold`: relative `x` tolerance at which the minimiser
-  declares convergence. FLOP measures it against `initial_step`, NLopt
-  against the parameter magnitudes
-- `optimizer`: which minimiser runs the classical loop. `"COBYLA"` is FLOP's
-  implementation and the default; `"NLOPT_COBYLA"`, `"NELDER_MEAD"` and
-  `"BOBYQA"` are NLopt's. An unknown name emits a warning through the warning
-  channel and runs the default
+- `convergence_threshold`: `x` tolerance at which the minimiser declares
+  convergence, relative to `initial_step`: the run stops when its trust
+  region or simplex has shrunk to `convergence_threshold * initial_step`
+- `optimizer`: which minimiser runs the classical loop: `"COBYLA"` (the
+  default), `"NELDER_MEAD"` or `"BOBYQA"`. An unknown name emits a warning
+  through the warning channel and runs the default
 - `initial_step`: displacement of the first trial points from the start along
   each parameter axis, in radians. A derivative-free method spends its first
   `n + 1` evaluations building this simplex, so on a small budget the step
@@ -52,7 +51,7 @@ Fields:
 - `eigenvalue`: minimum energy found. Always finite: when the minimiser
   returns without a finite value, the best finite energy actually evaluated
   is returned instead, and if the objective never produced one the call
-  throws `std::runtime_error`. An NLopt method that refuses the request before evaluating anything throws `std::invalid_argument` naming the method, with NLopt's own reason after the colon
+  throws `std::runtime_error`. A method that refuses the request before evaluating anything (an `initial_step` beyond the range of its arithmetic) throws `InvalidArgument` naming the method, with the reason after the colon
 - `optimal_parameters`: the parameters at that energy
 - `num_iterations`: objective evaluations made, which is also
   `energy_history.size()`

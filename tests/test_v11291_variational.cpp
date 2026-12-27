@@ -38,7 +38,7 @@
 //     reads past the amplitude arrays. The estimator's default (exact) path
 //     inherits it, so a Hamiltonian wider than the ansatz produces a number.
 //   V11291Variational.QaoaBobyqaWithAStepTooWideForTheBoxIsAnInvalidArgument
-//     NLopt's BOBYQA refuses a box narrower than twice the initial step before
+//     BOBYQA refuses a box narrower than twice the initial step before
 //     evaluating anything, and the refusal surfaces as a runtime_error saying
 //     the objective produced no finite value, which names the wrong cause.
 //   V11291UniformDraw.TheHighestWordStaysBelowHiOnEveryOrderedRange
@@ -76,7 +76,7 @@ using namespace lindblad::algorithms;
 
 namespace {
 
-const char* const kOptimizers[] = {"COBYLA", "NLOPT_COBYLA", "NELDER_MEAD", "BOBYQA"};
+const char* const kOptimizers[] = {"COBYLA", "NELDER_MEAD", "BOBYQA"};
 // unsigned long long, like the literal seeds it is listed beside, so a braced
 // list of seeds deduces one element type.
 constexpr unsigned long long kSeed = 11291ULL;
@@ -305,11 +305,6 @@ void configure(MAQAOA& m, const std::string& optimizer, bool layerwise,
     m.sampler.options.seed = 7;
 }
 
-// FLOP's COBYLA and NLopt's are two implementations of one algorithm, so the
-// pair may legitimately walk the same path. Every other pair is a different
-// method, and two of them producing the same run means one name was ignored.
-bool comparable(std::size_t i, std::size_t j) { return !(i == 0 && j == 1); }
-
 bool same_run(const MAQAOA::Result& a, const MAQAOA::Result& b) {
     return a.initial_params == b.initial_params && a.optimal_params == b.optimal_params &&
            same_bits(a.optimal_value, b.optimal_value) &&
@@ -498,9 +493,8 @@ TEST(V11291Variational, VqeEachOptimizerNameRunsADifferentMinimiser) {
     }
     for (std::size_t i = 0; i < histories.size(); ++i)
         for (std::size_t j = i + 1; j < histories.size(); ++j)
-            if (comparable(i, j))
-                EXPECT_NE(histories[i], histories[j])
-                    << kOptimizers[i] << " and " << kOptimizers[j] << " ran identically";
+            EXPECT_NE(histories[i], histories[j])
+                << kOptimizers[i] << " and " << kOptimizers[j] << " ran identically";
 }
 
 TEST(V11291Variational, VqeAnUnknownOptimizerWarnsAndRunsTheDefault) {
@@ -554,9 +548,8 @@ TEST(V11291Variational, VqeTheCapBoundsTheRunAndIsNotConvergence) {
 
 TEST(V11291Variational, VqeAMismatchedHamiltonianSurfacesTheEstimatorsError) {
     // The sampling estimator throws on the first evaluation when a Pauli term
-    // is longer than the circuit. On the NLopt backends that exception is
-    // raised inside a C callback, so this is the public face of the seam
-    // re-throwing after NLopt returns.
+    // is longer than the circuit, and the seam passes that exception on
+    // unchanged.
     const auto ansatz = VQE::real_amplitudes(2, 1);
     const SparsePauliOp three({PauliString("ZZZ", Complex128(1.0, 0.0))});
     for (const char* opt : kOptimizers) {
@@ -693,9 +686,8 @@ TEST(V11291Variational, QaoaEachOptimizerNameRunsADifferentMinimiser) {
     }
     for (std::size_t i = 0; i < finals.size(); ++i)
         for (std::size_t j = i + 1; j < finals.size(); ++j)
-            if (comparable(i, j))
-                EXPECT_NE(finals[i], finals[j])
-                    << kOptimizers[i] << " and " << kOptimizers[j] << " ran identically";
+            EXPECT_NE(finals[i], finals[j])
+                << kOptimizers[i] << " and " << kOptimizers[j] << " ran identically";
 }
 
 TEST(V11291Variational, QaoaAnUnknownOptimizerWarnsAndRunsTheDefault) {
@@ -743,9 +735,8 @@ TEST(V11291Variational, MaqaoaEachOptimizerNameRunsADifferentMinimiser) {
         }
         for (std::size_t i = 0; i < runs.size(); ++i)
             for (std::size_t j = i + 1; j < runs.size(); ++j)
-                if (comparable(i, j))
-                    EXPECT_FALSE(same_run(runs[i], runs[j]))
-                        << kOptimizers[i] << " and " << kOptimizers[j] << " ran identically";
+                EXPECT_FALSE(same_run(runs[i], runs[j]))
+                    << kOptimizers[i] << " and " << kOptimizers[j] << " ran identically";
     }
 }
 

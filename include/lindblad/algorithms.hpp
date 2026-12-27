@@ -41,9 +41,9 @@ public:
         int max_iterations = 100;
         // Relative x tolerance at which the minimiser declares convergence.
         double convergence_threshold = 1e-6;
-        // Which minimiser runs the classical loop. "COBYLA" (the default) is
-        // FLOP's implementation; "NLOPT_COBYLA", "NELDER_MEAD" and "BOBYQA"
-        // are NLopt's. An unknown name warns and runs the default.
+        // Which minimiser runs the classical loop: "COBYLA" (the default),
+        // "NELDER_MEAD" or "BOBYQA". An unknown name warns and runs the
+        // default.
         std::string optimizer = "COBYLA";
         // Displacement of the first trial points from the start along each
         // parameter axis, in radians. A derivative-free method spends its
@@ -99,9 +99,9 @@ public:
         int max_iterations = 100;
         // Relative x tolerance at which the minimiser declares convergence.
         double convergence_threshold = 1e-6;
-        // Which minimiser runs the classical loop. "COBYLA" (the default) is
-        // FLOP's implementation; "NLOPT_COBYLA", "NELDER_MEAD" and "BOBYQA"
-        // are NLopt's. An unknown name warns and runs the default.
+        // Which minimiser runs the classical loop: "COBYLA" (the default),
+        // "NELDER_MEAD" or "BOBYQA". An unknown name warns and runs the
+        // default.
         std::string optimizer = "COBYLA";
         // Displacement of the first trial points from the start along each
         // parameter axis, in radians. A derivative-free method spends its
@@ -174,9 +174,9 @@ public:
         int max_iterations = 200;
         // Relative x tolerance at which the minimiser declares convergence.
         double convergence_threshold = 1e-6;
-        // Which minimiser runs the classical loop. "COBYLA" (the default) is
-        // FLOP's implementation; "NLOPT_COBYLA", "NELDER_MEAD" and "BOBYQA"
-        // are NLopt's. An unknown name warns and runs the default.
+        // Which minimiser runs the classical loop: "COBYLA" (the default),
+        // "NELDER_MEAD" or "BOBYQA". An unknown name warns and runs the
+        // default.
         std::string optimizer = "COBYLA";
         // Displacement of the first trial points from the start along each
         // parameter axis, in radians. A derivative-free method spends its

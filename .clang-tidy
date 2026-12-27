@@ -22,7 +22,7 @@ Checks: >
 # counts as a finding.
 WarningsAsErrors: ''
 
-# Only this project's own headers. Eigen, NLopt, GoogleTest and Google Benchmark
+# Only this project's own headers. Eigen, FLOP, GoogleTest and Google Benchmark
 # are fetched dependencies: their findings are not ours to fix, and they would
 # swamp the ones that are.
 HeaderFilterRegex: '.*/(include/lindblad|src)/.*'

@@ -119,7 +119,7 @@ The most important fields are:
 - `mixer_weights`: physics-informed mixer scaling
 - `initial_thetas`: per-qubit initial state preparation angles
 - `beta_base`: baseline beta scale for PI-MA-QAOA
-- `optimizer` selects the minimiser: `"COBYLA"` (default, FLOP), `"NLOPT_COBYLA"`, `"NELDER_MEAD"`, `"BOBYQA"` (NLopt); an unknown name warns and runs the default
+- `optimizer` selects the minimiser: `"COBYLA"` (default), `"NELDER_MEAD"` or `"BOBYQA"`; an unknown name warns and runs the default
 - `initial_step` sets the first trial displacement along each parameter axis (default `0.3`)
 - `max_iterations` caps objective evaluations per layer under `layerwise`, for the whole run otherwise; reaching it reports `converged = false`
 - `seed` seeds the initial perturbation; `0` draws from `std::random_device`
@@ -231,6 +231,6 @@ Relevant tests live in:
 - [docs/api/maqaoa.md](../api/maqaoa.md)
 - [include/lindblad/algorithms.hpp](../../include/lindblad/algorithms.hpp)
 - [src/algorithms/maqaoa.cpp](../../src/algorithms/maqaoa.cpp)
-- [include/lindblad/detail/optimizer.hpp](../../include/lindblad/detail/optimizer.hpp): the minimiser seam (FLOP and NLopt behind one interface)
+- [include/lindblad/detail/optimizer.hpp](../../include/lindblad/detail/optimizer.hpp): the minimiser seam (FLOP's methods behind one interface)
 - [src/algorithms/optimizer.cpp](../../src/algorithms/optimizer.cpp)
 - [tests/test_maqaoa.cpp](../../tests/test_maqaoa.cpp)

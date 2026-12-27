@@ -37,25 +37,6 @@ lindblad_apply_compiler_flags()
 # ==============================================================================
 include(FetchContent)
 
-# CMake 4.0 REMOVED (not deprecated) compatibility with a declared
-# cmake_minimum_required below 3.5, so any dependency still declaring an older
-# floor is a hard configure error there. NLopt v2.7.1 declares VERSION 3.2 and
-# fails outright on a CMake 4 host. This variable tells cmake_minimum_required
-# to treat a too-old declared floor as 3.5, and is read by the fetched
-# subprojects below.
-# CMake versions before 3.31 ignore it, so the setting is safe everywhere.
-#
-# The variable only has an effect where a declared floor is below 3.5, which
-# here is the fetched dependencies alone; Lindblad declares 3.21 above and is
-# unaffected. It covers configure only: NLopt also runs two helper scripts
-# through `cmake -P` at build time, and a fresh process does not see it, so
-# those two files are patched in the fetched copy instead (PATCH_COMMAND on the
-# NLopt declaration below). The durable fix is upgrading the NLopt pin,
-# deliberately NOT bundled here: NLopt is quarantined with -fno-fast-math below
-# because its COBYLA convergence is numerically fragile, so a version change
-# needs its own optimiser-focused test cycle.
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-
 # Google Test
 FetchContent_Declare(
     googletest
@@ -90,30 +71,13 @@ FetchContent_Declare(
     GIT_TAG        v2.12.0
 )
 
-# NLopt. The patch step raises the floor declared by the two binding-generator
-# scripts NLopt runs through `cmake -P` while building, which CMake 4 would
-# otherwise refuse; see cmake/PatchNloptPolicyFloor.cmake for what it touches.
-FetchContent_Declare(
-    nlopt
-    GIT_REPOSITORY https://github.com/stevengj/nlopt.git
-    GIT_TAG        v2.7.1
-    PATCH_COMMAND  ${CMAKE_COMMAND} -DNLOPT_SOURCE_DIR=<SOURCE_DIR>
-                   -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchNloptPolicyFloor.cmake
-)
-set(NLOPT_PYTHON OFF CACHE BOOL "" FORCE)
-set(NLOPT_OCTAVE OFF CACHE BOOL "" FORCE)
-set(NLOPT_MATLAB OFF CACHE BOOL "" FORCE)
-set(NLOPT_GUILE OFF CACHE BOOL "" FORCE)
-set(NLOPT_SWIG OFF CACHE BOOL "" FORCE)
-set(NLOPT_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)  # NLopt respects NLOPT_BUILD_SHARED; kept for other deps
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 # FLOP: the derivative-free minimiser behind the variational algorithms'
-# default "COBYLA" (see include/lindblad/detail/optimizer.hpp for the seam).
-# NLopt stays alongside it for the "NLOPT_COBYLA", "NELDER_MEAD" and "BOBYQA"
-# selections. FLOP takes the project-wide flags as they are: its own suite runs
-# under both -ffast-math and strict FP and requires identical results, so the
-# quarantine NLopt needs below is not needed here.
+# optimizers, "COBYLA" (the default), "NELDER_MEAD" and "BOBYQA" (see
+# include/lindblad/detail/optimizer.hpp for the seam). FLOP takes the
+# project-wide flags as they are: its own suite runs under both -ffast-math and
+# strict FP.
 FetchContent_Declare(
     flop
     GIT_REPOSITORY https://github.com/verycareful/FLOP.git
@@ -176,7 +140,7 @@ option(LINDBLAD_BUILD_APPS       "Build user-facing CLI apps (lindblad_draw, ...
 # so forcing it OFF affects dependencies only.
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
-FetchContent_MakeAvailable(nlopt flop eigen)
+FetchContent_MakeAvailable(flop eigen)
 
 # The three MPS translation units take the project-wide -ffast-math. Every
 # factorisation they reach is performed in autonne_backend.cpp or eigen_backend.cpp
@@ -248,19 +212,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang
             src/quantum_info/kak.cpp
             APPEND PROPERTY COMPILE_OPTIONS "-fno-cx-limited-range")
     endif()
-endif()
-
-# Third-party hygiene for the vendored NLopt build:
-#   -w              its own sources (stogo) trip warnings; the project's
-#                   warning inventory must stay signal-only.
-#   -fno-fast-math  NLopt is a numerical optimiser whose convergence logic
-#                   assumes IEEE semantics; inheriting the directory-wide
-#                   -ffast-math broke COBYLA outright under Clang with
-#                   -march=native (immediate bail-out, observed as VQE
-#                   returning the initial energy). Later flags override, so
-#                   NLopt keeps -O3/-march but regains strict FP behaviour.
-if(TARGET nlopt AND (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang"))
-    target_compile_options(nlopt PRIVATE -w -fno-fast-math)
 endif()
 
 if(LINDBLAD_BUILD_TESTS)
@@ -463,9 +414,9 @@ target_link_libraries(lindblad_core PRIVATE autonne::autonne)
 find_package(OpenMP REQUIRED)
 target_link_libraries(lindblad_core PUBLIC OpenMP::OpenMP_CXX)
 
-# The two minimiser libraries. PRIVATE: no public header includes either, so
-# a consumer sees them only as link dependencies of the static archive.
-target_link_libraries(lindblad_core PRIVATE flop::flop nlopt)
+# The minimiser library. PRIVATE: no public header includes it, so a consumer
+# sees it only as a link dependency of the static archive.
+target_link_libraries(lindblad_core PRIVATE flop::flop)
 
 # Link Eigen3 (header-only)
 target_link_libraries(lindblad_core PUBLIC Eigen3::Eigen)

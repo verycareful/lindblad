@@ -11,14 +11,13 @@
 // states.
 //
 // 1.1.29.0 moved VQE, QAOA and MA-QAOA onto one internal minimiser seam with
-// FLOP's COBYLA as the default and NLopt's COBYLA, Nelder-Mead and BOBYQA
-// selectable. The seam promises more than any one library does: a malformed
-// request is refused before the objective runs, a non-finite objective value
-// ends the run with the best finite point seen, an exception thrown by the
-// objective reaches the caller unchanged even across NLopt's C frames, and
-// every backend is handed the initial step explicitly. Each of those is a
+// COBYLA as the default and Nelder-Mead and BOBYQA selectable. The seam
+// promises more than the library underneath does: a malformed request is
+// refused before the objective runs, a non-finite objective value ends the run
+// with the best finite point seen, an exception thrown by the objective reaches
+// the caller unchanged, and every backend is handed the initial step explicitly. Each of those is a
 // property a caller relies on without seeing the library underneath, so each
-// is asserted here on all four backends.
+// is asserted here on every backend.
 //
 // The objective in every test records the points it is called at. The seam's
 // claims are about what the objective saw and what came back, and a recording
@@ -26,13 +25,7 @@
 //
 // Starting points and steps in the initial-step tests are dyadic, so the first
 // trial points are exact in binary and a backend that rescales by the step
-// (NLopt does) lands on the same bits as one that adds it.
-//
-// ONE TEST SHIPS RED in this release:
-//   V11291OptimizerSeam.BobyqaRefusingABoxTooNarrowForItsStepIsAnInvalidArgument
-// NLopt's refusal currently reaches the caller as a runtime_error reporting an
-// objective that produced no finite value. The seam change that turns it green
-// belongs to the next patch release.
+// lands on the same bits as one that adds it.
 
 #include <gtest/gtest.h>
 
@@ -65,10 +58,9 @@ namespace {
 constexpr const char* kWhere = "V11291OptimizerSeam";
 
 constexpr OptimizerBackend kBackends[] = {
-    OptimizerBackend::FlopCobyla,
-    OptimizerBackend::NloptCobyla,
-    OptimizerBackend::NloptNelderMead,
-    OptimizerBackend::NloptBobyqa,
+    OptimizerBackend::Cobyla,
+    OptimizerBackend::NelderMead,
+    OptimizerBackend::Bobyqa,
 };
 
 // Built from bit patterns so the project-wide -ffast-math cannot fold them.
@@ -148,18 +140,17 @@ std::string refused(const OptimizerSpec& spec, std::vector<double> x0) {
 // Names
 // =============================================================================
 
-TEST(V11291OptimizerSeam, TheNameTableIsTheDocumentedFour) {
+TEST(V11291OptimizerSeam, TheNameTableIsTheDocumentedThree) {
     const auto names = optimizer_names();
     const std::vector<std::string_view> got(names.begin(), names.end());
-    EXPECT_EQ(got, (std::vector<std::string_view>{"COBYLA", "NLOPT_COBYLA",
-                                                  "NELDER_MEAD", "BOBYQA"}));
+    EXPECT_EQ(got, (std::vector<std::string_view>{"COBYLA", "NELDER_MEAD", "BOBYQA"}));
 }
 
 TEST(V11291OptimizerSeam, EveryNameParsesToTheBackendThatCarriesIt) {
     std::vector<OptimizerBackend> seen;
     for (std::string_view name : optimizer_names()) {
         SCOPED_TRACE(std::string(name));
-        OptimizerBackend b = OptimizerBackend::FlopCobyla;
+        OptimizerBackend b = OptimizerBackend::Cobyla;
         ASSERT_TRUE(parse_optimizer_name(name, b));
         EXPECT_EQ(optimizer_name(b), name);
         seen.push_back(b);
@@ -169,12 +160,10 @@ TEST(V11291OptimizerSeam, EveryNameParsesToTheBackendThatCarriesIt) {
         << "two names resolve to one backend";
 }
 
-TEST(V11291OptimizerSeam, TheDefaultNameIsFlopCobyla) {
-    OptimizerBackend b = OptimizerBackend::NloptBobyqa;
+TEST(V11291OptimizerSeam, TheDefaultNameIsCobyla) {
+    OptimizerBackend b = OptimizerBackend::Bobyqa;
     ASSERT_TRUE(parse_optimizer_name("COBYLA", b));
-    EXPECT_EQ(b, OptimizerBackend::FlopCobyla);
-    ASSERT_TRUE(parse_optimizer_name("NLOPT_COBYLA", b));
-    EXPECT_EQ(b, OptimizerBackend::NloptCobyla);
+    EXPECT_EQ(b, OptimizerBackend::Cobyla);
 }
 
 TEST(V11291OptimizerSeam, ParseRejectsNearMissesAndLeavesTheOutputAlone) {
@@ -183,21 +172,21 @@ TEST(V11291OptimizerSeam, ParseRejectsNearMissesAndLeavesTheOutputAlone) {
     // the first zero byte would read it as "COBYLA".
     const std::string_view near_misses[] = {
         ""sv,      "cobyla"sv,      "Cobyla"sv,       " COBYLA"sv, "COBYLA "sv,
-        "POWELL"sv, "NELDER-MEAD"sv, "NLOPT_BOBYQA"sv, "COBYLA\0x"sv};
+        "POWELL"sv, "NELDER-MEAD"sv, "NLOPT_COBYLA"sv, "COBYLA\0x"sv};
     for (std::string_view name : near_misses) {
         SCOPED_TRACE("'" + std::string(name) + "'");
-        OptimizerBackend b = OptimizerBackend::NloptNelderMead;
+        OptimizerBackend b = OptimizerBackend::NelderMead;
         EXPECT_FALSE(parse_optimizer_name(name, b));
-        EXPECT_EQ(b, OptimizerBackend::NloptNelderMead) << "output was written";
+        EXPECT_EQ(b, OptimizerBackend::NelderMead) << "output was written";
     }
 }
 
 TEST(V11291OptimizerSeam, AnUnknownNameWarnsOnceAndResolvesToTheDefault) {
-    OptimizerBackend b = OptimizerBackend::NloptBobyqa;
+    OptimizerBackend b = OptimizerBackend::Bobyqa;
     const auto msgs = capture_warnings(
         [&] { b = resolve_optimizer("POWELL", "SomeAlgorithm::entry"); });
 
-    EXPECT_EQ(b, OptimizerBackend::FlopCobyla);
+    EXPECT_EQ(b, OptimizerBackend::Cobyla);
     ASSERT_EQ(msgs.size(), 1u);
     EXPECT_NE(msgs[0].find("SomeAlgorithm::entry"), std::string::npos) << msgs[0];
     EXPECT_NE(msgs[0].find("POWELL"), std::string::npos) << msgs[0];
@@ -210,7 +199,7 @@ TEST(V11291OptimizerSeam, AnUnknownNameWarnsOnceAndResolvesToTheDefault) {
 TEST(V11291OptimizerSeam, AKnownNameResolvesSilently) {
     for (std::string_view name : optimizer_names()) {
         SCOPED_TRACE(std::string(name));
-        OptimizerBackend b = OptimizerBackend::FlopCobyla;
+        OptimizerBackend b = OptimizerBackend::Cobyla;
         const auto msgs =
             capture_warnings([&] { b = resolve_optimizer(std::string(name), kWhere); });
         EXPECT_TRUE(msgs.empty()) << msgs.front();
@@ -566,8 +555,8 @@ TEST(V11291OptimizerSeam, EveryPointEvaluatedAndReturnedLiesInsideTheBox) {
     }
 }
 
-TEST(V11291OptimizerSeam, FlopFitsItsOpeningStepsIntoABoxNarrowerThanTheStep) {
-    OptimizerSpec s = spec_for(OptimizerBackend::FlopCobyla, 100, 1.5);
+TEST(V11291OptimizerSeam, CobylaFitsItsOpeningStepsIntoABoxNarrowerThanTheStep) {
+    OptimizerSpec s = spec_for(OptimizerBackend::Cobyla, 100, 1.5);
     s.lower = {-1.0, -1.0, -1.0};
     s.upper = {1.0, 1.0, 1.0};
     Trace trace;
@@ -582,7 +571,7 @@ TEST(V11291OptimizerSeam, BobyqaRefusingABoxTooNarrowForItsStepIsAnInvalidArgume
     // before evaluating anything. The caller's arguments are
     // the cause, so the refusal is an invalid_argument naming the entry point
     // and the method, raised with the objective never called.
-    OptimizerSpec s = spec_for(OptimizerBackend::NloptBobyqa, 100, 1.5);
+    OptimizerSpec s = spec_for(OptimizerBackend::Bobyqa, 100, 1.5);
     s.lower = {-1.0, -1.0, -1.0};
     s.upper = {1.0, 1.0, 1.0};
     const std::string msg = refused(s, {0.0, 0.0, 0.0});
@@ -615,9 +604,8 @@ bool is_axis_step(const std::vector<double>& p, const std::vector<double>& base,
 TEST(V11291OptimizerSeam, TheFirstTrialPointsAreOneStepAlongEachAxis) {
     // Each opening trial point is one step along one axis from a point already
     // evaluated. Which point that is depends on the backend: a method may move
-    // its base to any point that ties or improves on it (NLopt's Nelder-Mead
-    // moves on a tie, so on a flat objective its opening vertices form a
-    // staircase from the start rather than a star around it). Every opening
+    // its base to any point that ties or improves on it, so that its opening
+    // vertices form a staircase from the start rather than a star around it. Every opening
     // point is therefore compared with every point evaluated before it. Two
     // step sizes, so a backend using its own default for one cannot pass both.
     const std::vector<double> x0 = {0.5, -0.25, 0.75};

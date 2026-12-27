@@ -68,7 +68,7 @@ That header provides the VQE class and the common ansatz helper methods.
 
 VQE uses `Estimator` internally to evaluate the ansatz energy against the target Hamiltonian.
 
-The classical loop runs through one internal seam over two minimiser libraries. `options.optimizer` selects the algorithm: `"COBYLA"` (default, FLOP's implementation), or NLopt's `"NLOPT_COBYLA"`, `"NELDER_MEAD"` and `"BOBYQA"`. Energy evaluations go through the estimator attached to the `VQE` instance.
+The classical loop runs through one internal seam over the FLOP minimiser library. `options.optimizer` selects the algorithm: `"COBYLA"` (default), `"NELDER_MEAD"` or `"BOBYQA"`. Energy evaluations go through the estimator attached to the `VQE` instance.
 
 Two things about the numbers a run produces. A fixed `seed` gives the same starting point on every compiler and floating-point model, so a trajectory is reproducible across builds. The statevector kernels and the expectation-value sum give the same bits on any thread count, so the trajectory does not depend on `OMP_NUM_THREADS` either. Where gate fusion engages (chosen by cost at every size), the fused plan follows this machine's measured speed, so two processes can differ in the last bits there (see [Gate Fusion](../api/simulators.md#gate-fusion-r117)).
 
@@ -78,7 +78,7 @@ Two things about the numbers a run produces. A fixed `seed` gives the same start
 
 - `max_iterations` caps objective evaluations (one per iteration for every method here); reaching it reports `converged = false`
 - `convergence_threshold` sets the relative `x` tolerance
-- `optimizer` selects the minimiser: `"COBYLA"` (default, FLOP), `"NLOPT_COBYLA"`, `"NELDER_MEAD"`, `"BOBYQA"` (NLopt)
+- `optimizer` selects the minimiser: `"COBYLA"` (default), `"NELDER_MEAD"` or `"BOBYQA"`
 - `initial_step` sets the first trial displacement along each parameter axis (default `0.3`)
 - `seed` seeds the initial parameter draw; `0` draws from `std::random_device`
 
@@ -156,7 +156,7 @@ The dedicated optimizer selection tests live in [tests/test_V11283_algos.cpp](..
 
 - [include/lindblad/algorithms.hpp](../../include/lindblad/algorithms.hpp)
 - [src/algorithms/vqe.cpp](../../src/algorithms/vqe.cpp)
-- [include/lindblad/detail/optimizer.hpp](../../include/lindblad/detail/optimizer.hpp): the minimiser seam (FLOP and NLopt behind one interface)
+- [include/lindblad/detail/optimizer.hpp](../../include/lindblad/detail/optimizer.hpp): the minimiser seam (FLOP's methods behind one interface)
 - [src/algorithms/optimizer.cpp](../../src/algorithms/optimizer.cpp)
 - [docs/algorithms/qaoa.md](qaoa.md)
 - [docs/algorithms/maqaoa.md](maqaoa.md)
