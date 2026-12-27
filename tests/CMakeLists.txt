@@ -265,6 +265,8 @@ set(LINDBLAD_TEST_SOURCES
     test_v11340_state_analysis.cpp
     test_v11340_phase_system.cpp
     test_v11340_standard_form.cpp
+    test_v11340_lu_axes.cpp
+    test_v11340_lu_equivalence.cpp
     v11321_helpers.cpp
 )
 

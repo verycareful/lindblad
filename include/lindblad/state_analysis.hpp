@@ -14,13 +14,17 @@
 #include "lindblad/validation.hpp"
 
 #include <array>
+#include <cstdint>
+#include <limits>
+#include <string>
 #include <vector>
 
 // =============================================================================
 // state_analysis - how a pure state is entangled
 // =============================================================================
 // The Schmidt decomposition of a state across any split of its qubits, the three-tangle
-// of a state on three, and the standard form of a state up to one-qubit gates. Computed under strict floating point with no
+// of a state on three, the standard form of a state up to one-qubit gates, and whether
+// two states differ only by those. Computed under strict floating point with no
 // contraction; the decomposition is that of linalg::svd.
 //
 // Refused with InvalidArgument, whatever the validation options say:
@@ -105,6 +109,104 @@ struct StandardFormOptions {
     double atol = DEFAULT_STANDARD_FORM_ATOL;
 };
 
+// -----------------------------------------------------------------------------
+// LuVerdict, LuReason, LuOptions, LuResult - equivalence under one-qubit gates
+// -----------------------------------------------------------------------------
+// The distance between two states |ψ⟩ and |φ⟩ is the least
+// ‖ |ψ⟩ - e^(iα)·(U[n-1] ⊗ ... ⊗ U[0])|φ⟩ ‖ over all one-qubit gates U and phases α.
+//
+//   Equivalent    gates that reach LuOptions::atol are in the result.
+//   Inequivalent  no gates reach it.
+//   Undecided     neither was shown. It says nothing about which is likelier.
+enum class LuVerdict { Equivalent, Inequivalent, Undecided };
+
+// What the verdict rests on.
+//
+//   Rebuilt              Equivalent: the gates were applied and the distance measured.
+//   InvariantDiffers     Inequivalent: a number that one-qubit gates cannot change differs by
+//                        more than atol allows.
+//   CandidatesExhausted  Inequivalent: the axes of every qubit are fixed, and none of the ways
+//                        that leaves to turn |φ⟩ into |ψ⟩ works.
+//   FreeRotation         Undecided: some qubit has no axis that the invariants could show, as
+//                        each qubit of a Bell pair, and the random search found no gates.
+//   GapTooSmall          Undecided: there is an axis, or a difference, but it is too small
+//                        next to atol to be relied on. A smaller atol can decide it when the
+//                        states are known that well.
+enum class LuReason {
+    Rebuilt,
+    InvariantDiffers,
+    CandidatesExhausted,
+    FreeRotation,
+    GapTooSmall
+};
+
+// The enumerators' names, for diagnostics.
+constexpr const char* to_string(LuVerdict v) noexcept {
+    switch (v) {
+        case LuVerdict::Equivalent:   return "Equivalent";
+        case LuVerdict::Inequivalent: return "Inequivalent";
+        case LuVerdict::Undecided:    return "Undecided";
+    }
+    return "LuVerdict(?)";
+}
+constexpr const char* to_string(LuReason r) noexcept {
+    switch (r) {
+        case LuReason::Rebuilt:             return "Rebuilt";
+        case LuReason::InvariantDiffers:    return "InvariantDiffers";
+        case LuReason::CandidatesExhausted: return "CandidatesExhausted";
+        case LuReason::FreeRotation:        return "FreeRotation";
+        case LuReason::GapTooSmall:         return "GapTooSmall";
+    }
+    return "LuReason(?)";
+}
+
+// The most qubits local_unitary_equivalence takes under QubitLimit::Enforce, and under
+// QubitLimit::Lift. locally_equivalent takes gates on half as many.
+inline constexpr int ENFORCED_MAX_LU_QUBITS = 8;
+inline constexpr int LIFTED_MAX_LU_QUBITS = 10;
+inline constexpr int max_lu_qubits(QubitLimit limit) {
+    return limit == QubitLimit::Lift ? LIFTED_MAX_LU_QUBITS : ENFORCED_MAX_LU_QUBITS;
+}
+
+// Among 432 kinds of three-qubit gates, the hardest that needs the search is found by 4267 of
+// 40000 starts. At the lower 95% limit of that rate, this many all miss with a chance below
+// 10⁻⁶. A state that is a product of such parts is harder: their rates multiply.
+inline constexpr int DEFAULT_LU_STARTS = 130;
+inline constexpr std::uint64_t DEFAULT_LU_SEED = 1;
+
+struct LuOptions {
+    ValidationOptions validation{};
+
+    // The largest distance that counts as equal. Both verdicts are about it: a pair a little
+    // further apart is Inequivalent when that can be shown, and Undecided otherwise. For
+    // states known to an error d, use a few times d.
+    double atol = DEFAULT_PHYSICAL_ATOL;
+
+    // Random starts of the search that runs when the axes do not decide. It can only find
+    // Equivalent: with too few, an equivalent pair can come out Undecided, never Inequivalent.
+    // 0 leaves the search out.
+    int starts = DEFAULT_LU_STARTS;
+
+    // Of those starts. The same seed gives the same result; 0 draws one from
+    // std::random_device.
+    std::uint64_t seed = DEFAULT_LU_SEED;
+
+    QubitLimit qubit_limit = QubitLimit::Enforce;
+};
+
+struct LuResult {
+    LuVerdict verdict = LuVerdict::Undecided;
+    LuReason reason = LuReason::FreeRotation;
+    std::string detail;  // the numbers behind the reason, as text
+    // The least distance that was reached: at most atol for Equivalent. Infinity when no
+    // gates were tried.
+    double error = std::numeric_limits<double>::infinity();
+    // |ψ⟩ = e^(i·phase)·(locals[n-1] ⊗ ... ⊗ locals[0])|φ⟩ to within error. The gates have
+    // determinant 1 and are row-major. Empty unless Equivalent.
+    double phase = 0.0;
+    std::vector<std::array<Complex128, 4>> locals;
+};
+
 namespace QuantumInfo {
 
 // -----------------------------------------------------------------------------
@@ -167,6 +269,34 @@ double three_tangle(const Statevector& sv, const ValidationOptions& validation =
 //
 // Tested: the locals rebuild the form from sv to within 64·n·eps in norm.
 StandardForm standard_form(const Statevector& sv, const StandardFormOptions& options = {});
+
+// -----------------------------------------------------------------------------
+// local_unitary_equivalence
+// -----------------------------------------------------------------------------
+//   psi, phi = states on the same number of qubits, 1 to
+//              max_lu_qubits(options.qubit_limit)
+//   options  = see LuOptions
+//
+// Whether two states differ only by one-qubit gates and a global phase, and by which. A
+// permutation of the qubits is not tried.
+//
+// First, each qubit's axes are read off sums of squared correlations, which one-qubit gates
+// can only rotate (after Kraus, Phys. Rev. A 82, 032121 (2010)). When every qubit has one,
+// what is left is which axes are turned over, 2^n ways, and a system of equations for the
+// phases, solved in integers modulo 2π. That decides without chance. Otherwise gates are
+// searched for from random starts.
+//
+// Inequivalent is a proof up to the rounding bounds used: every step assumes that gates
+// within atol exist, carries the error that allows, and stops at a contradiction.
+//
+// When the axes decide, it takes about a millisecond at 6 qubits, 10 at 8 and 100 at 10. A
+// search that finds nothing takes about 0.1 s at 8 qubits and 1 s at 10, and longer for states
+// on which it converges slowly.
+//
+// InvalidArgument when the widths differ or an option is out of range. RuntimeFailure when
+// states let through by the policy make the correlations overflow.
+LuResult local_unitary_equivalence(const Statevector& psi, const Statevector& phi,
+                                   const LuOptions& options = {});
 
 }  // namespace QuantumInfo
 }  // namespace lindblad
