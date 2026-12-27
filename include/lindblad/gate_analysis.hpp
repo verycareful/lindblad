@@ -173,7 +173,7 @@ struct TransferMatrixOptions {
 };
 
 // The widest gate entangling_power takes under QubitLimit::Enforce, and under
-// QubitLimit::Lift, where the call takes seconds to minutes.
+// QubitLimit::Lift, where the mean over all splits takes seconds.
 inline constexpr int ENFORCED_MAX_ENTANGLING_QUBITS = 6;
 inline constexpr int LIFTED_MAX_ENTANGLING_QUBITS = 8;
 inline constexpr int max_entangling_qubits(QubitLimit limit) {
@@ -308,7 +308,7 @@ OperatorSchmidt operator_schmidt(const Operator& op, const std::vector<int>& sub
 // 53, 125303 (2020).
 //
 // The mean is exact, not sampled: four states of each qubit average as all of them do,
-// so 4^n inputs are enough. Tested: for a gate that is unitary to rounding, within
+// so 4^n inputs are enough. The time grows by about 20 with each qubit. Tested: for a gate that is unitary to rounding, within
 // 64·2^n·eps of the true value, so a gate that entangles nothing can return a value of
 // that size, of either sign.
 //

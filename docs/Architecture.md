@@ -86,6 +86,13 @@ generated matrices, and the matrices handed to the backend primitives
 built-in gate matrices inside the simulators are an internal detail and stay
 in their builders' frame.
 
+### Choi states (outputs low, inputs high)
+
+`QuantumInfo::choi_state` puts a gate on n qubits into a state on 2n: qubits 0 to
+n-1 are the outputs, in the gate's own order, and qubits n to 2n-1 the inputs. The
+amplitude at index `out + in * 2^n` is `U[out][in] / sqrt(2^n)`, so a gate applied to
+the low half composes after U.
+
 ### Controlled-gate operands and the interleaved control layout
 
 Controls come first in the argument list (`cx(control, target)`); in a
@@ -231,6 +238,7 @@ Responsibilities:
 - `include/lindblad/linalg.hpp`
 - `src/linalg.cpp`
 - `include/lindblad/gate_analysis.hpp`
+- `include/lindblad/state_analysis.hpp`
 
 Responsibilities:
 
@@ -240,6 +248,8 @@ Responsibilities:
 - Matrix decompositions with stated error bounds, over `detail::eigen_backend`
 - The KAK decomposition, Weyl coordinates and Makhlin invariants of a two-qubit
   gate, the Pauli transfer matrix of any gate, and Haar-random gates
+- Choi states, Schmidt decompositions of gates and states, the entangling power of a
+  gate and the three-tangle of a state
 
 ### 5. Transpiler
 

@@ -319,9 +319,9 @@ PauliTransferMatrix pauli_transfer_matrix(const Operator& op,
     // The result, one scratch block per thread, the index table and the copy a
     // repair makes.
     detail::check_memory(entries * sizeof(double) +
-                     strings * (static_cast<std::size_t>(team) * sizeof(Cx) +
-                                sizeof(std::size_t) + sizeof(Complex128)),
-                 options.max_memory_mb, ctx);
+                             strings * (static_cast<std::size_t>(team) * sizeof(Cx) +
+                                        sizeof(std::size_t) + sizeof(Complex128)),
+                         options.max_memory_mb, ctx);
 
     std::vector<Complex128> storage;
     const Complex128* U =

@@ -241,9 +241,23 @@ Functions in `lindblad::QuantumInfo`:
 
 - `kak_decomposition`, `weyl_coordinates` and `makhlin_invariants` of a two-qubit gate
 - `pauli_transfer_matrix`: how a gate moves the Pauli strings
+- `choi_state`: a gate on n qubits as a state on 2n
+- `operator_schmidt`: a matrix as a sum of products across a split of its qubits
+- `entangling_power`: how much a gate entangles product states, on average
 - `random_unitary` and `random_local_unitary`: Haar draws, seeded
 
 Deep dive: [docs/api/gate-analysis.md](api/gate-analysis.md)
+
+## State Analysis
+
+Header: `include/lindblad/state_analysis.hpp`
+
+Functions in `lindblad::QuantumInfo`:
+
+- `schmidt_decomposition` of a pure state across a split of its qubits
+- `three_tangle` of a pure state on three qubits
+
+Deep dive: [docs/api/state-analysis.md](api/state-analysis.md)
 
 ## Transpiler
 

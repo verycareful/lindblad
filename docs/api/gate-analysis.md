@@ -2,7 +2,8 @@
 
 What a gate does, read from its matrix: how entangling a two-qubit gate is and how
 to build it from one-qubit gates and an interaction, how a gate on any number of
-qubits moves the Pauli strings, and random gates to try things on. The analysis is
+qubits moves the Pauli strings, the state that holds it, its Schmidt decomposition
+across a split of the qubits, how much it entangles, and random gates to try things on. The analysis is
 computed under strict floating point, and each function states the error it can
 carry.
 
@@ -91,6 +92,28 @@ or Z. On two qubits, X on qubit 0 alone is 1 and Z on qubit 1 alone is 12.
 The matrix is real, and orthogonal when the gate is unitary. The global phase of the
 gate drops out.
 
+### `OperatorSchmidt`
+
+$$
+U = \sum_k s_k \, A_k \otimes B_k
+$$
+
+- `s`: the coefficients, descending. All $\min(4^{|A|}, 4^{|B|})$ of them are there,
+  zeros included
+- `A`, `B`: one `Operator` per coefficient. Qubit i of `A[k]` is `subsystem[i]`, and
+  qubit i of `B[k]` is `rest[i]`
+- `rest`: the qubits that are not in the subsystem, ascending
+- `method`: the kernel that produced the result, the one asked for or Jacobi after a
+  repair
+- `verified`: false only under `SvdRejection::Ignore`, for factors that failed the check
+
+The factors are scaled as Pauli strings are: $\mathrm{Tr}(A_j^\dagger A_k)$ is $2^{|A|}$
+for j = k and 0 otherwise, and the same for B. So $\sum_k s_k^2 = \mathrm{Tr}(U^\dagger U)/2^n$,
+which is 1 for a unitary. CX has two coefficients of $1/\sqrt{2}$ and SWAP four of 1/2.
+
+The phases of `A[k]` and `B[k]` are not unique, only their product is. For a repeated
+coefficient, neither are the factors.
+
 ## Options
 
 ### `KakOptions`
@@ -127,8 +150,19 @@ can carry a coordinate error of the same size, so for gates known to 1e-8 both
 - `max_memory_mb` (default 0): the most memory the call may use, in MiB. 0 is the
   memory this machine reports available, and `NO_MEMORY_CAP` means no cap
 
-The result has the same bits on any number of threads. Set
+The result of `pauli_transfer_matrix` has the same bits on any number of threads. Set
 `max_parallel_threads = 1` when you already call it from threads of your own.
+
+### `EntanglingPowerOptions`
+
+- `validation`: as above
+- `qubit_limit` (default `QubitLimit::Enforce`): up to 6 qubits, or up to 8 with
+  `QubitLimit::Lift`
+
+### `SchmidtOptions`
+
+The settings of the factorisation behind `operator_schmidt`. They are described in
+[state-analysis.md](state-analysis.md), whose `schmidt_decomposition` takes them too.
 
 ## Methods
 
@@ -167,6 +201,56 @@ other.
 The work grows as $n 16^n$ for $16^n$ entries. The tests hold each entry to 64 ε for a
 gate that is unitary to rounding.
 
+### `choi_state(op, validation = {})`
+
+- `op`: an `Operator` on 1 to 15 qubits (`MAX_CHOI_QUBITS`)
+- `validation`: `ValidationOptions`
+
+A `Statevector` on 2n qubits that holds the gate: U applied to one half of n maximally
+entangled pairs. Qubits 0 to n-1 are the outputs of the gate and qubits n to 2n-1 its
+inputs, so the amplitude at index out + in $\cdot 2^n$ is $U_{out,in} / \sqrt{2^n}$.
+
+A gate V on qubits 0 to n-1 turns the state of U into that of VU. On qubits n to 2n-1 it
+turns it into that of $U V^T$.
+
+### `operator_schmidt(op, subsystem, options = {})`
+
+- `op`: an `Operator` on at least two qubits. Any finite matrix is decomposed, unitary or
+  not
+- `subsystem`: the qubits of the A side, in any order
+- `options`: `SchmidtOptions`
+
+Returns the `OperatorSchmidt`. Bit i of an index into `A[k]` is `subsystem[i]`, so
+`circuit.unitary(d.A[k].data, subsystem)` puts a unitary factor back where it came from.
+
+With N the larger of $4^{|A|}$ and $4^{|B|}$, the tests hold the sum of the terms to
+64 N ε of U, relative in the Frobenius norm, and each coefficient to 64 N ε times the
+largest. Use the second as the tolerance when you count an operator Schmidt rank.
+
+### `entangling_power(op, options = {})`
+
+- `op`: an `Operator` on 2 to 6 qubits, or to 8 with `QubitLimit::Lift`
+- `options`: `EntanglingPowerOptions`
+
+How much the gate entangles an input that is not entangled: the mean of the one-tangle
+$2(1 - \mathrm{Tr} \rho^2)$ of the output, over all product states and over all
+$2^{n-1} - 1$ splits of the qubits, where ρ is the reduced state of one side. It is 0 for
+a local gate, 4/9 for CX and 10/27 for CCZ, and local gates before and after change
+nothing. For two qubits it is twice the value of the convention that takes
+$1 - \mathrm{Tr} \rho^2$.
+
+The mean is exact, not sampled, and held by the tests to $64 \cdot 2^n$ ε. A gate that
+entangles nothing can return a value of that size, of either sign. The time grows by about
+20 with each qubit: milliseconds at 6, seconds at 8.
+
+### `entangling_power(op, subsystem, options = {})`
+
+- `op`, `options`: as above
+- `subsystem`: the qubits of one side, in any order. The other side gives the same value
+
+The same for one split. The mean over all splits does not tell which one entangles: a CX
+on qubits 0 and 1 of three has 4/9 for `{0}` and 0 for `{2}`.
+
 ### `random_unitary(n_qubits, seed = 0)`
 
 - `n_qubits`: at least 1
@@ -197,7 +281,11 @@ bit.
   `max_parallel_threads`
 - a result that needs more memory than the cap, or for the random gates than the
   machine has available
-- a matrix that is not unitary, under the default options
+- a subsystem that is empty, holds every qubit, or names one twice
+- a matrix that is not unitary, under the default options. `operator_schmidt` takes any
+  finite matrix
+
+`OutOfRange` for a subsystem that names a qubit the operator does not have.
 
 `Validation::Warn` and `Validation::Ignore` let a matrix that is not unitary through, and
 `Repair::Attempt` analyses the nearest unitary instead.
@@ -207,6 +295,9 @@ bit.
 - `kak_decomposition` and `weyl_coordinates`: no decomposition rebuilds the matrix
 - `makhlin_invariants`: the determinant is zero, or too small or too large to divide by
 - `pauli_transfer_matrix`: the entries are so large that their products could overflow
+- `entangling_power`: the products of the entries overflow
+- `operator_schmidt`: the factorisation failed and could not be repaired, or was not
+  allowed to be
 
 ## Comparing with other conventions
 
@@ -241,11 +332,18 @@ int main() {
     // CX takes X on its control (string 1) to XX (string 5).
     const PauliTransferMatrix r = QuantumInfo::pauli_transfer_matrix(cx);
     std::cout << r.data[5 * 16 + 1] << "\n";  // 1
+
+    // CX is a sum of two products of one-qubit operators.
+    const OperatorSchmidt d = QuantumInfo::operator_schmidt(cx, {0});
+    std::cout << d.s[0] << " " << d.s[1] << "\n";          // 0.707107 0.707107
+    std::cout << QuantumInfo::entangling_power(cx) << "\n";  // 0.444444
 }
 ```
 
 ## Related pages
 
+- [state-analysis.md](state-analysis.md): the Schmidt decomposition and the three-tangle of
+  a state, and `SchmidtOptions`
 - [operators.md](operators.md): `Operator`, which these functions take and return
 - [linalg.md](linalg.md): singular value, QR and eigenvalue decompositions
 - [validation.md](validation.md): `ValidationOptions`
