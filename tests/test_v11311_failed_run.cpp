@@ -328,7 +328,7 @@ TEST(V11311FailedRun, TheRecordNamesEveryOptionOfTheRunAndOfThePlan) {
          "fusion_costs", "fusion_calibration", "record_phase_times"},
         {"shot_team_min_cached_states", "min_amplitudes_per_thread", "thread_placement"},
         {"max_bond_dim", "svd_method", "svd_rejection", "svd_accept_gram", "svd_report",
-         "canonical_form", "unchecked_gates", "qubit_limit"},
+         "canonical_form", "unchecked_gates", "qubit_limit", "max_loss", "loss_response"},
         {"shot_team_min_cached_states", "sampling", "elimination"},
     };
     const auto list = backends();

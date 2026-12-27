@@ -92,6 +92,12 @@ public:
         return retained_;
     }
 
+    // 1 - prod_k (1 - eps_k): the share of the state the splits have discarded,
+    // as the estimate counts it. It is defined after a collapse too, where the
+    // estimate is not: every split still removed that share of the state it was
+    // given, whatever the measurements between them did.
+    double discarded_share() const noexcept { return 1.0 - retained_; }
+
     std::optional<double> lower_bound() const noexcept {
         if (!valid_) return std::nullopt;
         const double overlap = std::max(0.0, 1.0 - 0.5 * distance_ * distance_);

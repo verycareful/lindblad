@@ -32,9 +32,15 @@ public:
     CouplingMap() : n_physical_qubits(0) {}
     explicit CouplingMap(int n) : n_physical_qubits(n) {}
 
+    // shortest_path, distance_matrix and is_connected_graph throw OutOfRange
+    // when an edge names a qubit outside [0, n_physical_qubits), shortest_path
+    // also when q1 or q2 is outside it, and InvalidArgument when
+    // n_physical_qubits is negative.
     bool is_connected(int q1, int q2) const;
     std::vector<int> shortest_path(int q1, int q2) const;
     std::vector<std::vector<int>> distance_matrix() const;
+    // True when every qubit can be reached from every other, an edge joining its
+    // two qubits whichever way it is listed. True for a map of 0 or 1 qubits.
     bool is_connected_graph() const;
 
     static CouplingMap linear(int n);
@@ -246,7 +252,8 @@ PassManager preset_pass_manager(
 //     n_qubits == n_physical_qubits (device width; smaller circuits are
 //     identity-embedded, larger ones throw std::invalid_argument).
 //     CouplingMap() (n = 0) means unconstrained; an edgeless CouplingMap(n)
-//     is literal (unroutable for any 2q gate: SABRE throws).
+//     is literal (unroutable for any 2q gate: SABRE throws). A map with an
+//     edge outside its qubits throws OutOfRange before any pass runs.
 //   basis_gates — target basis. Non-empty: the output contains ONLY these
 //     gates or std::invalid_argument is thrown (see BasisTranslator).
 //     Empty: no basis translation.

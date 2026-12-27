@@ -82,7 +82,19 @@ function(lindblad_apply_compiler_flags)
         add_link_options(-fopenmp)
 
         if(LINDBLAD_BUILD_COVERAGE)
+            # At -O0 no template is inlined, so each file emits its own weak
+            # std::complex operator/= and the linker keeps one for the whole
+            # binary. A copy built under -ffast-math divides by the short
+            # formula, which overflows and underflows long before the quotient
+            # does, and the Eigen kernels would then use it whatever flags
+            # eigen_backend.cpp has. Every file therefore gets the full
+            # division; the rest of the fast-math model stays, as the tests that
+            # compare it with the strict one need it.
             add_compile_options(--coverage -O0 -g)
+            check_cxx_compiler_flag("-fno-cx-limited-range" LINDBLAD_HAS_NO_CX_LIMITED_RANGE)
+            if(LINDBLAD_HAS_NO_CX_LIMITED_RANGE)
+                add_compile_options(-fno-cx-limited-range)
+            endif()
             add_link_options(--coverage)
             message(STATUS "lindblad: coverage instrumentation enabled (--coverage -O0 -g)")
         endif()

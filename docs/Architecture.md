@@ -276,7 +276,7 @@ Responsibilities:
 Responsibilities:
 
 - Backend selection strategy for local execution
-- Optional Python module exposure (unmaintained: no CI leg or test builds it)
+- Optional Python module exposure (unmaintained: no CI leg builds it)
 - QASM import/export pathway
 
 ### 8. Errors and Failed Runs
@@ -346,7 +346,7 @@ The top-level CMake project produces:
 - `lindblad_tests` and `lindblad_process_tests` executables (always)
 - `bench_*` executables (when benchmarks are enabled)
 - `lindblad` Python extension module (when Python bindings are enabled; they
-  are unmaintained, and no CI leg or test builds them)
+  are unmaintained, and no CI leg builds them)
 
 Third-party dependencies are declared centrally in `CMakeLists.txt` and fetched at configure time.
 

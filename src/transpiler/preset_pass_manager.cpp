@@ -63,6 +63,7 @@
 // on which the subsequent SabreSwap must run with an identity layout — leave
 // initial_layout empty at those levels.
 
+#include "coupling_map_check.hpp"
 #include "lindblad/transpiler.hpp"
 
 #include <memory>
@@ -168,6 +169,7 @@ QuantumCircuit transpile(
     const std::vector<std::string>& basis_gates,
     int optimization_level
 ) {
+    detail::check_coupling_map(coupling_map, "transpile");
     auto dag = DAGCircuit::from_circuit(circuit);
     TranspilationContext ctx;
     ctx.coupling_map = coupling_map;

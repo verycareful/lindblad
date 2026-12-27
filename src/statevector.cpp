@@ -612,6 +612,14 @@ std::uint64_t StateSampler::scratch_bytes(std::size_t dim, std::size_t shots) no
     return bytes;
 }
 
+std::uint64_t StateSampler::run_bytes(int n_qubits, int shots) noexcept {
+    const std::uint64_t dim = pow2_saturating(n_qubits);
+    const std::uint64_t state = complex_bytes(dim);
+    if (shots <= 0) return state;
+    return saturating_add(state, scratch_bytes(static_cast<std::size_t>(dim),
+                                               static_cast<std::size_t>(shots)));
+}
+
 std::size_t StateSampler::draw(double u) const noexcept {
     const double target = u * total_;
     const double* prefix = prefix_.get();

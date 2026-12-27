@@ -154,7 +154,7 @@ Relevant tests live in:
 
 **Purpose:** Find hidden period s ∈ Z_d^n such that f(x+s) = f(x) for all x, using O(n) quantum queries.
 
-**d-ary generalization:** Extends Simon's algorithm from binary (d=2) to d-dimensional quantum systems. Requires d to be **prime** for Gaussian elimination over GF(d). When d=2, identical to standard Simon's algorithm.
+**d-ary generalization:** Extends Simon's algorithm from binary (d=2) to d-dimensional quantum systems. Works for any d ≥ 2, prime or composite. When d=2, identical to standard Simon's algorithm.
 
 **Promise:** f: Z_d^n → Z_d^n satisfies f(x) = f(y) ⟺ x − y ≡ 0 or s (mod d, componentwise).
 
@@ -169,7 +169,7 @@ Relevant tests live in:
 
 **Classical post-processing:** recover the hidden subgroup `H = {s : y·s ≡ 0 (mod d) for every measured y}` from ~n+extra_samples nonzero measurement vectors y, then report a nonzero generator.
 - **prime d** — Gaussian elimination over the field GF(d); the null space of the measurement matrix (mod d) is spanned by s.
-- **composite d** — Z_d is only a ring, so field elimination breaks. The kernel mod d is computed via the integer Smith Normal Form of the measurement matrix: for `U·E·V = D` diagonal, `s = V·t` solves `E·s ≡ 0 (mod d)` iff each pivot `t_i` is a multiple of `d/gcd(D_ii, d)` and free `t_i` range over Z_d. This is uniform across all moduli (it reproduces the field result for prime d) and needs no separate CRT recombination. Candidate generators are then verified against the oracle (`f(x) = f(x+s)`) to select a true period.
+- **composite d**: Z_d is only a ring, so field elimination breaks. The candidates in Z_d^n are searched for a nonzero s with y·s ≡ 0 (mod d) for every measured y that is also a true period of the oracle (`f(x) = f(x+s)`).
 
 **Quantum advantage:** O(n) quantum queries vs exponential classical queries.
 
@@ -179,6 +179,7 @@ Relevant tests live in:
 - `f` — `std::function<std::vector<int>(const std::vector<int>&)>` mapping n digits to n digits
 - `backend` (optional): `QuditBackend` — simulator to use (default `STATEVECTOR`). The opaque `f` overload does not support `CLIFFORD` (a black-box function has no Clifford decomposition); use the affine-oracle overload for the `CLIFFORD` backend.
 - `noise` (optional): `const QuditNoiseModel*` — noise model; only applied with `DENSITY_MATRIX` (default `nullptr`)
+- `mps_options` (optional): `const QuditMPSOptions&`, the bond cap and loss limit of the chains built with `MPS` (default: cap 64, warn past 1%). `Result::loss` carries what truncation discarded. See [Chain options](../api/qudit-simulators.md#chain-options-for-the-algorithms)
 
 **Structured (affine) oracle overload:** `QuditSimon::solve(const QuditAffineOracle& oracle, int d, ...)` accepts `f(x) = A·x + b (mod d)` (square `A`). Affine maps are Clifford-decomposable, so this overload additionally supports the `CLIFFORD` backend on prime d; all other backends run for any d. The hidden subgroup is `ker_{Z_d}(A)`; `b` does not affect the period.
 

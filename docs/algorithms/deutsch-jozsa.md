@@ -170,6 +170,7 @@ Relevant tests live in:
 - `f` — `std::function<int(const std::vector<int>&)>` mapping n digits to one digit in [0, d)
 - `backend` (optional): `QuditBackend` — simulator to use (default `STATEVECTOR`)
 - `noise` (optional): `const QuditNoiseModel*` — noise model; only applied with `DENSITY_MATRIX` (default `nullptr`)
+- `mps_options` (optional): `const QuditMPSOptions&`, the bond cap and loss limit of the chains built with `MPS` (default: cap 64, warn past 1%). `Result::loss` carries what truncation discarded. See [Chain options](../api/qudit-simulators.md#chain-options-for-the-algorithms)
 
 **How to Invoke:**
 ```cpp

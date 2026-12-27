@@ -150,6 +150,9 @@ std::vector<Field> fields() {
          },
          true, false, false},
         {"max_bond_dim", "5", [](Config& c) { c.mps_bond_dim = 5; }, false, false, true},
+        {"max_loss", "0.25", [](Config& c) { c.max_loss = 0.25; }, false, false, true},
+        {"loss_response", "\"Throw\"",
+         [](Config& c) { c.loss_response = LossResponse::Throw; }, false, false, true},
     };
 }
 
@@ -166,15 +169,17 @@ const std::vector<Target> kTargets = {{Type::STATEVECTOR, "statevector", &Field:
 
 TEST(V11321BackendOptions, EveryFieldReachesTheSimulatorsThatHaveIt) {
     // A field added to Config stops this from compiling until it is listed.
-    const auto [simulator, threads, grain, placement, settling, costs, memory, shots, shot_memory,
+    const auto [simulator, selection, threads, grain, placement, settling, costs, memory, shots,
+                shot_memory,
                 cached, counting, fraction, prefix, fuses, threshold, widest, fusion, calibration,
-                bond, limit] = Config{};
-    constexpr std::size_t kFieldsBesideTheSimulator = 19;
+                bond, loss, response, limit] = Config{};
+    constexpr std::size_t kFieldsBesideTheSelection = 21;
     const std::vector<Field> all = fields();
-    ASSERT_EQ(all.size(), kFieldsBesideTheSimulator);
-    (void)std::tie(simulator, threads, grain, placement, settling, costs, memory, shots, shot_memory);
+    ASSERT_EQ(all.size(), kFieldsBesideTheSelection);
+    (void)std::tie(simulator, selection, threads, grain, placement, settling, costs, memory, shots,
+                   shot_memory);
     (void)std::tie(cached, counting, fraction, prefix, fuses, threshold, widest, fusion, calibration,
-                   bond, limit);
+                   bond, loss, response, limit);
 
     for (const Target& target : kTargets) {
         SCOPED_TRACE(target.name);
