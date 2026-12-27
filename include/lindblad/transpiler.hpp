@@ -35,6 +35,8 @@ public:
     bool is_connected(int q1, int q2) const;
     std::vector<int> shortest_path(int q1, int q2) const;
     std::vector<std::vector<int>> distance_matrix() const;
+    // True when every qubit can be reached from every other, an edge joining its
+    // two qubits whichever way it is listed. True for a map of 0 or 1 qubits.
     bool is_connected_graph() const;
 
     static CouplingMap linear(int n);

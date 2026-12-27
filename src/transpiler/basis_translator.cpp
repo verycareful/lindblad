@@ -23,6 +23,23 @@ namespace lindblad {
 // CouplingMap
 // =============================================================================
 
+namespace {
+
+// The neighbours of every physical qubit. An edge joins its two qubits
+// whichever way it is listed.
+//
+// map = coupling map whose edges are read
+std::vector<std::vector<int>> undirected_adjacency(const CouplingMap& map) {
+    std::vector<std::vector<int>> adj(map.n_physical_qubits);
+    for (const auto& [a, b] : map.edges) {
+        adj[a].push_back(b);
+        adj[b].push_back(a);
+    }
+    return adj;
+}
+
+}  // namespace
+
 bool CouplingMap::is_connected(int q1, int q2) const {
     for (const auto& [a, b] : edges) {
         if ((a == q1 && b == q2) || (a == q2 && b == q1)) return true;
@@ -78,11 +95,7 @@ std::vector<std::vector<int>> CouplingMap::distance_matrix() const {
     // BFS from each source: O(V·(V+E)) beats Floyd-Warshall's
     // O(V^3) for the sparse device graphs this is used on (e.g. a 127-qubit
     // heavy-hex has ~144 edges, not ~8000). Build the adjacency list once.
-    std::vector<std::vector<int>> adj(n);
-    for (const auto& [a, b] : edges) {
-        adj[a].push_back(b);
-        adj[b].push_back(a);
-    }
+    const auto adj = undirected_adjacency(*this);
 
     std::queue<int> bfs;
     for (int src = 0; src < n; ++src) {
@@ -106,8 +119,26 @@ std::vector<std::vector<int>> CouplingMap::distance_matrix() const {
 
 bool CouplingMap::is_connected_graph() const {
     if (n_physical_qubits <= 1) return true;
-    auto path = shortest_path(0, n_physical_qubits - 1);
-    return !path.empty();
+
+    // The graph is connected exactly when a BFS from qubit 0 reaches every
+    // qubit. A path to any one qubit says nothing about the others.
+    const auto adj = undirected_adjacency(*this);
+    std::vector<bool> visited(n_physical_qubits, false);
+    std::queue<int> bfs;
+    visited[0] = true;
+    bfs.push(0);
+    int n_reached = 1;
+    while (!bfs.empty()) {
+        const int u = bfs.front();
+        bfs.pop();
+        for (int v : adj[u]) {
+            if (visited[v]) continue;
+            visited[v] = true;
+            ++n_reached;
+            bfs.push(v);
+        }
+    }
+    return n_reached == n_physical_qubits;
 }
 
 CouplingMap CouplingMap::linear(int n) {
