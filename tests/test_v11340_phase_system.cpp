@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "lindblad/constants.hpp"
-#include "quantum_info/phase_system.hpp"
+#include "../src/quantum_info/phase_system.hpp"
 #include "v11331_helpers.hpp"
 
 #include <cmath>

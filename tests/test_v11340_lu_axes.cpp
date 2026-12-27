@@ -11,7 +11,7 @@
 
 #include <gtest/gtest.h>
 
-#include "quantum_info/lu_axes.hpp"
+#include "../src/quantum_info/lu_axes.hpp"
 #include "v11331_helpers.hpp"
 #include "v11340_helpers.hpp"
 
