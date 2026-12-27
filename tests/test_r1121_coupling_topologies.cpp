@@ -154,6 +154,21 @@ TEST(R1121Coupling, EdgelessMapIsDisconnectedAndUnreachable) {
     EXPECT_TRUE(edgeless.shortest_path(0, 2).empty()) << "unreachable -> empty path";
 }
 
+TEST(R1121Coupling, AMapIsConnectedOnlyWhenEveryQubitIsReached) {
+    CouplingMap isolated(3);
+    isolated.edges = {{0, 2}};  // qubit 1 has no neighbour
+    EXPECT_FALSE(isolated.is_connected_graph());
+
+    CouplingMap two_parts(5);
+    two_parts.edges = {{0, 4}, {1, 2}, {2, 3}};  // every qubit has a neighbour
+    EXPECT_FALSE(two_parts.is_connected_graph());
+
+    // One direction per edge is enough, whichever way each is listed.
+    CouplingMap one_way(4);
+    one_way.edges = {{1, 0}, {1, 3}, {2, 3}};
+    EXPECT_TRUE(one_way.is_connected_graph());
+}
+
 TEST(R1121Coupling, DefaultMapHasNoPhysicalQubits) {
     CouplingMap unconstrained;  // n = 0 sentinel
     EXPECT_EQ(unconstrained.n_physical_qubits, 0);
