@@ -12,6 +12,7 @@
 #include "lindblad/simulators/statevector_sim.hpp"
 #include "lindblad/qudit/qudit_backend.hpp"
 #include "lindblad/qudit/qudit_density_matrix.hpp"
+#include "lindblad/detail/qudit_mps_run.hpp"
 #include "lindblad/qudit/qudit_mps.hpp"
 #include "lindblad/qudit/qudit_clifford.hpp"
 #include "lindblad/qudit/qudit_noise_model.hpp"
@@ -58,8 +59,10 @@ QuditDeutschJozsa::Result QuditDeutschJozsa::solve(
     const std::function<int(const std::vector<int>&)>& f,
     uint64_t seed,
     QuditBackend backend,
-    const QuditNoiseModel* noise)
+    const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditDeutschJozsa::solve", mps_options);
     if (d < 2)
         throw std::invalid_argument("QuditDeutschJozsa::solve: d must be >= 2");
     if (n < 1)
@@ -100,7 +103,7 @@ QuditDeutschJozsa::Result QuditDeutschJozsa::solve(
 
     // ── MPS path ─────────────────────────────────────────────────────────────
     if (backend == QuditBackend::MPS) {
-        QuditMPS mps(n + 1, d);
+        QuditMPS mps = mps_run.chain(n + 1, d);
         mps.apply_1qudit(n, Xm);
         mps.apply_1qudit(n, Fd);
         for (int i = 0; i < n; ++i) mps.apply_1qudit(i, Fd);
@@ -112,11 +115,13 @@ QuditDeutschJozsa::Result QuditDeutschJozsa::solve(
                 return f(digits);
             });
         for (int i = 0; i < n; ++i) mps.apply_1qudit(i, Fdi);
+        mps_run.record(mps);
+        const double loss = mps_run.finish();
         const auto outcome = mps.measure(seed);
         for (int i = 0; i < n; ++i)
             if (outcome[static_cast<size_t>(i)] != 0)
-                return {Verdict::BALANCED, d, n};
-        return {Verdict::CONSTANT, d, n};
+                return {Verdict::BALANCED, d, n, loss};
+        return {Verdict::CONSTANT, d, n, loss};
     }
 
     // ── STATEVECTOR path (default) ───────────────────────────────────────────
@@ -188,8 +193,10 @@ QuditDeutschJozsa::Result QuditDeutschJozsa::solve(
     const QuditAffineOracle& oracle, int d,
     uint64_t seed,
     QuditBackend backend,
-    const QuditNoiseModel* noise)
+    const QuditNoiseModel* noise,
+    const QuditMPSOptions& mps_options)
 {
+    detail::QuditMpsRun mps_run("QuditDeutschJozsa::solve", mps_options);
     if (d < 2)
         throw std::invalid_argument("QuditDeutschJozsa::solve: d must be >= 2");
     if (oracle.num_outputs() != 1)
@@ -249,7 +256,7 @@ QuditDeutschJozsa::Result QuditDeutschJozsa::solve(
     auto f = [&oracle, d](const std::vector<int>& x) -> int {
         return oracle.eval(x, d)[0];
     };
-    return solve(n, d, f, seed, backend, noise);
+    return solve(n, d, f, seed, backend, noise, mps_options);
 }
 
 } // namespace algorithms

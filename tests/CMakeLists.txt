@@ -257,6 +257,8 @@ set(LINDBLAD_TEST_SOURCES
     test_v11331_linalg_sweeps.cpp
     test_v11331_existing.cpp
     test_v11331_density_matrix.cpp
+    test_v11332_mps_loss.cpp
+    test_v11332_qudit_mps_loss.cpp
     v11321_helpers.cpp
 )
 
@@ -364,6 +366,14 @@ target_include_directories(lindblad_process_tests
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+# The threads of a coverage build share its execution counters, and contend for
+# them so hard that one thread can beat every team by far. The sweep then leaves
+# one team at every width and the settling tests nothing to settle. They skip
+# there and fail in every other build.
+if(LINDBLAD_BUILD_COVERAGE)
+    target_compile_definitions(lindblad_process_tests PRIVATE LINDBLAD_TEST_COVERAGE_BUILD=1)
+endif()
+
 add_test(NAME lindblad_process COMMAND lindblad_process_tests)
 add_test(NAME lindblad_process_passive
          COMMAND lindblad_process_tests "--gtest_filter=V11321Passive*")
@@ -383,8 +393,8 @@ set_property(TEST lindblad_process_bound PROPERTY
 
 # R.1.12.1 Batch 5 : Python bindings test. Registered ONLY when the pybind
 # module is built (LINDBLAD_BUILD_PYTHON=ON); otherwise it is not added, so the
-# default C++-only build is unaffected. The test file itself also skips every
-# case when the module cannot be imported.
+# default C++-only build is unaffected. The test file never skips: a module that
+# cannot be imported fails the test.
 if(LINDBLAD_BUILD_PYTHON)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)

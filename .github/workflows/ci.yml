@@ -281,6 +281,7 @@ jobs:
         run: cmake --build build-cov --parallel -- -k 0
 
       - name: Test
+        id: test
         # As in build-test: saved failed runs go to the runner's temporary
         # directory.
         env:
@@ -295,7 +296,13 @@ jobs:
       # The filters keep the report to shipped code. Without them the number is
       # diluted by the test tree itself and by everything FetchContent pulls
       # into build-cov/_deps.
+      #
+      # Runs after a failed test too: the job stays red, and the report still
+      # says what the suite covered. Not after a failed build, which leaves
+      # nothing to report.
       - name: Report
+        id: report
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
         run: |
           gcovr -r . build-cov \
             --gcov-executable gcov-13 \
@@ -308,6 +315,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Upload coverage report
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
         uses: actions/upload-artifact@v5
         with:
           name: coverage-report

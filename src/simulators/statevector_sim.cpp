@@ -1929,11 +1929,8 @@ StatevectorSimulator::Result StatevectorSimulator::run(
         // judged on its own when the path is chosen, and skipped when the
         // working state and the snapshot together would not fit.
         const std::uint64_t dim_bound = detail::pow2_saturating(circuit_in.n_qubits);
-        const std::uint64_t footprint = detail::saturating_add(
-            detail::complex_bytes(dim_bound),
-            shots > 0 ? detail::StateSampler::scratch_bytes(static_cast<std::size_t>(dim_bound),
-                                                           static_cast<std::size_t>(shots))
-                      : 0);
+        const std::uint64_t footprint =
+            detail::StateSampler::run_bytes(circuit_in.n_qubits, shots);
         const std::uint64_t cap_bytes = detail::require_memory_budget(
             footprint, options.max_memory_mb, "StatevectorSimulator::run");
         // Everything the instructions decide on their own, operand indices

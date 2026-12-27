@@ -197,6 +197,7 @@ struct Result {
     std::vector<int> secret;  // recovered s, each element in {0..d-1}
     int d;                    // qudit dimension used
     int n;                    // number of query qudits
+    double loss = 0.0;        // largest share of the state an MPS chain discarded
 };
 ```
 
@@ -209,11 +210,19 @@ static Result solve(
     const std::vector<int>& secret,
     int d,
     int shots = 1,
-    uint64_t seed = 0
+    uint64_t seed = 0,
+    QuditBackend backend = QuditBackend::STATEVECTOR,
+    const QuditNoiseModel* noise = nullptr,
+    const QuditMPSOptions& mps_options = {}
 );
 ```
 
-Behavior (verified against `src/algorithms/qudit_bv.cpp`):
+- `backend`: the simulator; `noise` is applied on `DENSITY_MATRIX` only
+- `mps_options`: bond cap and loss limit of the chains built on
+  `QuditBackend::MPS`. By default a call that discards more than 1% of the state
+  warns; see [Chain options](qudit-simulators.md#chain-options-for-the-algorithms)
+
+Behavior on the default `STATEVECTOR` backend (`src/algorithms/bernstein_vazirani.cpp`):
 
 - Validates inputs (`d >= 2`, `secret` non-empty, all `secret[i]` in `[0, d)`)
 - Constructs a `QuditStatevector` of `(n + 1)` qudits and dimension `d`
@@ -246,6 +255,8 @@ Returns the d²×d² CADD gate matrix for secret component `s_i`. Equivalent to
 - `secret`: recovered `s ∈ Z_d^n`, length n
 - `d`: qudit dimension used
 - `n`: number of query qudits
+- `loss`: the largest share of the state any chain of an MPS call discarded, as
+  estimated; 0 on the other backends
 
 ### Exceptions
 
@@ -253,6 +264,9 @@ Returns the d²×d² CADD gate matrix for secret component `s_i`. Equivalent to
 - `d < 2`
 - `secret` is empty
 - any `secret[i]` is outside `[0, d)`
+- `backend` is `CLIFFORD` and `d` is not prime
+
+It also throws `InvalidArgument` (a `std::invalid_argument`) if `mps_options` holds a bond cap below 1 or a `max_loss` outside $[0, 1]$, on every backend, and `RuntimeFailure` under `LossResponse::Throw` when a chain passes the limit.
 
 ## Related Pages
 

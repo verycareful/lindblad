@@ -72,6 +72,12 @@ public:
     // charges this against its memory cap before the first gate.
     static std::uint64_t scratch_bytes(std::size_t dim, std::size_t shots) noexcept;
 
+    // What a statevector run needs before its first gate: the state of
+    // `n_qubits` qubits and, when it samples `shots` > 0, scratch_bytes.
+    // StatevectorSimulator::run refuses a run over its memory cap by this
+    // figure, and LocalBackend chooses by it.
+    static std::uint64_t run_bytes(int n_qubits, int shots) noexcept;
+
     double total() const noexcept { return total_; }
     std::size_t dim() const noexcept { return dim_; }
 

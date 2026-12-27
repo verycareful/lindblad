@@ -201,6 +201,7 @@ std::string option_value(SvdRejection value) { return json_escape(to_string(valu
 std::string option_value(SvdReport value) { return json_escape(to_string(value)); }
 std::string option_value(CanonicalForm value) { return json_escape(to_string(value)); }
 std::string option_value(UncheckedGates value) { return json_escape(to_string(value)); }
+std::string option_value(LossResponse value) { return json_escape(to_string(value)); }
 
 // =============================================================================
 // FailureCollector
