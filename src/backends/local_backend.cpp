@@ -9,8 +9,11 @@
 
 #include "lindblad/backends/local_backend.hpp"
 #include "lindblad/detail/shot_loop.hpp"
+#include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/sv_sampler.hpp"
 #include "lindblad/detail/thread_cap.hpp"
+#include "lindblad/detail/validate.hpp"
 #include "lindblad/simulators/clifford_sim.hpp"
 #include "lindblad/simulators/mps_sim.hpp"
 
@@ -47,6 +50,32 @@ void take_result(BackendResult& out, SimulatorResult&& from) {
     out.execution = std::move(from.execution);
 }
 
+// Whether the statevector simulator would accept the run: the two limits it
+// refuses a register by, its qubit limit and its memory cap.
+bool statevector_fits(const QuantumCircuit& circuit, int shots,
+                      const LocalBackend::Config& config) {
+    return circuit.n_qubits <= max_statevector_qubits(config.qubit_limit) &&
+           detail::StateSampler::run_bytes(circuit.n_qubits, shots) <=
+               detail::resolve_memory_cap_bytes(config.max_memory_mb);
+}
+
+// The simulator AUTO gives a run.
+LocalBackend::SimType select_simulator(const QuantumCircuit& circuit, int shots,
+                                       const NoiseModel& noise_model,
+                                       const LocalBackend::Config& config) {
+    using SimType = LocalBackend::SimType;
+    if (!noise_model.is_ideal()) return SimType::DENSITY_MATRIX;
+    if (CliffordSimulator::is_clifford(circuit)) return SimType::CLIFFORD;
+    switch (config.auto_select) {
+        case LocalBackend::AutoSelect::ExactFirst:
+            return statevector_fits(circuit, shots, config) ? SimType::STATEVECTOR
+                                                            : SimType::MPS;
+    }
+    detail::raise<InvalidArgument>("LocalBackend::run",
+        "Config::auto_select holds " + std::to_string(static_cast<int>(config.auto_select)) +
+            ", which is not one of the LocalBackend::AutoSelect values");
+}
+
 }  // namespace
 
 BackendResult LocalBackend::run(
@@ -70,19 +99,12 @@ BackendResult LocalBackend::run(
                           "Config::max_parallel_shots must be >= 0 (0 = automatic, 1 = "
                           "serial), got " + std::to_string(config.max_parallel_shots));
     detail::check_shot_counting("LocalBackend::run", config.shot_counting_distinct_fraction);
-    // Auto-select simulator
-    SimType sim_type = config.simulator;
-    if (sim_type == SimType::AUTO) {
-        if (!noise_model.is_ideal()) {
-            sim_type = SimType::DENSITY_MATRIX;
-        } else if (CliffordSimulator::is_clifford(circuit)) {
-            sim_type = SimType::CLIFFORD;
-        } else if (circuit.n_qubits > 20) {
-            sim_type = SimType::MPS;
-        } else {
-            sim_type = SimType::STATEVECTOR;
-        }
-    }
+    detail::check_max_loss("LocalBackend::run", config.max_loss);
+    const SimType sim_type =
+        config.simulator == SimType::AUTO
+            ? select_simulator(circuit, shots, noise_model, config)
+            : config.simulator;
+    result.simulator = sim_type;
 
     switch (sim_type) {
         case SimType::STATEVECTOR: {
@@ -118,7 +140,14 @@ BackendResult LocalBackend::run(
             MPSSimulator sim;
             set_shared_options(sim.options, config);
             sim.options.qubit_limit = config.qubit_limit;
-            take_result(result, sim.run(circuit, config.mps_bond_dim, shots, seed));
+            sim.options.max_loss = config.max_loss;
+            sim.options.loss_response = config.loss_response;
+            auto run = sim.run(circuit, config.mps_bond_dim, shots, seed);
+            result.loss = run.loss;
+            result.shots_over_max_loss = run.shots_over_max_loss;
+            result.fidelity_estimate = run.final_state.fidelity_estimate();
+            result.fidelity_lower_bound = run.final_state.fidelity_lower_bound();
+            take_result(result, std::move(run));
             break;
         }
         default:

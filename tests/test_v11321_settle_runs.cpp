@@ -153,6 +153,16 @@ std::string name_of(S status) {
     return "?";
 }
 
+// Whether a sweep that leaves one team at every width is expected here: in a
+// coverage build the threads contend for the shared execution counters, and one
+// thread can beat every team. In any other build it means that the sweep or its
+// shortlist is broken.
+#ifdef LINDBLAD_TEST_COVERAGE_BUILD
+constexpr bool kOneTeamIsExpected = true;
+#else
+constexpr bool kOneTeamIsExpected = false;
+#endif
+
 #define EXPECT_STATUS(got, want) EXPECT_EQ(name_of(got), name_of(want))
 
 }  // namespace
@@ -163,6 +173,8 @@ protected:
     void SetUp() override {
         if (openmp_threads() < 2) GTEST_SKIP() << "one thread leaves no team to settle";
         width_ = width_to_settle<Sim>();
+        if (kOneTeamIsExpected && width_ == 0)
+            GTEST_SKIP() << "a coverage build, and the sweep left one team at every width";
         ASSERT_GT(width_, 0) << "the sweep left one team at every width";
     }
     int width_ = 0;
@@ -320,6 +332,8 @@ TYPED_TEST(V11321SettleRuns, AnotherStructureStartsAgain) {
 TEST(V11321SettleRunsNoise, TheChannelsPlacesArePartOfADensityMatrixCircuit) {
     if (openmp_threads() < 2) GTEST_SKIP() << "one thread leaves no team to settle";
     const int n = width_to_settle<Dm>();
+    if (kOneTeamIsExpected && n == 0)
+        GTEST_SKIP() << "a coverage build, and the sweep left one team at every width";
     ASSERT_GT(n, 0);
     constexpr int kShots = 106;
     const QuantumCircuit qc = measured_at_the_end(n);

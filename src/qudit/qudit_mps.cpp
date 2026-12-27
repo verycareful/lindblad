@@ -9,10 +9,13 @@
 
 #include "lindblad/qudit/qudit_mps.hpp"
 
+#include "lindblad/detail/report.hpp"
 #include "lindblad/detail/validate.hpp"
 #include "lindblad/detail/born_draw.hpp"
 #include "lindblad/detail/validate_physical.hpp"
 #include "lindblad/detail/eigen_backend.hpp"
+#include "lindblad/errors.hpp"
+#include "lindblad/validation.hpp"
 
 #include <Eigen/Core>
 
@@ -208,13 +211,44 @@ QuditMPS::QuditMPS(int n_qudits_, int d_, int max_bond_dim_, double svd_cutoff_)
 }
 
 QuditMPS::QuditMPS(const QuditStatevector& sv,
-                   int max_bond_dim_, double svd_cutoff_)
+                   int max_bond_dim_, double svd_cutoff_,
+                   double max_loss_, LossResponse loss_response_)
     : n_qudits(sv.n_qudits), d(sv.d),
-      max_bond_dim(max_bond_dim_), svd_cutoff(svd_cutoff_)
+      max_bond_dim(max_bond_dim_), svd_cutoff(svd_cutoff_),
+      max_loss(max_loss_), loss_response(loss_response_)
 {
     if (max_bond_dim_ < 1)
         throw std::invalid_argument("QuditMPS: max_bond_dim must be >= 1");
+    detail::check_max_loss("QuditMPS", max_loss);
     rebuild_from(sv);
+    enforce_max_loss("QuditMPS");
+}
+
+// =============================================================================
+// enforce_max_loss - the limit on what truncation may discard
+// =============================================================================
+
+void QuditMPS::enforce_max_loss(const char* ctx) {
+    if (loss_response == LossResponse::Ignore) return;
+    const double loss = fidelity.discarded_share();
+    if (loss <= max_loss) return;
+
+    const std::string figures =
+        "an estimated " + detail::double_text(loss, 3) +
+        " of the state, over max_loss = " + detail::double_text(max_loss, 3);
+    const std::string remedy =
+        "; raise max_bond_dim to lose less, or max_loss to accept more";
+    if (loss_response == LossResponse::Throw) {
+        detail::raise<RuntimeFailure>(
+            ctx, "truncation has discarded " + figures + remedy);
+    }
+    // The loss changes with every split, so a warning per operation would never
+    // repeat a message and none would be collapsed.
+    if (max_loss <= reported_limit) return;
+    reported_limit = max_loss;
+    emit_warning(std::string(ctx) + ": truncation has discarded " + figures +
+                 ", so the chain is approximate; discarded_share() follows it from here" +
+                 remedy);
 }
 
 void QuditMPS::rebuild_from(const QuditStatevector& sv) {
@@ -387,6 +421,7 @@ void QuditMPS::set_tensors(std::vector<MPSSiteTensor> sites) {
     span_lo = 0;
     span_hi = n_qudits - 1;
     fidelity.reset();
+    reported_limit = NO_LOSS_REPORTED;
 }
 
 void QuditMPS::canonicalize(int site) {
@@ -807,11 +842,13 @@ void QuditMPS::apply_2qudit_adjacent(int q, const std::vector<Complex128>& U_in,
     const std::vector<Complex128>& U = detail::check_unitary_fixing(
         U_in, d2, validation, "QuditMPS::apply_2qudit_adjacent", U_fixed);
 
+    detail::check_max_loss("QuditMPS::apply_2qudit_adjacent", max_loss);
     gate_adjacent(q, U, Absorb::Right);
     // The split restores the gauge whatever U was; the fidelity bound does
     // not survive a gate that is not unitary.
     if (!detail::gate_keeps_unitarity(U.data(), d2, validation, unchecked_gates))
         fidelity.invalidate();
+    enforce_max_loss("QuditMPS::apply_2qudit_adjacent");
 }
 
 void QuditMPS::gate_adjacent(int q, const std::vector<Complex128>& U,
@@ -901,10 +938,12 @@ void QuditMPS::apply_2qudit(int q0, int q1, const std::vector<Complex128>& U_in,
     const std::vector<Complex128>& U = detail::check_unitary_fixing(
         U_in, d2, validation, "QuditMPS::apply_2qudit", U_fixed);
 
+    detail::check_max_loss("QuditMPS::apply_2qudit", max_loss);
     gate_pair(q0, q1, U);
     // As apply_2qudit_adjacent: only the fidelity bound needs telling.
     if (!detail::gate_keeps_unitarity(U.data(), d2, validation, unchecked_gates))
         fidelity.invalidate();
+    enforce_max_loss("QuditMPS::apply_2qudit");
 }
 
 void QuditMPS::gate_pair(int q0, int q1, const std::vector<Complex128>& U) {
@@ -968,14 +1007,17 @@ void QuditMPS::gate_pair(int q0, int q1, const std::vector<Complex128>& U) {
 void QuditMPS::apply_phase_oracle(
     const std::function<Complex128(const std::vector<int>&)>& phase_fn)
 {
+    detail::check_max_loss("QuditMPS::apply_phase_oracle", max_loss);
     auto sv = to_statevector();
     sv.apply_phase_oracle(phase_fn);
     rebuild_from(sv);
+    enforce_max_loss("QuditMPS::apply_phase_oracle");
 }
 
 void QuditMPS::apply_function_oracle(int n_query, int n_output,
                                      const std::function<int(int)>& f)
 {
+    detail::check_max_loss("QuditMPS::apply_function_oracle", max_loss);
     auto sv = to_statevector();
     const int d_local = d;
     // Wrap the int->int oracle into the vector<int>->vector<int> signature
@@ -997,6 +1039,7 @@ void QuditMPS::apply_function_oracle(int n_query, int n_output,
     };
     sv.apply_function_oracle(n_query, n_output, f_digits);
     rebuild_from(sv);
+    enforce_max_loss("QuditMPS::apply_function_oracle");
 }
 
 // =============================================================================
@@ -1108,6 +1151,7 @@ int QuditMPS::measure_qudit(int q, std::mt19937_64& rng) {
 // =============================================================================
 
 void QuditMPS::left_canonicalize() {
+    detail::check_max_loss("QuditMPS::left_canonicalize", max_loss);
     // From site 0, every split below has only isometries to its left and
     // right-orthonormal sites to its right: canonical gauge throughout.
     focus(0, 0);
@@ -1165,9 +1209,11 @@ void QuditMPS::left_canonicalize() {
         tensors_[static_cast<size_t>(q + 1)] = std::move(Tq1_new);
         span_lo = span_hi = q + 1;
     }
+    enforce_max_loss("QuditMPS::left_canonicalize");
 }
 
 void QuditMPS::right_canonicalize() {
+    detail::check_max_loss("QuditMPS::right_canonicalize", max_loss);
     // The mirror image: from the last site, every split has right-orthonormal
     // sites to its right and left-orthonormal ones to its left.
     focus(n_qudits - 1, n_qudits - 1);
@@ -1225,6 +1271,7 @@ void QuditMPS::right_canonicalize() {
         tensors_[static_cast<size_t>(q - 1)] = std::move(Tqm1_new);
         span_lo = span_hi = q - 1;
     }
+    enforce_max_loss("QuditMPS::right_canonicalize");
 }
 
 } // namespace lindblad
