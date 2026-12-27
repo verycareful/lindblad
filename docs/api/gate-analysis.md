@@ -3,9 +3,9 @@
 What a gate does, read from its matrix: how entangling a two-qubit gate is and how
 to build it from one-qubit gates and an interaction, how a gate on any number of
 qubits moves the Pauli strings, the state that holds it, its Schmidt decomposition
-across a split of the qubits, how much it entangles, and random gates to try things on. The analysis is
-computed under strict floating point, and each function states the error it can
-carry.
+across a split of the qubits, how much it entangles, its concurrence canonical
+decomposition, and random gates to try things on. The analysis is computed under strict
+floating point, and each function states the error it can carry.
 
 ## Header
 
@@ -114,6 +114,39 @@ which is 1 for a unitary. CX has two coefficients of $1/\sqrt{2}$ and SWAP four 
 The phases of `A[k]` and `B[k]` are not unique, only their product is. For a repeated
 coefficient, neither are the factors.
 
+### `ConcurrenceCanonical`
+
+$$
+U = e^{i\varphi} \, K_1 \, E \, \mathrm{diag}(e^{i\theta_j}) \, E^\dagger \, K_2
+$$
+
+- `phase`: $\varphi = \arg(\det U) / 2^n$
+- `K1`, `K2`: unitaries of determinant 1 with $K^T S K = S$, where
+  $S = (-iY)^{\otimes n}$ is the spin flip. `K2` acts first
+- `E`: the entangler basis, the same for every gate on n qubits
+- `angles`: the $2^n$ angles $\theta_j$, which add up to a multiple of 2π
+
+The matrices with $K^T S K = S$ are those that leave the concurrence
+$|\langle\psi^*|S|\psi\rangle|$ of a pure state alone. A local gate is one of them when
+the gate on each qubit has determinant 1. On two qubits there are no others, so `K1` and
+`K2` are the local gates of the KAK decomposition in another form. On more qubits there
+are, and `K1` and `K2` can entangle.
+
+With $\bar x$ the complement of the bits of x, s = -1 when x has an odd number of ones
+and 1 otherwise, and x from 0 to $2^{n-1} - 1$, the columns of `E` are
+
+| n | column 2x | column 2x + 1 |
+|---|---|---|
+| even | $(\vert x\rangle + s\vert \bar x\rangle)/\sqrt 2$ | $i(\vert x\rangle - s\vert \bar x\rangle)/\sqrt 2$ |
+| odd | $\vert x\rangle$ | $s\vert \bar x\rangle$ |
+
+In this basis `K1` and `K2` are real orthogonal for an even n and symplectic for an odd
+one. For an odd n the angles come in equal pairs, 2x with 2x + 1.
+
+`angles` holds half of each angle of `concurrence_spectrum`, in the same order. Where
+those halves add up to an odd multiple of π, the last one is lower by π. `K1` and `K2`
+are not unique: another choice can give the same gate.
+
 ## Options
 
 ### `KakOptions`
@@ -158,6 +191,22 @@ The result of `pauli_transfer_matrix` has the same bits on any number of threads
 - `validation`: as above
 - `qubit_limit` (default `QubitLimit::Enforce`): up to 6 qubits, or up to 8 with
   `QubitLimit::Lift`
+
+### `CanonicalOptions`
+
+- `validation`: as above
+- `qubit_limit` (default `QubitLimit::Enforce`): up to 6 qubits, or up to 8 with
+  `QubitLimit::Lift`
+- `boundary_atol` (default `DEFAULT_PHYSICAL_ATOL`, 1e-12): how far above -π, in
+  radians, an angle still counts as -π
+
+An angle that counts as -π is raised by 2π. This holds for $\arg(\det U)$ and for each
+angle of the spectrum, so either can exceed π by at most `boundary_atol`. The determinant
+of CCZ is -1, so without a tolerance rounding would decide between a phase of π/8 and one
+of -π/8, and the two give different spectra. With 0 only -π itself is raised.
+
+Raise it for a gate that is less accurate than 1e-12, together with `validation.atol`. An
+error in the entries can move $\arg(\det U)$ by $2^n$ times as much.
 
 ### `SchmidtOptions`
 
@@ -251,6 +300,43 @@ entangles nothing can return a value of that size, of either sign. The time grow
 The same for one split. The mean over all splits does not tell which one entangles: a CX
 on qubits 0 and 1 of three has 4/9 for `{0}` and 0 for `{2}`.
 
+### `concurrence_canonical_decomposition(op, options = {})`
+
+- `op`: an `Operator` on 2 to 6 qubits, or to 8 with `QubitLimit::Lift`
+- `options`: `CanonicalOptions`
+
+Returns the `ConcurrenceCanonical`, the counterpart of the KAK decomposition on any number
+of qubits. Before it is returned, the product is compared with `op`, and
+$K^T S K$ with S for both factors. The method is that of Bullock and Brennen
+([J. Math. Phys. 45, 2447](https://arxiv.org/abs/quant-ph/0309104)) for an even number of
+qubits, and of Bullock, Brennen and O'Leary
+([J. Math. Phys. 46, 062104](https://arxiv.org/abs/quant-ph/0402051)) for an odd one.
+
+It takes milliseconds at 6 qubits and about a second at 8.
+
+### `concurrence_spectrum(op, options = {})`
+
+- `op`, `options`: as above
+
+The $2^n$ angles $2\theta_j$ of the diagonal part squared, ascending, in (-π, π] but for
+`boundary_atol`. They are the angles of the eigenvalues of $S^\dagger V S V^T$ with
+$V = e^{-i\varphi} U$. For an odd n each occurs twice. The tests hold each one to
+$64 \cdot 2^n$ ε for a gate that is unitary to rounding.
+
+One-qubit gates of determinant 1 before and after leave the spectrum alone. A global phase
+can move the choice among the $2^n$ roots of the determinant, and then the whole spectrum
+turns by a multiple of $4\pi/2^n$. To compare two gates, try every such turn:
+
+- the spectra differ at every turn: the gates are not locally equivalent
+- the spectra agree at one: on two qubits the gates are locally equivalent. On more they
+  need not be
+
+| Gate | Spectrum |
+|---|---|
+| a local gate, each factor of determinant 1 | 0, each time |
+| CX | -π/2 twice, π/2 twice |
+| CCZ | -π/4 six times, 3π/4 twice |
+
 ### `random_unitary(n_qubits, seed = 0)`
 
 - `n_qubits`: at least 1
@@ -296,6 +382,8 @@ bit.
 - `makhlin_invariants`: the determinant is zero, or too small or too large to divide by
 - `pauli_transfer_matrix`: the entries are so large that their products could overflow
 - `entangling_power`: the products of the entries overflow
+- `concurrence_canonical_decomposition` and `concurrence_spectrum`: no decomposition
+  rebuilds the matrix
 - `operator_schmidt`: the factorisation failed and could not be repaired, or was not
   allowed to be
 
@@ -337,6 +425,14 @@ int main() {
     const OperatorSchmidt d = QuantumInfo::operator_schmidt(cx, {0});
     std::cout << d.s[0] << " " << d.s[1] << "\n";          // 0.707107 0.707107
     std::cout << QuantumInfo::entangling_power(cx) << "\n";  // 0.444444
+
+    // The angles of CCZ, in units of pi.
+    QuantumCircuit three(3);
+    three.ccz(0, 1, 2);
+    const Operator ccz = Operator::from_circuit(three);
+    for (const double angle : QuantumInfo::concurrence_spectrum(ccz))
+        std::cout << angle / PI << " ";  // -0.25 six times, 0.75 twice
+    std::cout << "\n";
 }
 ```
 

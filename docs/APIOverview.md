@@ -244,6 +244,8 @@ Functions in `lindblad::QuantumInfo`:
 - `choi_state`: a gate on n qubits as a state on 2n
 - `operator_schmidt`: a matrix as a sum of products across a split of its qubits
 - `entangling_power`: how much a gate entangles product states, on average
+- `concurrence_canonical_decomposition` and `concurrence_spectrum`: the counterpart of the
+  KAK decomposition on any number of qubits
 - `random_unitary` and `random_local_unitary`: Haar draws, seeded
 
 Deep dive: [docs/api/gate-analysis.md](api/gate-analysis.md)
