@@ -299,9 +299,6 @@ struct Options {
     std::size_t shot_team_min_cached_states = 0;  // 0 = default (8)
     ShotCounting shot_counting = ShotCounting::Auto;
     double shot_counting_distinct_fraction = 0;  // 0 = default (0.5)
-    int precision = 64;            // 32 or 64 bit (not yet used)
-    bool zero_threshold = true;
-    double threshold = 1e-10;      // Unused; for API compatibility
     bool fusion_enable = true;     // master switch for gate fusion
     int fusion_threshold = 0;      // min qubits to engage fusion; 0 = auto
     int fusion_max_qubit = 5;      // max fused-block width, 2..6
@@ -457,8 +454,6 @@ struct Options {
   counted under bitstrings when integers are faster (10^5 shots with 2413
   distinct outcomes on 24 threads took 11.8 ms under `Auto` and 9.2 ms under
   `Packed`); set `Packed` for such a run. Declared in `lindblad/types.hpp`
-- **precision**: Reserved for future 32-bit float variants
-- **zero_threshold**, **threshold**: Legacy fields; may be removed in future versions
 - **fusion_enable**: Master switch for the gate-fusion pre-pass (see Gate Fusion below); `false` runs every circuit unfused
 - **fusion_threshold**: Minimum circuit qubit count at which fusion engages. `0` (the default) lets cost decide at every size: a block forms only where the passes it saves, over every run of the plan, cost more than composing it (see [Gate Fusion](#gate-fusion-r117)). A positive value engages fusion from that width up and chooses the plan by the passes' costs alone, composing not weighed, as the caller asked for fusion at that size; below the width the circuit runs unfused. `run()` rejects negative values.
 - **fusion_max_qubit**: Maximum width of a fused block in qubits, valid range 2 to 6. Follows the Qiskit Aer option name; Aer's default width (5) is also the default here.
