@@ -173,7 +173,12 @@ maximally mixed and the form would not be unique. Use `local_unitary_equivalence
 and whenever the question is whether two states are equivalent: two forms are equal only to
 within an error that depends on the state.
 
-The tests hold the locals to rebuild the form to within 64 n ε in norm, on n qubits.
+The phases are solved for in exact integers, so that the rounding does not grow with d, which
+runs into the thousands for a state with few amplitudes on many qubits.
+
+The tests hold the locals to rebuild the form to within 64 n ε in norm, on n qubits, and the
+forms of two copies of a state with n + 4 random amplitudes, on up to 18 qubits, to 1e-11 of
+each other.
 
 ### `local_unitary_equivalence(psi, phi, options = {})`
 
@@ -222,8 +227,8 @@ is, so the coefficients carry its norm and the three-tangle the fourth power of 
 `Repair::Attempt` analyses the rescaled state and leaves the caller's alone.
 
 `RuntimeFailure` when `three_tangle` or `local_unitary_equivalence` overflows on a state that
-was let through, or when the factorisation failed and could not be repaired, or was not
-allowed to be.
+was let through, when the integers behind the phases of `standard_form` pass 60 bits,
+or when the factorisation failed and could not be repaired, or was not allowed to be.
 
 ## Example
 

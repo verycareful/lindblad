@@ -17,7 +17,6 @@
 #include "local_unitaries.hpp"
 #include "phase_system.hpp"
 
-#include "lindblad/constants.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/validate.hpp"
 
@@ -65,28 +64,15 @@ Mat2 diagonaliser(const Amplitudes& v, int q, double& gap) {
 
 // The phases y for which e^(i·y[n])·e^(i·Σ_q x_q·y[q])·v[x] is fixed by the rule in the
 // header.
-std::vector<double> fixing_phases(const Amplitudes& v, int n_qubits, double atol) {
-    PhaseSystem system(n_qubits + 1);
+std::vector<double> fixing_phases(const Amplitudes& v, int n_qubits, double atol,
+                                  const char* ctx) {
+    PhaseSystem system(n_qubits + 1, ctx);
     PhaseSystem::Row row(static_cast<std::size_t>(n_qubits) + 1);
     row.back() = 1;
     for (std::size_t x = 0; x < v.size() && !system.complete(); ++x) {
         if (std::hypot(v[x].re, v[x].im) <= atol) continue;
         for (int q = 0; q < n_qubits; ++q) row[q] = static_cast<std::int64_t>(x >> q & 1U);
-        const std::int64_t d = system.divisor(row);
-        if (d == 1) continue;
-        const double angle = std::atan2(v[x].im, v[x].re);
-        double target = 0.0;
-        if (d > 1) {
-            // The phase can only turn by steps of 2π/d.
-            const std::vector<double> y = system.solve();
-            double reached = angle;
-            for (std::size_t j = 0; j < y.size(); ++j)
-                reached += static_cast<double>(row[j]) * y[j];
-            const double step = TWO_PI / static_cast<double>(d);
-            target = std::remainder(reached, step);
-            if (target <= -0.5 * step + atol) target += step;
-        }
-        system.add(row, target - angle, 0.0);
+        system.choose(row, std::atan2(v[x].im, v[x].re), atol);
     }
     return system.solve();
 }
@@ -118,7 +104,7 @@ StandardForm standard_form(const Statevector& sv, const StandardFormOptions& opt
         detail::strict::apply_local(v, locals.back(), q);
     }
 
-    const std::vector<double> phases = fixing_phases(v, sv.n_qubits, options.atol);
+    const std::vector<double> phases = fixing_phases(v, sv.n_qubits, options.atol, ctx);
     StandardForm out{Statevector(sv.n_qubits, QubitLimit::Lift), {}, phases.back()};
     for (int q = 0; q < sv.n_qubits; ++q) {
         Mat2 turn;

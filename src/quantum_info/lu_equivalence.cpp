@@ -67,10 +67,10 @@ struct Decision {
 // the difference.
 class FrameCandidates {
 public:
-    // distance and rounding as in shared_axes
+    // distance and rounding as in shared_axes; ctx as in PhaseSystem
     FrameCandidates(const Amplitudes& psi, const Amplitudes& phi, const detail::SharedAxes& axes,
-                    double distance, double rounding)
-        : a_(psi), b_(phi), order_(psi.size()) {
+                    double distance, double rounding, const char* ctx)
+        : a_(psi), b_(phi), order_(psi.size()), ctx_(ctx) {
         double errors = 0.0;
         for (std::size_t q = 0; q < axes.qubits.size(); ++q) {
             to_psi_.push_back(detail::frame_unitary(axes.qubits[q].psi));
@@ -102,7 +102,7 @@ public:
         if (std::sqrt(apart) > error_) return false;
 
         const std::size_t n = to_psi_.size();
-        PhaseSystem system(static_cast<int>(n) + 1);
+        PhaseSystem system(static_cast<int>(n) + 1, ctx_);
         PhaseSystem::Row row(n + 1);
         row[n] = 1;
         for (const std::size_t x : order_) {
@@ -133,6 +133,7 @@ private:
     double error_ = 0.0;
     std::vector<double> size_a_, size_b_;
     std::vector<std::size_t> order_;
+    const char* ctx_;
 };
 
 // The match with gates of determinant 1, and nothing else changed.
@@ -152,8 +153,9 @@ LocalMatch unimodular(const Amplitudes& psi, const Amplitudes& phi, const LocalM
 
 class Decider {
 public:
-    Decider(const Amplitudes& psi, const Amplitudes& phi, int n_qubits, const LuOptions& options)
-        : psi_(psi), phi_(phi), n_(n_qubits), options_(options) {
+    Decider(const Amplitudes& psi, const Amplitudes& phi, int n_qubits, const LuOptions& options,
+            const char* ctx)
+        : psi_(psi), phi_(phi), n_(n_qubits), options_(options), ctx_(ctx) {
         // One-qubit gates, the sums of the tensor and the frames each take some steps per
         // qubit, and each step loses a few eps of the norm.
         constexpr double kPerQubit = 64.0;
@@ -219,7 +221,7 @@ private:
     bool try_candidates(const detail::SharedAxes& axes) {
         // Choices to polish when none is close enough as it comes.
         constexpr std::size_t kPolished = 8;
-        const FrameCandidates candidates(psi_, phi_, axes, options_.atol, rounding_);
+        const FrameCandidates candidates(psi_, phi_, axes, options_.atol, rounding_, ctx_);
         std::vector<LocalMatch> left;
         std::vector<Mat2> locals;
         std::size_t possible = 0;
@@ -268,6 +270,7 @@ private:
     const Amplitudes& phi_;
     int n_;
     const LuOptions& options_;
+    const char* ctx_;
     double rounding_ = 0.0;
     Decision out_;
 };
@@ -294,7 +297,7 @@ Decision decide(const Amplitudes& psi, const Amplitudes& phi, int n_qubits,
         std::max({1.0, detail::strict::norm_of(psi), detail::strict::norm_of(phi)});
     if (!is_finite_strict(std::ldexp(largest * largest * largest * largest, 2 * n_qubits)))
         detail::raise<RuntimeFailure>(ctx, "the squared correlations overflow");
-    return Decider(psi, phi, n_qubits, options).run();
+    return Decider(psi, phi, n_qubits, options, ctx).run();
 }
 
 std::string width_text(int widest, QubitLimit limit, int lifted) {
@@ -310,7 +313,8 @@ Amplitudes gate_amplitudes(const Operator& op, const ValidationOptions& validati
     const std::size_t rows = detail::matrix_rows(op.n_qubits, ctx);
     detail::check_entries(op, rows, ctx);
     std::vector<Complex128> storage;
-    const Complex128* U = detail::check_unitary_fixing(op.data, rows, validation, ctx, storage).data();
+    const Complex128* U =
+        detail::check_unitary_fixing(op.data, rows, validation, ctx, storage).data();
     const double root = std::sqrt(static_cast<double>(rows));
     Amplitudes out(rows * rows);
     for (std::size_t in = 0; in < rows; ++in)

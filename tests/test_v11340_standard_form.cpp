@@ -147,6 +147,24 @@ TEST(V11340StandardForm, ASignTheFirstPhasesLeaveOpenIsFixed) {
     }
 }
 
+// Few amplitudes on many qubits leave each other hundreds to thousands of values, 2π/d apart.
+TEST(V11340StandardForm, WideSparseStatesHaveOneForm) {
+    std::mt19937_64 rng(kSeed + 3);
+    for (const int n : {12, 16, 18}) {
+        for (int k = 0; k < 4; ++k) {
+            const std::string what = "n = " + std::to_string(n) + ", state " + std::to_string(k);
+            std::vector<std::pair<std::size_t, Cx>> entries;
+            for (int i = 0; i < n + 4; ++i)
+                entries.push_back({rng() >> (64 - n), Cx{0.5L + next_unit(rng) / 2, 0} *
+                                                          unit(TWO_PI * next_unit(rng))});
+            const Vector v = sparse(n, entries);
+            EXPECT_LE(distance_of(checked_form(rotated(v, rng), what), checked_form(v, what)),
+                      1e-11)
+                << what;
+        }
+    }
+}
+
 TEST(V11340StandardForm, AMaximallyMixedQubitIsRefusedByName) {
     const auto message = [](const Statevector& sv) -> std::string {
         try {

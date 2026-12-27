@@ -267,7 +267,12 @@ double three_tangle(const Statevector& sv, const ValidationOptions& validation =
 // at all: two forms are equal only to within an error that depends on the state (see
 // StandardFormOptions::atol).
 //
-// Tested: the locals rebuild the form from sv to within 64·n·eps in norm.
+// The phases are solved for in exact integers, so that the rounding does not grow with d,
+// which runs into the thousands for a state with few amplitudes on many qubits.
+// RuntimeFailure when those integers pass 60 bits.
+//
+// Tested: the locals rebuild the form from sv to within 64·n·eps in norm. The forms of two
+// copies of a state with n + 4 random amplitudes, on up to 18 qubits, are within 1e-11.
 StandardForm standard_form(const Statevector& sv, const StandardFormOptions& options = {});
 
 // -----------------------------------------------------------------------------
