@@ -1,8 +1,9 @@
 # State Analysis
 
 How a pure state is entangled: its Schmidt decomposition across any split of the qubits,
-and the three-tangle of a state on three. Computed under strict floating point, and each
-function states the error it can carry.
+the three-tangle of a state on three, a standard form up to one-qubit gates, and whether two
+states differ only by those. Computed under strict floating point, and each function states
+the error it can carry.
 
 ## Header
 
@@ -35,6 +36,50 @@ The squares of the coefficients are the eigenvalues of the reduced state of eith
 and sum to 1 for a normalised state. The phases of `a[k]` and `b[k]` are not unique, only
 their product is. For a repeated coefficient, neither are the states.
 
+### `StandardForm`
+
+- `state`: the standard form, a `Statevector`
+- `locals`: one 2 x 2 unitary per qubit, row-major. `locals[q]` acts on qubit q
+- `phase`: a global phase
+
+The state is $e^{i \cdot \mathrm{phase}}$ times the locals applied to the state you passed.
+
+### `LuResult`
+
+What `local_unitary_equivalence(psi, phi)` found.
+
+- `verdict`: a `LuVerdict`
+- `reason`: a `LuReason`
+- `detail`: the numbers behind the reason, as text
+- `error`: the smallest distance reached between `psi` and the turned `phi`. Infinity when no
+  gates were tried
+- `phase`, `locals`: `psi` is $e^{i \cdot \mathrm{phase}}$ times the locals applied to `phi`, to
+  within `error`. The gates have determinant 1. `locals` is empty unless the verdict is
+  `Equivalent`
+
+The distance between two states is the smallest norm of
+$|\psi\rangle - e^{i\alpha} (U_{n-1} \otimes \cdots \otimes U_0) |\varphi\rangle$ over all
+one-qubit gates and phases. Each verdict is a statement about it:
+
+| Verdict | Claim |
+|---|---|
+| `Equivalent` | the gates in the result bring it within `atol` |
+| `Inequivalent` | no gates bring it within `atol` |
+| `Undecided` | neither was shown |
+
+The reason says what the verdict rests on:
+
+- `Rebuilt`: the gates were applied and the distance measured
+- `InvariantDiffers`: a number that one-qubit gates cannot change differs by more than
+  `atol` allows. `detail` names the qubit and both sets of numbers
+- `CandidatesExhausted`: the axes of every qubit are fixed, and none of the ways that leaves
+  to turn one state into the other works
+- `FreeRotation`: some qubit has no axis that the invariants show, as each qubit of a Bell
+  pair, and the random search found no gates
+- `GapTooSmall`: an axis exists, but it is known too poorly next to `atol` to decide
+
+Both enums have `to_string`.
+
 ## Options
 
 ### `SchmidtOptions`
@@ -53,6 +98,32 @@ handed to `linalg::svd`, which names itself in what it reports. See
 
 There is no `svd_accept_gram`. That route loses small singular values, and here those are
 the result.
+
+### `StandardFormOptions`
+
+- `validation`: what happens when the state is not normalised
+- `atol` (default $2^{-26}$, about 1.5e-8, the square root of ε): what counts as zero. A
+  reduced state whose eigenvalues are this close is refused as maximally mixed, a smaller
+  amplitude fixes no phase, and an angle this close to the open end of its range moves to the
+  other end
+
+An error d in the state moves the form by about d/t when the smallest gap or amplitude it
+relies on is t. The default balances that for a state known to rounding: the form is good to
+about 1e-8 at worst, and to rounding when gaps and amplitudes are not small. For a state
+known to d, use the square root of d.
+
+### `LuOptions`
+
+- `validation`: what happens when a state is not normalised
+- `atol` (default 1e-12): the largest distance that counts as equal. For states known to an
+  error d, use a few times d
+- `starts` (default 130): how many random starts the search gets when the axes do not decide.
+  Too few can leave an equivalent pair `Undecided`, never `Inequivalent`. 0 leaves the search
+  out
+- `seed` (default 1): of those starts. The same seed gives the same result, and 0 draws a
+  random one
+- `qubit_limit` (default `QubitLimit::Enforce`): at most 8 qubits, or 10 with
+  `QubitLimit::Lift`
 
 ## Methods
 
@@ -83,6 +154,54 @@ unitaries and permutations of the qubits change nothing.
 The tests hold it to 64 ε for a state normalised to rounding. That bound is absolute, so a
 value of that size does not prove that the state is of the W type.
 
+### `standard_form(sv, options = {})`
+
+- `sv`: a `Statevector` none of whose one-qubit reduced states is maximally mixed
+- `options`: `StandardFormOptions`
+
+Returns the `StandardForm`: the same state for every state that differs from `sv` by one-qubit
+gates and a global phase, after Kraus
+([Phys. Rev. Lett. 104, 020504](https://arxiv.org/abs/0909.5152)).
+
+- The reduced state of every qubit is diagonal, with the larger eigenvalue first.
+- Going through the amplitudes in the order of their index, each one whose phase the earlier
+  ones leave free is real and positive. Where they leave d values for it, 2π/d apart, it has
+  the one in (-π/d, π/d].
+
+The state of a gate (`choi_state`) and GHZ are refused, since every qubit of theirs is
+maximally mixed and the form would not be unique. Use `local_unitary_equivalence` for those,
+and whenever the question is whether two states are equivalent: two forms are equal only to
+within an error that depends on the state.
+
+The tests hold the locals to rebuild the form to within 64 n ε in norm, on n qubits.
+
+### `local_unitary_equivalence(psi, phi, options = {})`
+
+- `psi`, `phi`: two `Statevector`s on the same number of qubits, 1 to 8, or to 10 with
+  `QubitLimit::Lift`
+- `options`: `LuOptions`
+
+Returns the `LuResult`: whether the two states differ only by one-qubit gates and a global
+phase, and by which. A permutation of the qubits is not tried.
+
+1. Each qubit's axes are read off sums of squared correlations, which one-qubit gates can only
+   rotate (after Kraus, [Phys. Rev. A 82, 032121](https://arxiv.org/abs/1005.5295)). A sum
+   that differs in a way no rotation explains gives `Inequivalent`.
+2. When every qubit has an axis, what is left is which axes are turned over and one phase per
+   qubit, found by solving for the phases in integers modulo 2π. That decides without chance.
+3. Otherwise gates are searched for from random starts. This step can only find `Equivalent`.
+
+`Inequivalent` is a proof up to the rounding bounds used: every step assumes that gates within
+`atol` exist, carries the error that allows, and stops at a contradiction.
+
+Expect `Undecided` for highly symmetric states that are not equivalent and yet have the same
+squared correlations, and for states whose symmetry is broken by not much more than `atol`.
+For the second kind a smaller `atol` can decide, when the states are known that well.
+
+When the axes decide, it takes about a millisecond at 6 qubits, 10 at 8 and 100 at 10. A
+search that finds nothing takes about 0.1 s at 8 qubits and 1 s at 10, and longer for states
+on which it converges slowly.
+
 ## Exceptions and preconditions
 
 `InvalidArgument`, before anything is computed:
@@ -92,6 +211,9 @@ value of that size does not prove that the state is of the W type.
 - a subsystem that is empty, holds every qubit, or names one twice
 - a call that needs more memory than the machine has available
 - a state that is not normalised, under the default options
+- for `standard_form`, a qubit whose reduced state is maximally mixed. The message names it
+- for `local_unitary_equivalence`, states on different numbers of qubits
+- an `atol` that is negative, NaN or infinite, or negative `starts`
 
 `OutOfRange` for a subsystem that names a qubit the state does not have.
 
@@ -99,8 +221,9 @@ value of that size does not prove that the state is of the W type.
 is, so the coefficients carry its norm and the three-tangle the fourth power of it.
 `Repair::Attempt` analyses the rescaled state and leaves the caller's alone.
 
-`RuntimeFailure` when `three_tangle` overflows on a state that was let through, or when the
-factorisation failed and could not be repaired, or was not allowed to be.
+`RuntimeFailure` when `three_tangle` or `local_unitary_equivalence` overflows on a state that
+was let through, or when the factorisation failed and could not be repaired, or was not
+allowed to be.
 
 ## Example
 
@@ -124,13 +247,31 @@ int main() {
     const StateSchmidt d = QuantumInfo::schmidt_decomposition(state, {2});
     std::cout << d.s[0] << " " << d.s[1] << "\n";  // 0.816497 0.57735
     std::cout << (QuantumInfo::three_tangle(state) < 1e-12) << "\n";  // 1
+
+    // The same state with every qubit flipped and a sign on one amplitude.
+    amplitudes.assign(8, Complex128());
+    amplitudes[6] = amplitudes[5] = Complex128(w, 0.0);
+    amplitudes[3] = Complex128(-w, 0.0);
+    Statevector other(3);
+    other.set_amplitudes(amplitudes);
+    const LuResult same = QuantumInfo::local_unitary_equivalence(state, other);
+    std::cout << to_string(same.verdict) << "\n";  // Equivalent
+
+    // GHZ is no W.
+    amplitudes.assign(8, Complex128());
+    amplitudes[0] = amplitudes[7] = Complex128(std::sqrt(0.5), 0.0);
+    Statevector ghz(3);
+    ghz.set_amplitudes(amplitudes);
+    const LuResult r = QuantumInfo::local_unitary_equivalence(state, ghz);
+    std::cout << to_string(r.verdict) << ", " << to_string(r.reason) << "\n";
+    // Inequivalent, InvariantDiffers
 }
 ```
 
 ## Related pages
 
-- [gate-analysis.md](gate-analysis.md): the same questions about a gate, and `choi_state`,
-  which turns one into a state
+- [gate-analysis.md](gate-analysis.md): the same questions about a gate, `locally_equivalent`
+  among them, and `choi_state`, which turns one into a state
 - [statevector.md](statevector.md): `Statevector`
 - [operators.md](operators.md): `entanglement_entropy` and `partial_trace`
 - [linalg.md](linalg.md): the singular value decomposition underneath

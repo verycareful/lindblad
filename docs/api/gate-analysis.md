@@ -4,7 +4,8 @@ What a gate does, read from its matrix: how entangling a two-qubit gate is and h
 to build it from one-qubit gates and an interaction, how a gate on any number of
 qubits moves the Pauli strings, the state that holds it, its Schmidt decomposition
 across a split of the qubits, how much it entangles, its concurrence canonical
-decomposition, and random gates to try things on. The analysis is computed under strict
+decomposition, whether it is another gate up to one-qubit gates, and random gates to try
+things on. The analysis is computed under strict
 floating point, and each function states the error it can carry.
 
 ## Header
@@ -147,6 +148,19 @@ one. For an odd n the angles come in equal pairs, 2x with 2x + 1.
 those halves add up to an odd multiple of π, the last one is lower by π. `K1` and `K2`
 are not unique: another choice can give the same gate.
 
+### `GateLuResult`
+
+What `locally_equivalent(u1, u2)` found.
+
+- `verdict`, `reason`: as in `LuResult`, whose section in
+  [state-analysis.md](state-analysis.md) says what each one claims
+- `detail`: the numbers behind the reason, as text. Its qubits are those of the
+  `choi_state`: q below n is output q of the gate, and n + q is input q
+- `error`: the smallest distance reached. It is the Frobenius norm of the difference between
+  the two gates over $\sqrt{2^n}$
+- `before`, `after`, `phase`: the one-qubit gates that turn `u2` into `u1`, one per qubit, and
+  a global phase. `before` acts first. Empty unless the verdict is `Equivalent`
+
 ## Options
 
 ### `KakOptions`
@@ -208,10 +222,11 @@ of -π/8, and the two give different spectra. With 0 only -π itself is raised.
 Raise it for a gate that is less accurate than 1e-12, together with `validation.atol`. An
 error in the entries can move $\arg(\det U)$ by $2^n$ times as much.
 
-### `SchmidtOptions`
+### `SchmidtOptions` and `LuOptions`
 
-The settings of the factorisation behind `operator_schmidt`. They are described in
-[state-analysis.md](state-analysis.md), whose `schmidt_decomposition` takes them too.
+The settings of the factorisation behind `operator_schmidt`, and those of
+`locally_equivalent`. They are described in [state-analysis.md](state-analysis.md), whose
+`schmidt_decomposition` and `local_unitary_equivalence` take them too.
 
 ## Methods
 
@@ -337,6 +352,20 @@ turns by a multiple of $4\pi/2^n$. To compare two gates, try every such turn:
 | CX | -π/2 twice, π/2 twice |
 | CCZ | -π/4 six times, 3π/4 twice |
 
+### `locally_equivalent(u1, u2, options = {})`
+
+- `u1`, `u2`: two `Operator`s on the same number of qubits, 1 to 4, or to 5 with
+  `QubitLimit::Lift`
+- `options`: `LuOptions`. `atol` is a distance as `GateLuResult` measures it
+
+Returns the `GateLuResult`: whether `u1` is `u2` with one-qubit gates before and after it and
+a global phase, and with which. It is `local_unitary_equivalence` of the two `choi_state`s,
+and [state-analysis.md](state-analysis.md) says how that decides and when it answers
+`Undecided`. A permutation of the qubits is not tried, so CX on qubits 0 and 1 of three is not
+equivalent to CX on 1 and 2.
+
+For two qubits, `weyl_coordinates` decides it as well, and never leaves it open.
+
 ### `random_unitary(n_qubits, seed = 0)`
 
 - `n_qubits`: at least 1
@@ -363,8 +392,9 @@ bit.
   $4^n$ entries
 - an entry that is NaN or infinite, under every `Validation`. The message names its
   row and column
-- a `boundary_atol` that is negative, NaN or infinite, or a negative
-  `max_parallel_threads`
+- a `boundary_atol` or `atol` that is negative, NaN or infinite, or a negative
+  `max_parallel_threads` or `starts`
+- for `locally_equivalent`, gates on different numbers of qubits
 - a result that needs more memory than the cap, or for the random gates than the
   machine has available
 - a subsystem that is empty, holds every qubit, or names one twice
@@ -381,7 +411,7 @@ bit.
 - `kak_decomposition` and `weyl_coordinates`: no decomposition rebuilds the matrix
 - `makhlin_invariants`: the determinant is zero, or too small or too large to divide by
 - `pauli_transfer_matrix`: the entries are so large that their products could overflow
-- `entangling_power`: the products of the entries overflow
+- `entangling_power` and `locally_equivalent`: the products of the entries overflow
 - `concurrence_canonical_decomposition` and `concurrence_spectrum`: no decomposition
   rebuilds the matrix
 - `operator_schmidt`: the factorisation failed and could not be repaired, or was not
@@ -433,13 +463,21 @@ int main() {
     for (const double angle : QuantumInfo::concurrence_spectrum(ccz))
         std::cout << angle / PI << " ";  // -0.25 six times, 0.75 twice
     std::cout << "\n";
+
+    // CX is CZ up to one-qubit gates.
+    QuantumCircuit phase(2);
+    phase.cz(0, 1);
+    const Operator cz = Operator::from_circuit(phase);
+    std::cout << to_string(QuantumInfo::locally_equivalent(cx, cz).verdict) << "\n";
+    // Equivalent
 }
 ```
 
 ## Related pages
 
-- [state-analysis.md](state-analysis.md): the Schmidt decomposition and the three-tangle of
-  a state, and `SchmidtOptions`
+- [state-analysis.md](state-analysis.md): the Schmidt decomposition, the three-tangle and the
+  standard form of a state, equivalence under one-qubit gates, `SchmidtOptions` and
+  `LuOptions`
 - [operators.md](operators.md): `Operator`, which these functions take and return
 - [linalg.md](linalg.md): singular value, QR and eigenvalue decompositions
 - [validation.md](validation.md): `ValidationOptions`
