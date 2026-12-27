@@ -117,7 +117,7 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)  # NLopt respects NLOPT_BUILD_SHA
 FetchContent_Declare(
     flop
     GIT_REPOSITORY https://github.com/verycareful/FLOP.git
-    GIT_TAG        0.1.0.4
+    GIT_TAG        0.1.2.3
 )
 set(FLOP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FLOP_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)

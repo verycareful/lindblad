@@ -171,7 +171,7 @@ Dependencies fetched automatically at configure time:
 |---|---|---|---|
 | Eigen3 | 5.0.0 | MPL 2.0 | Dense linear algebra; selectable SVD kernels (`EigenBDC`, `EigenJacobi`) |
 | autonne | 0.3.1 | Apache 2.0 | Default MPS SVD kernels (`BDC`, `Jacobi`) and the bond-split rescue |
-| FLOP | 0.1.0.4 | MPL 2.0 | Default classical optimizer for VQE, QAOA and MA-QAOA (`COBYLA`) |
+| FLOP | 0.1.2.3 | MPL 2.0 | Default classical optimizer for VQE, QAOA and MA-QAOA (`COBYLA`) |
 | NLopt | 2.7.1 | LGPL 2.1 | Alternative optimizers (`NLOPT_COBYLA`, `NELDER_MEAD`, `BOBYQA`) |
 | GoogleTest | 1.14.0 | BSD 3-Clause | Test suite only |
 | Google Benchmark | 1.8.3 | Apache 2.0 | Benchmarks only (optional) |
