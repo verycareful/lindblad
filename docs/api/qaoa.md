@@ -17,7 +17,7 @@ Fields and defaults (from the header):
 
 - `p = 1`: number of QAOA layers
 - `max_iterations = 100`: cap on objective evaluations (one circuit run through the estimator each; one per iteration for every method here). Reaching it ends the run with `converged = false`
-- `convergence_threshold = 1e-6`: relative `x` tolerance at which the minimiser declares convergence
+- `convergence_threshold = 1e-6`: `x` tolerance at which the minimiser declares convergence, relative to `initial_step`: the run stops when its trust region or simplex has shrunk to `convergence_threshold * initial_step`
 - `optimizer = "COBYLA"`: which minimiser runs the classical loop. `"COBYLA"`, `"NELDER_MEAD"` or `"BOBYQA"`. An unknown name warns and runs the default
 - `initial_step = 0.3`: first trial displacement along each parameter axis, in radians. BOBYQA needs every parameter interval at least twice the step wide, so with the `[-2*pi, 2*pi]` box a step above `2*pi` makes it refuse the request before evaluating anything; that throws `InvalidArgument` naming `QAOA::optimize`, the method, the step and the room it has
 - `seed = 0`: seed for the initial parameter perturbation and the final sampling; `0` draws from `std::random_device`. The draw is bit-identical across compilers for a given seed

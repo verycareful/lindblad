@@ -120,6 +120,7 @@ The most important fields are:
 - `initial_thetas`: per-qubit initial state preparation angles
 - `beta_base`: baseline beta scale for PI-MA-QAOA
 - `optimizer` selects the minimiser: `"COBYLA"` (default), `"NELDER_MEAD"` or `"BOBYQA"`; an unknown name warns and runs the default
+- `convergence_threshold` sets the `x` tolerance, relative to `initial_step`: the run stops when its trust region or simplex has shrunk to `convergence_threshold * initial_step`
 - `initial_step` sets the first trial displacement along each parameter axis (default `0.3`)
 - `max_iterations` caps objective evaluations per layer under `layerwise`, for the whole run otherwise; reaching it reports `converged = false`
 - `seed` seeds the initial perturbation; `0` draws from `std::random_device`

@@ -29,6 +29,7 @@
 #include "lindblad/operators.hpp"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <random>
@@ -93,6 +94,31 @@ TEST(V11292OptimizerSeam, TheRefusalOfANarrowBoxNamesTheStepAndTheRoom) {
             EXPECT_NE(msg.find(part), std::string::npos) << part << " missing: " << msg;
     }
     EXPECT_EQ(calls, 0u);
+}
+
+TEST(V11292OptimizerSeam, TheRefusalTellsAStepJustAboveTheLimitFromTheLimit) {
+    // The step is one spacing above half the box: the closest pair the check can
+    // refuse. The message must still show two different numbers.
+    OptimizerSpec spec;
+    spec.backend = OptimizerBackend::Bobyqa;
+    spec.max_evaluations = 100;
+    spec.xtol_rel = 1e-8;
+    spec.lower = {-TWO_PI};
+    spec.upper = {TWO_PI};
+    spec.initial_step = std::nextafter(TWO_PI, std::numeric_limits<double>::max());
+    const Objective flat = [](std::span<const double>) { return 0.0; };
+    try {
+        (void)minimize(spec, flat, std::vector<double>{0.0}, kWhere);
+        FAIL() << "BOBYQA ran with a step wider than half its box";
+    } catch (const InvalidArgument& e) {
+        const std::string msg = e.what();
+        const auto number_after = [&msg](const std::string& marker) {
+            const std::size_t at = msg.find(marker);
+            return at == std::string::npos ? 0.0 : std::stod(msg.substr(at + marker.size()));
+        };
+        EXPECT_EQ(number_after("it is "), spec.initial_step) << msg;
+        EXPECT_EQ(number_after("parameter 0 is "), TWO_PI) << msg;
+    }
 }
 
 TEST(V11292OptimizerSeam, AStepOfExactlyHalfTheBoxRuns) {

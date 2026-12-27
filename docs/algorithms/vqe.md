@@ -77,7 +77,7 @@ Two things about the numbers a run produces. A fixed `seed` gives the same start
 ### `VQE::Options`
 
 - `max_iterations` caps objective evaluations (one per iteration for every method here); reaching it reports `converged = false`
-- `convergence_threshold` sets the relative `x` tolerance
+- `convergence_threshold` sets the `x` tolerance, relative to `initial_step`: the run stops when its trust region or simplex has shrunk to `convergence_threshold * initial_step`
 - `optimizer` selects the minimiser: `"COBYLA"` (default), `"NELDER_MEAD"` or `"BOBYQA"`
 - `initial_step` sets the first trial displacement along each parameter axis (default `0.3`)
 - `seed` seeds the initial parameter draw; `0` draws from `std::random_device`

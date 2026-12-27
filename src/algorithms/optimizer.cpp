@@ -21,6 +21,7 @@
 
 #include "lindblad/detail/optimizer.hpp"
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/text.hpp"
 #include "lindblad/errors.hpp"
 #include "lindblad/types.hpp"
 #include "lindblad/validation.hpp"
@@ -180,17 +181,22 @@ OptimizerOutcome finish(const Tracker& tracker, std::optional<std::span<const do
 // =============================================================================
 
 // BOBYQA opens with points one step either side of the start, so each interval
-// must hold two steps. Halving each end before subtracting keeps the width of a
-// very wide box finite.
+// must hold two steps. A box wider than the largest double may give an infinite
+// half-width, which no finite step exceeds, so such a box is accepted. The
+// message prints both numbers with max_digits10 digits, so a step just above the
+// limit never reads as equal to it.
 void check_bobyqa_box(const OptimizerSpec& spec, const char* where) {
+    const auto number = [](double v) {
+        return double_text(v, std::numeric_limits<double>::max_digits10);
+    };
     for (std::size_t i = 0; i < spec.lower.size(); ++i) {
         const double half_width = 0.5 * spec.upper[i] - 0.5 * spec.lower[i];
         if (half_width < spec.initial_step)
             raise<InvalidArgument>(
                 where, "BOBYQA needs initial_step to be at most half the width of every "
-                       "parameter's bounds; it is " + std::to_string(spec.initial_step) +
+                       "parameter's bounds; it is " + number(spec.initial_step) +
                        " and half the width at parameter " + std::to_string(i) + " is " +
-                       std::to_string(half_width) + ". Lower initial_step.");
+                       number(half_width) + ". Lower initial_step.");
     }
 }
 

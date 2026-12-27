@@ -39,7 +39,9 @@ public:
         // Cap on OBJECTIVE EVALUATIONS (one per circuit run through the
         // estimator). Reaching it ends the run with converged = false.
         int max_iterations = 100;
-        // Relative x tolerance at which the minimiser declares convergence.
+        // x tolerance at which the minimiser declares convergence, relative to
+        // initial_step: the run stops when its trust region or simplex has
+        // shrunk to convergence_threshold * initial_step.
         double convergence_threshold = 1e-6;
         // Which minimiser runs the classical loop: "COBYLA" (the default),
         // "NELDER_MEAD" or "BOBYQA". An unknown name warns and runs the
@@ -97,7 +99,9 @@ public:
         // Cap on OBJECTIVE EVALUATIONS (one per circuit run through the
         // estimator). Reaching it ends the run with converged = false.
         int max_iterations = 100;
-        // Relative x tolerance at which the minimiser declares convergence.
+        // x tolerance at which the minimiser declares convergence, relative to
+        // initial_step: the run stops when its trust region or simplex has
+        // shrunk to convergence_threshold * initial_step.
         double convergence_threshold = 1e-6;
         // Which minimiser runs the classical loop: "COBYLA" (the default),
         // "NELDER_MEAD" or "BOBYQA". An unknown name warns and runs the
@@ -172,7 +176,9 @@ public:
         // Cap on OBJECTIVE EVALUATIONS, per layer under layerwise and for the
         // whole run otherwise. Reaching it ends the run with converged = false.
         int max_iterations = 200;
-        // Relative x tolerance at which the minimiser declares convergence.
+        // x tolerance at which the minimiser declares convergence, relative to
+        // initial_step: the run stops when its trust region or simplex has
+        // shrunk to convergence_threshold * initial_step.
         double convergence_threshold = 1e-6;
         // Which minimiser runs the classical loop: "COBYLA" (the default),
         // "NELDER_MEAD" or "BOBYQA". An unknown name warns and runs the

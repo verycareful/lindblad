@@ -29,24 +29,22 @@
 // against the same numbers, so the legs agree with each other exactly when they
 // all pass.
 //
-// FOUR TESTS SHIP RED in this release:
+// Four tests hold a refusal or a bound that fails silently or with the wrong
+// cause when its check is missing:
 //   V11291Variational.AnExactExpectationRefusesATermWiderThanTheState
 //   V11291Variational.TheExactEstimatorRefusesATermWiderThanTheCircuit
-//     The exact statevector expectation takes each Pauli term's width from
-//     the string and never compares it with the state: a Z beyond the last
-//     qubit is evaluated as if that qubit were |0>, and an X or Y beyond it
-//     reads past the amplitude arrays. The estimator's default (exact) path
-//     inherits it, so a Hamiltonian wider than the ansatz produces a number.
+//     A Pauli term's width comes from its string, so it must be compared with
+//     the state. Without that, a Z beyond the last qubit is evaluated as if
+//     that qubit were |0>, an X or Y beyond it reads past the amplitude arrays,
+//     and a Hamiltonian wider than the ansatz produces a number.
 //   V11291Variational.QaoaBobyqaWithAStepTooWideForTheBoxIsAnInvalidArgument
-//     BOBYQA refuses a box narrower than twice the initial step before
-//     evaluating anything, and the refusal surfaces as a runtime_error saying
-//     the objective produced no finite value, which names the wrong cause.
+//     BOBYQA cannot start in a box narrower than twice the initial step. The
+//     caller's arguments are the cause, so the refusal is an invalid_argument.
 //   V11291UniformDraw.TheHighestWordStaysBelowHiOnEveryOrderedRange
 //     The draw is documented as [lo, hi), and on a range where hi is large
-//     against the width the top engine word rounds onto hi. No algorithm draws
-//     from such a range; every range they use is symmetric about zero, where
-//     the top draw stays at least one spacing below hi.
-// The library changes that turn them green belong to the next patch release.
+//     against the width the top engine word rounds onto hi unless it is moved
+//     below. Every range the algorithms draw from is symmetric about zero,
+//     where the top draw stays at least one spacing below hi.
 
 #include <gtest/gtest.h>
 
