@@ -4,6 +4,103 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.33.1] - 2026-12-27
+
+The gate analysis and the matrix decompositions of 1.1.33.0 are now tested against Qiskit
+and LAPACK, and the defects those tests and an audit of the code around them found are
+fixed. Clang 18 builds work again. Closes #175, #177, #178, #179 and #180.
+
+### Changed
+
+These calls now throw where they returned an answer or read out of bounds:
+
+- **A `DensityMatrix` whose members do not describe one matrix throws `InvalidArgument`**
+  in every method, in `state_fidelity`, `entropy`, `concurrence` and `partial_trace`, and
+  when a run starts from it: `n_qubits` outside [0, 31], `dim` other than 2^n, or `data`
+  without `dim * dim` entries. That includes `is_normalized`, which still answers false
+  for bad values. `rho(i, j)` does not check. `DensityMatrix(n_qubits)` refuses the same
+  widths.
+- **`partial_trace` and `entanglement_entropy` refuse a qubit that does not exist**, with
+  `OutOfRange`, and one named twice, with `InvalidArgument`.
+- **`KrausChannel::is_valid` and `trace_preserving_error` throw `InvalidArgument` for a
+  channel without operators.** `is_valid` answered false.
+- **`linalg::eigh` throws `RuntimeFailure` when a value or vector is not finite.**
+
+### Fixed
+
+- **A density matrix of the wrong size was read and written out of bounds**, or gave a
+  plausible wrong number (#175). At 32 qubits its constructor wrote out of bounds.
+- **`partial_trace` read out of bounds** for a qubit outside the register, and returned a
+  wrong matrix for one named twice.
+- `linalg::eigh` returned an infinite eigenvalue, or NaN, for a matrix whose true value is
+  too large for a double (#179).
+- **Built with Clang 18 or 20, `linalg::svd` with `SVDMethod::EigenBDC` could return
+  vectors that are not orthonormal, marked as verified**, and `linalg::eigh` failed for
+  very small matrices (#180). Those compilers keep the short complex division of
+  `-ffast-math` in files that ask for strict arithmetic; the build now asks for the full
+  one.
+- Built with Clang 18 for a Zen 4 processor, `kak_decomposition` and `weyl_coordinates`
+  refused ordinary gates, and `ConsolidateBlocks` left blocks as they were (#178).
+- 1.1.33.0 did not compile with Clang 18 or on Windows.
+- `Operator::tensor` checks both operands before it adds their widths, and refuses a
+  result wider than 31 qubits instead of letting its size wrap.
+
+### Documentation
+
+- The error bound of `kak_decomposition` has two exceptions, and the header and
+  `docs/api/gate-analysis.md` named one. A gate whose distance from kx = π/4 equals
+  `boundary_atol` to rounding can also come back as either of the two equivalent points.
+
+### Known issues
+
+- The last digits of `qr`, `eigh` and the two Eigen SVD methods can differ between builds.
+  `SVDMethod::EigenBDC` can miss its bound on a matrix with many equal or zero singular
+  values; `svd` detects that and repairs it by default.
+- With GCC on x86-64-v3, automatic gate fusion can merge gates where that makes a run
+  slower. Results are right. `fusion_enable = false` avoids it (#150).
+
+### Tests
+
+- 56 new tests. Coordinates, invariants, transfer matrices and fidelities are compared
+  with Qiskit, and singular values and eigenvalues with LAPACK (#177). Sweeps cover gates
+  at distances from 1e-16 to 1e-6 from every wall of the chamber, and matrices that are
+  rank-deficient, graded, clustered or near either end of the range of a double.
+  `LINDBLAD_SWEEP_SEEDS` runs them with more seeds.
+- The gate fusion suite now fuses on every machine. It relied on measured costs, with
+  which nothing may merge, so it could compare two unfused runs. One of its tests failed
+  now and then because it assumed that fusion never starts below 17 qubits (part of #169).
+
+### Results
+
+Six configurations of `lindblad_tests`, no failures (CachyOS Linux, Ryzen 9 7900X,
+native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4247 | 4237 | 10 | 0 | 59.5 s |
+| Clang 23.1.7 | native | harvest | 4247 | 4244 | 3 | 0 | 59.2 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4247 | 4244 | 3 | 0 | 59.8 s |
+| GCC 14.3.1 | native | harvest | 4247 | 4240 | 7 | 0 | 110.2 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4247 | 4239 | 8 | 0 | 126.6 s |
+| Clang 20.1.8 | native | harvest | 4247 | 4244 | 3 | 0 | 59.9 s |
+
+4247 tests across 434 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+four or five threading tests.
+
+Each time is for the suite in five parts, four of them run side by side.
+
+Clang 18.1.8, native, passed the suite as well (4246 tests, 10 skipped), before the last
+fix, the width check of the `DensityMatrix` constructor, and its test were added.
+
+`lindblad_process_tests` adds 115 tests across 24 suites. All four of its CTest
+configurations run without a failure on Clang 23 and GCC 14, native. 10 of the 115 are
+skipped in the plain configuration, and the passive and endless ones, which test Clang's
+OpenMP runtime, skip on GCC.
+
+The Python tool suites pass: 90 tests (5 skipped) and the 5 histogram tests.
+
 ## [1.1.33.0] - 2026-12-26
 
 The library can now say what a gate does: decompose a two-qubit gate, place it in the
