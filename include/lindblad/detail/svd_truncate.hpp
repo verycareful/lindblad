@@ -125,8 +125,7 @@ struct SvdTruncation {
 //               forming M†M squares the condition number, so the route drops
 //               singular values below its validity floor, and a caller opts
 //               into that knowingly.
-// report      = Warn or Silent (SvdReport in types.hpp), read only after a
-//               repair or an unverified use
+// report      = Warn or Silent (SvdReport in types.hpp), read only under Fix
 struct SvdPolicy {
     SvdRejection rejection = SvdRejection::Fix;
     bool accept_gram = false;
@@ -143,7 +142,7 @@ void note_nondefault_svd_method(SvdLayer layer, SVDMethod method);
 
 // Emits, once per process for each layer, a short note for every setting of
 // `policy` that is not its default, so a caller who chose one is reminded that
-// it is in force. Thread-safe; costs a few atomic loads once every note has
+// it is in force. SvdRejection::Ignore gets none. Thread-safe; costs a few atomic loads once every note has
 // been emitted.
 void note_nondefault_svd_policy(SvdLayer layer, const SvdPolicy& policy);
 

@@ -89,8 +89,8 @@ public:
     // magnitude threshold: a bare singular value is never compared against it.
     double svd_cutoff;
     // Factorisation every bond split asks for first, what a factorisation
-    // verification rejects gets, and how a repair or an unverified use is
-    // reported. Same meaning as MPSState::svd_method, svd_rejection,
+    // verification rejects gets, and how a repair is reported (an unverified
+    // use, under SvdRejection::Ignore, is not). Same meaning as MPSState::svd_method, svd_rejection,
     // svd_accept_gram and svd_report; the enums are documented in types.hpp.
     SVDMethod svd_method = SVDMethod::BDC;
     SvdRejection svd_rejection = SvdRejection::Fix;

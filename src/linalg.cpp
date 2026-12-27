@@ -196,10 +196,10 @@ Result svd_of(const std::vector<Scalar>& a, int rows, int cols, SVDMethod method
 
     const bool ignore = options.svd_rejection == SvdRejection::Ignore;
     const auto report = [&](const std::string& text) {
-        if (options.svd_report == SvdReport::Warn)
+        // Ignore emits nothing, whatever svd_report says.
+        if (!ignore && options.svd_report == SvdReport::Warn)
             emit_warning(std::string(ctx) + ": " + text);
     };
-    const char* const kUnverified = "; returned as it is, unverified, under SvdRejection::Ignore";
 
     Factors<Scalar> f;
     std::string why;
@@ -210,18 +210,14 @@ Result svd_of(const std::vector<Scalar>& a, int rows, int cols, SVDMethod method
                             std::to_string(rows) + "x" + std::to_string(cols) + " matrix" + why;
         if (options.svd_rejection == SvdRejection::Throw)
             detail::raise<RuntimeFailure>(ctx, trail + " and svd_rejection is SvdRejection::Throw");
-        if (got == Outcome::Rejected && ignore) {
-            report(trail + kUnverified);
-        } else {
+        if (got != Outcome::Rejected || !ignore) {
             if (method != SVDMethod::Jacobi) {
                 report(trail + "; retrying with SVDMethod::Jacobi");
                 used = SVDMethod::Jacobi;
                 got = factorise(a, rows, cols, used, f, why);
                 trail += "; the Jacobi rescue" + why;
             }
-            if (got == Outcome::Rejected && ignore)
-                report(trail + kUnverified);
-            else if (got != Outcome::Verified)
+            if (got != Outcome::Verified && !(got == Outcome::Rejected && ignore))
                 detail::raise<RuntimeFailure>(ctx, trail + "; no kernel is left to try");
         }
     }
