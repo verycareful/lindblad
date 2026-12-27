@@ -263,6 +263,8 @@ set(LINDBLAD_TEST_SOURCES
     test_v11340_concurrence_canonical.cpp
     test_v11340_gate_states.cpp
     test_v11340_state_analysis.cpp
+    test_v11340_phase_system.cpp
+    test_v11340_standard_form.cpp
     v11321_helpers.cpp
 )
 

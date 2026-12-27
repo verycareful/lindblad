@@ -22,10 +22,12 @@
 #include "v11331_helpers.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -99,6 +101,58 @@ inline Real norm_of(const Vector& v) {
     Real sum = 0;
     for (const Cx& z : v) sum += z.re * z.re + z.im * z.im;
     return std::sqrt(sum);
+}
+
+// The first column of a Haar unitary.
+inline Vector random_state(int n_qubits, std::mt19937_64& rng) {
+    const int dim = 1 << n_qubits;
+    const v11331::Matrix u = v11331::haar(dim, rng);
+    Vector out;
+    for (int i = 0; i < dim; ++i) out.push_back(u[i * dim]);
+    return out;
+}
+
+inline Vector ghz(int n_qubits) {
+    Vector out(std::size_t{1} << n_qubits);
+    out.front() = out.back() = {std::sqrt(Real(0.5)), 0};
+    return out;
+}
+
+inline Vector normalised(Vector v) {
+    const Real norm = norm_of(v);
+    for (Cx& z : v) z = {z.re / norm, z.im / norm};
+    return v;
+}
+
+// The 2 x 2 matrix U on qubit q.
+inline Vector on_qubit(Vector v, const v11331::Matrix& U, int q) {
+    const std::size_t bit = std::size_t{1} << q;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i & bit) continue;
+        const Cx a = v[i], b = v[i | bit];
+        v[i] = U[0] * a + U[1] * b;
+        v[i | bit] = U[2] * a + U[3] * b;
+    }
+    return v;
+}
+
+// A Haar gate on every qubit and a global phase.
+inline Vector rotated(Vector v, std::mt19937_64& rng) {
+    for (int q = 0; (std::size_t{1} << q) < v.size(); ++q)
+        v = on_qubit(v, v11331::haar(2, rng), q);
+    const Cx turn = v11331::unit(6 * v11331::next_unit(rng));
+    for (Cx& z : v) z = turn * z;
+    return v;
+}
+
+// e^(i·phase)·(⊗ locals)|v⟩
+inline Vector with_locals(Vector v,
+                          const std::vector<std::array<lindblad::Complex128, 4>>& locals,
+                          double phase) {
+    for (std::size_t q = 0; q < locals.size(); ++q)
+        v = on_qubit(v, v11331::to_matrix(locals[q]), static_cast<int>(q));
+    for (Cx& z : v) z = v11331::unit(phase) * z;
+    return v;
 }
 
 inline double distance_of(const Vector& x, const Vector& y) {

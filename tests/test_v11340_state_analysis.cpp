@@ -34,21 +34,6 @@ namespace {
 
 constexpr std::uint64_t kSeed = 0x57A71340ULL;
 
-// The first column of a Haar unitary.
-Vector random_state(int n_qubits, std::mt19937_64& rng) {
-    const int dim = 1 << n_qubits;
-    const Matrix u = haar(dim, rng);
-    Vector out;
-    for (int i = 0; i < dim; ++i) out.push_back(u[i * dim]);
-    return out;
-}
-
-Vector ghz(int n_qubits) {
-    Vector out(std::size_t{1} << n_qubits);
-    out.front() = out.back() = {std::sqrt(Real(0.5)), 0};
-    return out;
-}
-
 Vector w_state() {
     Vector out(8);
     out[1] = out[2] = out[4] = {std::sqrt(Real(1) / 3), 0};

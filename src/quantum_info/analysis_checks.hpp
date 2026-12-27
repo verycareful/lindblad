@@ -17,10 +17,14 @@
 #include "lindblad/detail/memory_budget.hpp"
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/validate.hpp"
+#include "lindblad/detail/validate_physical.hpp"
 #include "lindblad/errors.hpp"
 #include "lindblad/operators.hpp"
+#include "lindblad/statevector.hpp"
 #include "lindblad/types.hpp"
+#include "lindblad/validation.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -47,6 +51,21 @@ inline void check_memory(std::uint64_t need, std::uint64_t max_memory_mb, const 
         raise<InvalidArgument>(ctx, "the call needs " + bytes_text(need) + ", over the cap of " +
                                         bytes_text(cap.bytes) + " from " +
                                         memory_cap_source(cap, max_memory_mb));
+}
+
+// Refuses a state with an amplitude that is not finite, judges its norm, and
+// returns the factor that a repair multiplies the amplitudes by: 1 without one.
+//   ctx = the public function, named in a refusal
+inline double checked_scale(const Statevector& sv, const ValidationOptions& validation,
+                            const char* ctx) {
+    for (std::size_t i = 0; i < sv.dim; ++i)
+        if (!is_finite_strict(sv.real_parts[i]) || !is_finite_strict(sv.imag_parts[i]))
+            throw_structure(ctx, "amplitude " + std::to_string(i) + " is not finite");
+    if (measurement_unused(validation)) return 1.0;
+    const double norm_sq = state_norm_sq(sv.real_parts, sv.imag_parts, sv.dim);
+    const bool repair = check_normalized(norm_sq, validation, ctx) &&
+                        normalization_repairable(norm_sq, validation, ctx, STATE_NORMALIZATION);
+    return repair ? 1.0 / std::sqrt(norm_sq) : 1.0;
 }
 
 }  // namespace detail

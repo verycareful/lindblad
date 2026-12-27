@@ -13,12 +13,12 @@
 
 #include "lindblad/state_analysis.hpp"
 
+#include "analysis_checks.hpp"
 #include "bipartition.hpp"
 #include "strict_matrix.hpp"
 
 #include "lindblad/detail/report.hpp"
 #include "lindblad/detail/validate.hpp"
-#include "lindblad/detail/validate_physical.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -32,22 +32,6 @@ namespace QuantumInfo {
 namespace {
 
 using detail::strict::Cx;
-
-// Refuses a state with an amplitude that is not finite, judges its norm, and
-// returns the factor that a repair multiplies the amplitudes by: 1 without one.
-//   ctx = the public function, named in a refusal
-double checked_scale(const Statevector& sv, const ValidationOptions& validation,
-                     const char* ctx) {
-    for (std::size_t i = 0; i < sv.dim; ++i)
-        if (!is_finite_strict(sv.real_parts[i]) || !is_finite_strict(sv.imag_parts[i]))
-            detail::throw_structure(ctx, "amplitude " + std::to_string(i) + " is not finite");
-    if (detail::measurement_unused(validation)) return 1.0;
-    const double norm_sq = detail::state_norm_sq(sv.real_parts, sv.imag_parts, sv.dim);
-    const bool repair = detail::check_normalized(norm_sq, validation, ctx) &&
-                        detail::normalization_repairable(norm_sq, validation, ctx,
-                                                         detail::STATE_NORMALIZATION);
-    return repair ? 1.0 / std::sqrt(norm_sq) : 1.0;
-}
 
 // Column k of a row-major matrix with `cols` columns, as a state. imag_sign = -1
 // conjugates it.
@@ -74,7 +58,7 @@ StateSchmidt schmidt_decomposition(const Statevector& sv, const std::vector<int>
     const int a_qubits = static_cast<int>(subsystem.size());
     const int b_qubits = static_cast<int>(out.rest.size());
     detail::check_split_size(a_qubits, b_qubits, ctx);
-    const double scale = checked_scale(sv, validation, ctx);
+    const double scale = detail::checked_scale(sv, validation, ctx);
 
     // |ψ⟩ as a matrix M[a, b]. M = U·diag(S)·V†, so b[k] is the conjugate of column
     // k of V.
@@ -104,7 +88,7 @@ double three_tangle(const Statevector& sv, const ValidationOptions& validation) 
     if (sv.n_qubits != 3)
         detail::throw_structure(ctx, "the state must be on 3 qubits, got " +
                                          std::to_string(sv.n_qubits));
-    const double scale = checked_scale(sv, validation, ctx);
+    const double scale = detail::checked_scale(sv, validation, ctx);
 
     // The products of the amplitudes at opposite corners of the cube of indices.
     constexpr std::size_t kCorners = 7;

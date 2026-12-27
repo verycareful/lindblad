@@ -13,13 +13,14 @@
 #include "lindblad/types.hpp"
 #include "lindblad/validation.hpp"
 
+#include <array>
 #include <vector>
 
 // =============================================================================
 // state_analysis - how a pure state is entangled
 // =============================================================================
-// The Schmidt decomposition of a state across any split of its qubits, and the
-// three-tangle of a state on three. Computed under strict floating point with no
+// The Schmidt decomposition of a state across any split of its qubits, the three-tangle
+// of a state on three, and the standard form of a state up to one-qubit gates. Computed under strict floating point with no
 // contraction; the decomposition is that of linalg::svd.
 //
 // Refused with InvalidArgument, whatever the validation options say:
@@ -74,6 +75,36 @@ struct StateSchmidt {
     bool verified = true;
 };
 
+// -----------------------------------------------------------------------------
+// StandardForm - one representative of a state up to local unitaries
+// -----------------------------------------------------------------------------
+// state = e^(i·phase) · (locals[n-1] ⊗ ... ⊗ locals[0]) |ψ⟩
+struct StandardForm {
+    Statevector state;
+    std::vector<std::array<Complex128, 4>> locals;  // on qubit q, row-major
+    double phase = 0.0;
+};
+
+// 2^-26, the square root of eps. See StandardFormOptions::atol.
+inline constexpr double DEFAULT_STANDARD_FORM_ATOL = 0x1p-26;
+
+struct StandardFormOptions {
+    ValidationOptions validation{};
+
+    // What counts as zero, in three places:
+    //   - a reduced state whose eigenvalues are at most this far apart is maximally mixed,
+    //     and refused
+    //   - an amplitude of at most this size fixes no phase
+    //   - an angle within this of the open end of its range is moved to the other end
+    //
+    // An error d in the state moves the form by about d / t when the smallest gap or
+    // amplitude it relies on is t, and passing over an amplitude of size t costs about t.
+    // For a state known to rounding, the square root of eps makes the two equal: the form
+    // is then good to about 1e-8 at worst, and to rounding for a state whose gaps and
+    // amplitudes are not small. For a state known to d, use the square root of d.
+    double atol = DEFAULT_STANDARD_FORM_ATOL;
+};
+
 namespace QuantumInfo {
 
 // -----------------------------------------------------------------------------
@@ -111,6 +142,31 @@ StateSchmidt schmidt_decomposition(const Statevector& sv, const std::vector<int>
 // bound is absolute, so a value of that size does not prove that the state is of the
 // W type. RuntimeFailure when a state let through by the policy makes it overflow.
 double three_tangle(const Statevector& sv, const ValidationOptions& validation = {});
+
+// -----------------------------------------------------------------------------
+// standard_form
+// -----------------------------------------------------------------------------
+//   sv      = a state none of whose one-qubit reduced states is maximally mixed
+//   options = see StandardFormOptions
+//
+// The same state for every state that differs from sv by one-qubit gates and a global
+// phase, after Kraus, Phys. Rev. Lett. 104, 020504 (2010):
+//   - the reduced state of every qubit is diagonal, with the larger eigenvalue first
+//   - going through the amplitudes in the order of their index, each one whose phase the
+//     earlier ones leave free is real and positive. Where they leave d values for it,
+//     2π/d apart, it has the one in (-π/d, π/d].
+//
+// The locals need not be the same for two such states: a gate that leaves the state alone
+// can always be added.
+//
+// InvalidArgument when a reduced state is maximally mixed, since the form is then not
+// unique. That is every qubit of the state of a gate (choi_state), and of GHZ. Use
+// local_unitary_equivalence for those, and to decide whether two states are equivalent
+// at all: two forms are equal only to within an error that depends on the state (see
+// StandardFormOptions::atol).
+//
+// Tested: the locals rebuild the form from sv to within 64·n·eps in norm.
+StandardForm standard_form(const Statevector& sv, const StandardFormOptions& options = {});
 
 }  // namespace QuantumInfo
 }  // namespace lindblad
