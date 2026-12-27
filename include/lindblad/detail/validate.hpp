@@ -10,6 +10,8 @@
 #pragma once
 
 #include "lindblad/detail/report.hpp"
+#include "lindblad/detail/text.hpp"
+#include "lindblad/types.hpp"
 
 #include <cstddef>
 #include <limits>
@@ -178,6 +180,15 @@ inline void check_circuit_has_qubits(int n_qubits, const char* ctx) {
     check_require(n_qubits >= 1, ctx,
                   "the circuit must have at least 1 qubit (got " +
                       std::to_string(n_qubits) + ")");
+}
+
+// The loss an MPS run accepts is a share of the state, so a value outside
+// [0, 1], NaN included, has no meaning.
+// max_loss = MPSSimulator::Options::max_loss, LocalBackend::Config::max_loss,
+//            QuditMPS::max_loss or QuditMPSOptions::max_loss
+inline void check_max_loss(const char* ctx, double max_loss) {
+    check_require(is_finite_strict(max_loss) && max_loss >= 0.0 && max_loss <= 1.0, ctx,
+                  "max_loss must be in [0, 1], got " + double_text(max_loss, 6));
 }
 
 // A channel must supply at least one Kraus operator.

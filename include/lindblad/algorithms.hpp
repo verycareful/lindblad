@@ -525,6 +525,10 @@ public:
         std::vector<int> secret;  // recovered s, each element in {0..d-1}
         int d;                    // qudit dimension used
         int n;                    // number of query qudits
+        // The largest share of the state any chain of an MPS call discarded, as
+        // estimated (QuditMPS::discarded_share); 0 on the other backends.
+        // Filled whatever QuditMPSOptions::loss_response is.
+        double loss = 0.0;
     };
 
     // Exposed for testing/inspection: returns the d²×d² CADD gate matrix for
@@ -543,7 +547,8 @@ public:
     static Result solve(const std::vector<int>& secret, int d,
                         int shots = 1, uint64_t seed = 0,
                         QuditBackend backend = QuditBackend::STATEVECTOR,
-                        const QuditNoiseModel* noise = nullptr);
+                        const QuditNoiseModel* noise = nullptr,
+                        const QuditMPSOptions& mps_options = {});
 };
 
 // =============================================================================
@@ -606,6 +611,10 @@ public:
         Verdict verdict;
         int d;
         int n;
+        // The largest share of the state any chain of an MPS call discarded, as
+        // estimated (QuditMPS::discarded_share); 0 on the other backends.
+        // Filled whatever QuditMPSOptions::loss_response is.
+        double loss = 0.0;
     };
 
     // Black-box (opaque function) oracle.
@@ -622,7 +631,8 @@ public:
         const std::function<int(const std::vector<int>&)>& f,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 
     // Structured (affine) oracle: f(x) = a·x + b (mod d), a single output row.
@@ -636,7 +646,8 @@ public:
         const QuditAffineOracle& oracle, int d,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 };
 
@@ -663,6 +674,10 @@ public:
         int num_iterations;
         int d;
         int n;
+        // The largest share of the state any chain of an MPS call discarded, as
+        // estimated (QuditMPS::discarded_share); 0 on the other backends.
+        // Filled whatever QuditMPSOptions::loss_response is.
+        double loss = 0.0;
     };
 
     // search — marks a single explicit target state.
@@ -674,7 +689,8 @@ public:
         int shots = 100,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 
     // search_with_oracle — marks states via arbitrary predicate.
@@ -686,7 +702,8 @@ public:
         int shots = 100,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 };
 
@@ -720,6 +737,10 @@ public:
         double phase_estimate;            // Σ_j digit_j / d^{j+1} ∈ [0, 1)
         int m;                            // number of clock qudits
         int d;                            // qudit dimension
+        // The largest share of the state any chain of an MPS call discarded, as
+        // estimated (QuditMPS::discarded_share); 0 on the other backends.
+        // Filled whatever QuditMPSOptions::loss_response is.
+        double loss = 0.0;
     };
 
     // U:          d×d row-major unitary matrix (size d*d).
@@ -732,7 +753,8 @@ public:
         const std::vector<Complex128>& eigenstate,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 };
 
@@ -771,6 +793,10 @@ public:
         int d;
         int n;
         int quantum_queries;       // number of quantum circuit executions
+        // The largest share of the state any chain of an MPS call discarded, as
+        // estimated (QuditMPS::discarded_share); 0 on the other backends.
+        // Filled whatever QuditMPSOptions::loss_response is.
+        double loss = 0.0;
     };
 
     // Black-box (opaque function) oracle.
@@ -788,7 +814,8 @@ public:
         int extra_samples = 3,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 
     // Structured (affine) oracle: f(x) = A·x + b (mod d), A is n×n (out = in = n).
@@ -802,7 +829,8 @@ public:
         int extra_samples = 3,
         uint64_t seed = 0,
         QuditBackend backend = QuditBackend::STATEVECTOR,
-        const QuditNoiseModel* noise = nullptr
+        const QuditNoiseModel* noise = nullptr,
+        const QuditMPSOptions& mps_options = {}
     );
 
 private:

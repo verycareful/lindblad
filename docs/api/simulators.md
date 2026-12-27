@@ -299,9 +299,6 @@ struct Options {
     std::size_t shot_team_min_cached_states = 0;  // 0 = default (8)
     ShotCounting shot_counting = ShotCounting::Auto;
     double shot_counting_distinct_fraction = 0;  // 0 = default (0.5)
-    int precision = 64;            // 32 or 64 bit (not yet used)
-    bool zero_threshold = true;
-    double threshold = 1e-10;      // Unused; for API compatibility
     bool fusion_enable = true;     // master switch for gate fusion
     int fusion_threshold = 0;      // min qubits to engage fusion; 0 = auto
     int fusion_max_qubit = 5;      // max fused-block width, 2..6
@@ -457,8 +454,6 @@ struct Options {
   counted under bitstrings when integers are faster (10^5 shots with 2413
   distinct outcomes on 24 threads took 11.8 ms under `Auto` and 9.2 ms under
   `Packed`); set `Packed` for such a run. Declared in `lindblad/types.hpp`
-- **precision**: Reserved for future 32-bit float variants
-- **zero_threshold**, **threshold**: Legacy fields; may be removed in future versions
 - **fusion_enable**: Master switch for the gate-fusion pre-pass (see Gate Fusion below); `false` runs every circuit unfused
 - **fusion_threshold**: Minimum circuit qubit count at which fusion engages. `0` (the default) lets cost decide at every size: a block forms only where the passes it saves, over every run of the plan, cost more than composing it (see [Gate Fusion](#gate-fusion-r117)). A positive value engages fusion from that width up and chooses the plan by the passes' costs alone, composing not weighed, as the caller asked for fusion at that size; below the width the circuit runs unfused. `run()` rejects negative values.
 - **fusion_max_qubit**: Maximum width of a fused block in qubits, valid range 2 to 6. Follows the Qiskit Aer option name; Aer's default width (5) is also the default here.
@@ -1878,6 +1873,56 @@ Rules:
   `MPS_DEFAULT_CUTOFF`. Under `CanonicalForm::Always` every split is canonical
   and the bound is rigorous throughout
 
+### Loss Limit
+
+A chain that needs more bonds than `max_bond_dim` allows is truncated, and its
+counts move away from the exact ones. The **loss** of a chain is the estimated
+share of the state its splits have discarded,
+$1 - \prod_k (1 - \varepsilon_k)$, from 0 (nothing) to 1. Read it with
+`MPSState::discarded_share()`. It is $1 -$ `fidelity_estimate()` while that figure
+exists, and it stays defined after a collapse, where it still says how much
+truncation took.
+
+`MPSSimulator::Options` limits it:
+
+```cpp
+double max_loss = MPS_LOSS_DEFAULT;               // 0.01
+LossResponse loss_response = LossResponse::Warn;  // Throw, Warn or Ignore
+```
+
+- `max_loss` is any value in $[0, 1]$. Three are named: `MPS_LOSS_STRICT`
+  ($10^{-6}$), `MPS_LOSS_DEFAULT` (0.01) and `MPS_LOSS_LENIENT` (0.1). A value
+  outside the range, NaN included, is refused with `InvalidArgument` before the
+  first gate. A loss equal to the limit is accepted, and 1 accepts any loss
+- `LossResponse::Throw` stops the run at the instruction that passed the limit,
+  with `RuntimeFailure`; the partial run is kept as for any failure during a run
+- `LossResponse::Warn` (default) finishes the run and then emits one warning with
+  the loss and the limit
+- `LossResponse::Ignore` says nothing, however much was discarded
+
+> **Warning:** under `LossResponse::Ignore` the counts can be badly wrong with no
+> exception, no warning and no note that the setting is on. The only trace is
+> `Result::loss`, so read it before you trust the answer.
+
+Whatever the response, the result carries the figures:
+
+- `Result::loss`: the largest loss of any chain the run evolved
+- `Result::shots_over_max_loss`: how many shots had a loss over `max_loss`
+
+Rules:
+
+- Where one pass serves every shot, all shots share its loss, so the count is 0 or
+  the number of shots. With `shots == 0` the run's one chain counts as 1
+- Where every shot evolves a chain (mid-circuit measurement, feedforward, reset),
+  the run is judged by its worst shot. One bad shot in a thousand is enough to
+  warn, and the count says how many there were. `Throw` names the lowest-numbered
+  shot over the limit, whatever the team
+- What seeding the run from a wider state discards counts, and a chain given as
+  the starting state brings its own loss
+- The loss is an estimate and not a bound. The limit is not compared with
+  `fidelity_lower_bound()`, which reaches 0 on circuits whose counts are still
+  nearly all right
+
 ### Gate Application via SVD
 
 **Single-qubit gate on site $i$**: the 2x2 matrix is contracted into the
@@ -2170,6 +2215,10 @@ simulators' `run(circuit, shots, seed)`.
   first move the orthogonality centre onto their block; `Auto` moves it only
   where truncation can bind (see [Canonical Form](#canonical-form)). Set on `MPSSimulator::options` for
   `run()` or on an `MPSState` driven directly
+- **max_loss** (`double`, default `MPS_LOSS_DEFAULT`, 0.01) and **loss_response**
+  (`LossResponse`, default `Warn`): how much of the state truncation may discard,
+  and what happens past it (see [Loss Limit](#loss-limit)). Set on
+  `MPSSimulator::options`
 - **qubit_limit** (`QubitLimit`, default `Enforce`): the chain's dense limit,
   25 qubits under `Enforce` and 31 under `Lift`, which a gate over three or
   more qubits, `MCX` with more than two controls, `MCP`, `PERMUTATION` and

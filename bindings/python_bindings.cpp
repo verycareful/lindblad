@@ -26,7 +26,9 @@
 
 namespace py = pybind11;
 
-PYBIND11_MODULE(lindblad_python, m) {
+// The module name has to match the file name CMakeLists.txt gives the target
+// (OUTPUT_NAME): Python looks for PyInit_<file name>.
+PYBIND11_MODULE(lindblad, m) {
     m.doc() = "lindblad — High-performance quantum computing framework";
 
     // =========================================================================
@@ -145,10 +147,11 @@ PYBIND11_MODULE(lindblad_python, m) {
         .def("repeat", &lindblad::QuantumCircuit::repeat)
         .def("control", &lindblad::QuantumCircuit::control, py::arg("num_ctrl_qubits") = 1)
         // Export
-        .def("to_qasm2", &lindblad::QuantumCircuit::to_qasm2)
-        // Bound through a lambda rather than by address so the no-argument
-        // Python call keeps working: QasmExportOptions is not registered as a
-        // Python type, so pybind11 cannot materialise the C++ default argument.
+        // Both bound through a lambda rather than by address so the no-argument
+        // Python call works: QasmExportOptions is not registered as a Python
+        // type, so pybind11 cannot materialise the C++ default argument.
+        .def("to_qasm2",
+             [](const lindblad::QuantumCircuit& c) { return c.to_qasm2(); })
         .def("to_qasm3",
              [](const lindblad::QuantumCircuit& c) { return c.to_qasm3(); })
         .def("to_json", &lindblad::QuantumCircuit::to_json)
@@ -173,7 +176,11 @@ PYBIND11_MODULE(lindblad_python, m) {
     // =========================================================================
     py::class_<lindblad::StatevectorSimulator>(m, "StatevectorSimulator")
         .def(py::init<>())
-        .def("run", &lindblad::StatevectorSimulator::run,
+        // Bound through a lambda: RunPlan, the fourth C++ parameter, is not
+        // registered as a Python type, so a Python run always uses the default.
+        .def("run",
+             [](lindblad::StatevectorSimulator& sim, const lindblad::QuantumCircuit& circuit,
+                int shots, uint64_t seed) { return sim.run(circuit, shots, seed); },
              py::arg("circuit"), py::arg("shots") = 0, py::arg("seed") = 0);
 
     py::class_<lindblad::StatevectorSimulator::Result>(m, "StatevectorResult")
@@ -223,6 +230,26 @@ PYBIND11_MODULE(lindblad_python, m) {
         .def("run_single", &lindblad::Sampler::run_single);
 
     // =========================================================================
+    // CouplingMap
+    // =========================================================================
+    // Registered before transpile: pybind11 converts a default argument to a
+    // Python object when the function is defined, which needs the type.
+    py::class_<lindblad::CouplingMap>(m, "CouplingMap")
+        .def(py::init<>())
+        .def(py::init<int>(), py::arg("n_physical_qubits"))
+        // A Python read of `edges` is a copy: assign a whole list to change it.
+        .def_readwrite("n_physical_qubits", &lindblad::CouplingMap::n_physical_qubits)
+        .def_readwrite("edges", &lindblad::CouplingMap::edges)
+        .def("is_connected", &lindblad::CouplingMap::is_connected, py::arg("q1"), py::arg("q2"))
+        .def("shortest_path", &lindblad::CouplingMap::shortest_path, py::arg("q1"), py::arg("q2"))
+        .def("distance_matrix", &lindblad::CouplingMap::distance_matrix)
+        .def("is_connected_graph", &lindblad::CouplingMap::is_connected_graph)
+        .def_static("linear", &lindblad::CouplingMap::linear, py::arg("n"))
+        .def_static("grid", &lindblad::CouplingMap::grid, py::arg("rows"), py::arg("cols"))
+        .def_static("heavy_hex", &lindblad::CouplingMap::heavy_hex, py::arg("n"))
+        .def_static("all_to_all", &lindblad::CouplingMap::all_to_all, py::arg("n"));
+
+    // =========================================================================
     // Transpile
     // =========================================================================
     m.def("transpile", &lindblad::transpile,
@@ -242,5 +269,13 @@ PYBIND11_MODULE(lindblad_python, m) {
 
     py::class_<lindblad::backends::BackendResult>(m, "BackendResult")
         .def_readonly("counts", &lindblad::backends::BackendResult::counts)
+        // The enumerator's name, such as "MPS".
+        .def_property_readonly("simulator", [](const lindblad::backends::BackendResult& r) {
+            return std::string(to_string(r.simulator));
+        })
+        .def_readonly("loss", &lindblad::backends::BackendResult::loss)
+        .def_readonly("shots_over_max_loss", &lindblad::backends::BackendResult::shots_over_max_loss)
+        .def_readonly("fidelity_estimate", &lindblad::backends::BackendResult::fidelity_estimate)
+        .def_readonly("fidelity_lower_bound", &lindblad::backends::BackendResult::fidelity_lower_bound)
         .def_readonly("simulation_time_seconds", &lindblad::backends::BackendResult::simulation_time_seconds);
 }

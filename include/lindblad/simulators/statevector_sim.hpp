@@ -141,9 +141,6 @@ public:
         // same in every mode.
         ShotCounting shot_counting = ShotCounting::Auto;
         double shot_counting_distinct_fraction = 0.0;
-        int precision = 64;            // 32 or 64 bit
-        bool zero_threshold = true;
-        double threshold = 1e-10;
 
         // Gate fusion. Option names follow Qiskit Aer for API parity; the
         // default engagement rule is cost-based rather than Aer's flat qubit

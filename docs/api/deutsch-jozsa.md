@@ -97,6 +97,7 @@ struct Result {
     QuditDeutschJozsa::Verdict verdict;  // CONSTANT or BALANCED
     int d;                               // qudit dimension
     int n;                               // number of query qudits
+    double loss = 0.0;                   // largest share of the state an MPS chain discarded
 };
 ```
 
@@ -106,13 +107,23 @@ struct Result {
 static Result solve(
     int n, int d,
     const std::function<int(const std::vector<int>&)>& f,
-    uint64_t seed = 0
+    uint64_t seed = 0,
+    QuditBackend backend = QuditBackend::STATEVECTOR,
+    const QuditNoiseModel* noise = nullptr,
+    const QuditMPSOptions& mps_options = {}
 );
 ```
+
+- `backend`: the simulator; `noise` is applied on `DENSITY_MATRIX` only
+- `mps_options`: bond cap and loss limit of the chains built on
+  `QuditBackend::MPS`. By default a call that discards more than 1% of the state
+  warns; see [Chain options](qudit-simulators.md#chain-options-for-the-algorithms)
 
 Runs the qudit Deutsch-Jozsa circuit (n+1 qudits) and measures once. Single-shot — deterministic under the promise. `seed` controls measurement sampling (result is identical for any seed under exact simulation).
 
 **Throws** `std::invalid_argument` if `d < 2`, `n < 1`, or `f` returns a value outside `[0, d)`.
+
+Also throws `InvalidArgument` (a `std::invalid_argument`) if `mps_options` holds a bond cap below 1 or a `max_loss` outside $[0, 1]$, on every backend, and `RuntimeFailure` under `LossResponse::Throw` when a chain passes the limit.
 
 ## Related Pages
 

@@ -21,6 +21,8 @@
 // StochasticSwap runs SABRE `trials` times with different random seeds for the
 // initial randomised layout perturbation and returns the best result.
 
+#include "lindblad/detail/report.hpp"
+#include "lindblad/errors.hpp"
 #include "lindblad/transpiler.hpp"
 
 #include <algorithm>
@@ -322,6 +324,20 @@ static SabreRoutingResult sabre_route(
     return {DAGCircuit::from_circuit(out_qc), swap_count};
 }
 
+// Refuses a circuit wider than the map. Its layout would hold physical qubits
+// the map does not have, and those index the distance matrix out of range.
+//
+// n_circuit  = qubit wires of the circuit
+// n_physical = physical qubits of the coupling map
+// ctx        = pass the message names
+static void check_circuit_fits(int n_circuit, int n_physical, const char* ctx) {
+    if (n_circuit <= n_physical) return;
+    detail::raise<InvalidArgument>(
+        ctx, "circuit has " + std::to_string(n_circuit) +
+                 " qubits but the coupling map has only " +
+                 std::to_string(n_physical) + " physical qubits");
+}
+
 // =============================================================================
 // SabreSwap
 // =============================================================================
@@ -331,14 +347,7 @@ DAGCircuit SabreSwap::run(const DAGCircuit& dag, const TranspilationContext& ctx
 
     const int N = dag.n_qubits;
     const int P = ctx.coupling_map.n_physical_qubits;
-    if (N > P) {
-        // Without this, layout values >= P index the distance matrix out of
-        // range.
-        throw std::invalid_argument(
-            "lindblad::SabreSwap: circuit has " + std::to_string(N) +
-            " qubits but the coupling map has only " + std::to_string(P) +
-            " physical qubits");
-    }
+    check_circuit_fits(N, P, "lindblad::SabreSwap");
     auto dist = ctx.coupling_map.distance_matrix();
 
     // Initial layout from the context, validated: a wrong-sized layout must
@@ -398,6 +407,7 @@ DAGCircuit StochasticSwap::run(const DAGCircuit& dag, const TranspilationContext
     if (ctx.coupling_map.n_physical_qubits == 0) return dag;
 
     int N = dag.n_qubits;
+    check_circuit_fits(N, ctx.coupling_map.n_physical_qubits, "lindblad::StochasticSwap");
     auto dist = ctx.coupling_map.distance_matrix();
 
     std::mt19937 rng(seed);
@@ -408,9 +418,7 @@ DAGCircuit StochasticSwap::run(const DAGCircuit& dag, const TranspilationContext
         // Generate a random layout
         std::vector<int> layout(N);
         std::iota(layout.begin(), layout.end(), 0);
-        if (N <= ctx.coupling_map.n_physical_qubits) {
-            std::shuffle(layout.begin(), layout.end(), rng);
-        }
+        std::shuffle(layout.begin(), layout.end(), rng);
 
         auto result = sabre_route(dag, layout, ctx.coupling_map, dist, 0.5);
         if (result.swap_count < best_swaps) {
