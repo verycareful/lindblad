@@ -145,6 +145,11 @@ set(EIGEN_BUILD_PKGCONFIG OFF CACHE BOOL "" FORCE)
 option(LINDBLAD_BUILD_TESTS      "Build test suite (ON when building Lindblad directly, OFF when consumed as a dependency)" ${PROJECT_IS_TOP_LEVEL})
 option(LINDBLAD_BUILD_BENCHMARKS "Build benchmarks (ON when building Lindblad directly, OFF when consumed as a dependency)" ${PROJECT_IS_TOP_LEVEL})
 option(LINDBLAD_BUILD_PYTHON     "Build Python bindings" OFF)
+if(LINDBLAD_BUILD_PYTHON)
+    # The Python module is a shared library that links the static core and the
+    # core's static dependencies, so all of them need position-independent code.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 # Dumps one representative two-site block per distinct shape, plus a shape
 # histogram, so an SVD kernel can be benchmarked against the matrices a
 # simulation actually produces rather than synthetic ones. OFF everywhere but a

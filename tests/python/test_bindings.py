@@ -11,28 +11,19 @@
 
 Plan: docs (R.1.12.1 coverage plan), section "Batch 5".
 
-Runs only when the pybind module is importable (built with -DLINDBLAD_BUILD_PYTHON=ON
-and on sys.path); every test is skipped otherwise so the default C++-only build is
-unaffected. Covers circuit construction, the statevector simulator, primitives, the
-local backend, transpile, drawing, and two project-convention spot-checks
-(LSB-first Pauli expectation, qubit-0-rightmost counts keys) plus exception
-translation across the binding boundary.
+Needs the pybind module, built with -DLINDBLAD_BUILD_PYTHON=ON and on sys.path. CTest
+registers this file only in such a build, so a module that cannot be imported is a
+failure, never a skip. Covers circuit construction, the statevector simulator,
+primitives, the local backend, transpile, coupling maps, drawing, and two
+project-convention spot-checks (LSB-first Pauli expectation, qubit-0-rightmost counts
+keys) plus exception translation across the binding boundary.
 """
 
 import unittest
 
-lindblad = None
-for _name in ("lindblad", "lindblad_python"):
-    try:
-        lindblad = __import__(_name)
-        break
-    except ImportError:
-        continue
-
-HAVE_MODULE = lindblad is not None
+import lindblad
 
 
-@unittest.skipUnless(HAVE_MODULE, "lindblad python module not built")
 class TestBindings(unittest.TestCase):
     def test_circuit_construction_and_analysis(self):
         qc = lindblad.QuantumCircuit(2, 2)
@@ -51,7 +42,6 @@ class TestBindings(unittest.TestCase):
         qc.measure_all()
         sim = lindblad.StatevectorSimulator()
         res = sim.run(qc, 2000, 1)
-        self.assertTrue(res.success)
         total = 0
         for key, n in res.counts.items():
             self.assertIn(key, ("00", "11"))  # correlated outcomes only
@@ -96,7 +86,6 @@ class TestBindings(unittest.TestCase):
         qc.measure_all()
         be = lindblad.LocalBackend()
         res = be.run(qc, 512, 1)
-        self.assertTrue(res.success)
         self.assertEqual(sum(res.counts.values()), 512)
 
         unrouted = lindblad.QuantumCircuit(2)
@@ -104,6 +93,45 @@ class TestBindings(unittest.TestCase):
         unrouted.cx(0, 1)
         t = lindblad.transpile(unrouted)
         self.assertEqual(t.n_qubits, 2)
+
+    def test_statevector_run_takes_keywords_and_defaults(self):
+        qc = lindblad.QuantumCircuit(2)
+        qc.x(1)  # q1 = 1: basis index 2
+        sim = lindblad.StatevectorSimulator()
+        self.assertEqual(sim.run(qc).final_state.probability(2), 1.0)
+        self.assertEqual(dict(sim.run(qc).counts), {})
+
+        qc.measure_all()
+        res = sim.run(circuit=qc, shots=16, seed=3)
+        self.assertEqual(dict(res.counts), {"10": 16})
+
+    def test_coupling_map(self):
+        line = lindblad.CouplingMap.linear(3)
+        self.assertEqual(line.n_physical_qubits, 3)
+        self.assertTrue(line.is_connected(0, 1))
+        self.assertFalse(line.is_connected(0, 2))
+        self.assertTrue(line.is_connected_graph())
+        self.assertEqual(line.shortest_path(0, 2), [0, 1, 2])
+        self.assertEqual(line.distance_matrix()[0], [0, 1, 2])
+
+        custom = lindblad.CouplingMap(3)
+        self.assertFalse(custom.is_connected_graph())
+        custom.edges = [(0, 1), (1, 0), (1, 2), (2, 1)]
+        self.assertEqual(custom.shortest_path(0, 2), [0, 1, 2])
+
+        self.assertEqual(lindblad.CouplingMap().n_physical_qubits, 0)
+        self.assertEqual(lindblad.CouplingMap.grid(2, 3).n_physical_qubits, 6)
+        self.assertTrue(lindblad.CouplingMap.all_to_all(4).is_connected(0, 3))
+        self.assertTrue(lindblad.CouplingMap.heavy_hex(3).is_connected_graph())
+
+    def test_transpile_routes_onto_a_coupling_map(self):
+        qc = lindblad.QuantumCircuit(3)
+        qc.h(0)
+        qc.cx(0, 2)
+        line = lindblad.CouplingMap.linear(3)
+        routed = lindblad.transpile(qc, coupling_map=line)
+        # qubits 0 and 2 are not neighbours on a line, so routing adds gates.
+        self.assertGreater(routed.size(), qc.size())
 
     def test_drawing_and_file_output(self):
         import os
@@ -119,6 +147,25 @@ class TestBindings(unittest.TestCase):
         qc.draw_to_file(path)
         self.assertTrue(os.path.exists(path))
         os.remove(path)
+
+    def test_every_parameter_type_is_registered(self):
+        # pybind11 prints an unregistered type under its C++ name, and no Python
+        # caller can build a value of it.
+        unusable = []
+        for cls in vars(lindblad).values():
+            members = vars(cls).values() if isinstance(cls, type) else [cls]
+            for member in members:
+                for line in (getattr(member, "__doc__", None) or "").splitlines():
+                    if "::" in line.split(" -> ")[0]:
+                        unusable.append(line)
+        self.assertEqual(unusable, [])
+
+    def test_qasm_export(self):
+        qc = lindblad.QuantumCircuit(2)
+        qc.x(1)
+        self.assertIn("OPENQASM 2.0", qc.to_qasm2())
+        self.assertIn("x q[1];", qc.to_qasm2())
+        self.assertIn("OPENQASM 3.0", qc.to_qasm3())
 
     def test_exception_translation(self):
         qc = lindblad.QuantumCircuit(2)

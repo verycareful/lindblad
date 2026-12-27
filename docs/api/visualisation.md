@@ -154,8 +154,8 @@ performance-sensitive or scripted workflow, call `QuantumCircuit::draw()` /
 
 The Python bindings declare `DrawMode`, `ParamFormat`, `DrawOptions`,
 `QuantumCircuit.draw()`, and `QuantumCircuit.draw_to_file()`. They are
-unmaintained: no CI leg and no test builds them, so nothing checks that they
-compile against the current C++ API (see
+unmaintained: no CI leg builds them, and their test runs only in a build that
+enables them (see
 [Python Binding Build](../BuildAndTest.md#python-binding-build)). Call the
 visualiser from C++.
 
