@@ -13,9 +13,7 @@
 // Covers gate-error attachment and matching (exact-qubit vs all-qubit, order
 // sensitivity), before/after-gate ordering as an observable DM difference,
 // is_ideal, from_t1_t2 (filtering + throws), and the ReadoutError assignment
-// matrix. Includes one EXPECTED-RED test asserting that readout errors affect
-// counts (the DM simulator does not yet apply them; ships red + issue per the
-// new-bug policy). Test-only release content.
+// matrix, and that readout errors affect the counts of the DM simulator.
 
 #include <gtest/gtest.h>
 
@@ -127,8 +125,7 @@ TEST(R1121NoiseModel, AssignmentMatrixColumnsAreStochastic) {
 }
 
 // =============================================================================
-// REGRESSION (shipped red in R.1.12.1, fixed in R.1.12.2): the
-// DensityMatrixSimulator applies per-qubit readout errors to every sampled
+// The DensityMatrixSimulator applies per-qubit readout errors to every sampled
 // MEASURE outcome through the confusion matrix; the state itself stays
 // collapsed to the true outcome.
 // =============================================================================

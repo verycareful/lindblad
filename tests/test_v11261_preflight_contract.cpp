@@ -8,34 +8,24 @@
 // Commercial License Agreement with the Author.
 
 // 1.1.26.1 test wave - the whole plan is validated before the run, not during
-// it. EVERY TEST IN THE FIRST TWO SECTIONS OF THIS FILE SHIPS RED.
+// it.
 //
-// The harness states its own principle: an anchor is resolved "before any state
-// is touched", because a failure found later costs the run and arrives as an
-// ambiguous half-result. 1.1.26.0 applies that principle to anchors and to
-// nothing else. Every other mistake a caller can make in a plan is found
-// lazily: an out-of-range amplitude index and a malformed entropy region on the
-// first firing, and a duplicate bundle label only at end_run, after the entire
-// simulation has been paid for.
-//
-// These tests assert the intended contract rather than the shipped behaviour,
-// so they are red until 1.1.26.2 corrects it. They are written to fail on
-// exactly one assertion each: the run does fail today, so `success` is already
-// false, and what is red is WHEN it failed.
+// An anchor is resolved before any state is touched, because a failure found
+// later costs the run and arrives as an ambiguous half-result. The same holds
+// for every other mistake a caller can make in a plan: an out-of-range amplitude
+// index, a malformed entropy region, a duplicate bundle label.
 //
 // The discriminator is a witness. A recorder is attached to every_instruction
-// alongside the offending observer at at_end. Under the intended contract the
-// verdict is reached before any state is touched and the witness never fires;
-// under the shipped behaviour the witness fires once per instruction and only
-// then does the offending observer refuse. The count separates the two exactly,
-// which a success flag alone cannot.
+// alongside the offending observer at at_end. When the verdict is reached before
+// any state is touched, the witness never fires; when it is reached during the
+// run, the witness has fired once per instruction by then. The count separates
+// the two exactly, which a success flag alone cannot.
 //
-// The third section is NOT red and must never become red. It pins the boundary
-// of this change: a conversion or cost refusal is what Response::Warn and
-// Response::Ignore exist to omit, so moving those decisions earlier must move
-// WHEN the verdict is reached without changing WHAT it is. A fix that turns
-// every knob-governed refusal into a pre-flight throw would empty both of those
-// enumerators of meaning, and these tests are what catches that.
+// The last section pins the boundary of the rule: a conversion or cost refusal
+// is what Response::Warn and Response::Ignore exist to omit, so deciding it
+// before the run fixes WHEN the verdict is reached without changing WHAT it is.
+// Turning every knob-governed refusal into a pre-flight throw would empty both
+// of those enumerators of meaning, and these tests are what catches that.
 
 #include <gtest/gtest.h>
 
@@ -110,11 +100,11 @@ void expect_refused_at_preflight(const Verdict& v) {
 }  // namespace
 
 // =============================================================================
-// EXPECTED-RED: caller errors, which must be refused before the run
+// Caller errors, which must be refused before the run
 // =============================================================================
 // Each of these is decidable from the plan and the register width alone. None
 // of them needs a circuit to have run, a state to exist, or an anchor to have
-// fired. All of them are found today on the first firing.
+// fired.
 
 TEST(V11261PreflightContract, AnOutOfRangeAmplitudeIndexIsRefusedBeforeTheRun) {
     // Four qubits hold sixteen amplitudes, so index 64 names nothing. The
@@ -159,8 +149,8 @@ TEST(V11261PreflightContract, ACutNamingEveryQubitIsRefusedBeforeTheRun) {
 
 TEST(V11261PreflightContract, ADuplicateLabelIsRefusedBeforeTheRun) {
     // The worst of the group. Two observers sharing a label is a property of
-    // the PLAN: it needs no circuit, no state and no run, and today it is paid
-    // for with the entire simulation and refused at the end of it.
+    // the PLAN: it needs no circuit, no state and no run. Found at end_run, it
+    // would cost the entire simulation.
     RunPlan plan;
     plan.observations.observe(Anchor::at_end(), std::make_shared<PurityObserver>("same"));
     plan.observations.observe(Anchor::at_end(), std::make_shared<ProbabilityObserver>("same"));
@@ -169,7 +159,7 @@ TEST(V11261PreflightContract, ADuplicateLabelIsRefusedBeforeTheRun) {
 }
 
 // =============================================================================
-// EXPECTED-RED: a failed run hands back nothing
+// A failed run hands back nothing
 // =============================================================================
 
 TEST(V11261PreflightContract, AFailedRunLeavesTheBundleEmpty) {
@@ -192,7 +182,7 @@ TEST(V11261PreflightContract, AFailedRunLeavesTheBundleEmpty) {
 }
 
 // =============================================================================
-// EXPECTED-RED: knob-governed refusals, decided before the run
+// Knob-governed refusals, decided before the run
 // =============================================================================
 // These differ from the group above in WHAT the verdict is, not in when it
 // should be reached. Under Response::Throw a refusal fails the run, so the
@@ -226,10 +216,9 @@ TEST(V11261PreflightContract, AnOverGuardConversionIsRefusedBeforeTheRun) {
 }
 
 // =============================================================================
-// GREEN, and the boundary of the change: the knobs still govern
+// The boundary of the rule: the knobs still govern
 // =============================================================================
-// Nothing below is red. These pin what must NOT change when the decisions above
-// move earlier. A refusal that Warn or Ignore is meant to absorb must stay
+// These pin what an early decision must NOT change. A refusal that Warn or Ignore is meant to absorb must stay
 // absorbed: an observation the backend cannot produce is omissible by design,
 // which is the whole reason Response exists as a separate knob from Conversion.
 

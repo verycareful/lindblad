@@ -4,6 +4,134 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.34.0] - 2026-12-27
+
+Gates can now be treated as states, split across their qubits, brought to a canonical form
+beyond two qubits, and compared with each other up to one-qubit gates. `AUTO` prefers the
+exact simulator, a truncated MPS run says how much it lost, and the Python bindings build
+again. Closes #92, #172, #184, #185, #187, #188, #190, #191 and #195.
+
+### Added
+
+Gates, in `gate_analysis.hpp` (#172):
+
+- `choi_state`: a gate on n qubits as a state on 2n, with the outputs on the low qubits.
+- `operator_schmidt`: the coefficients and factors of a matrix across any split of its
+  qubits.
+- `entangling_power`: the mean over every split, or for one.
+- `concurrence_canonical_decomposition` and `concurrence_spectrum`: the counterpart of the
+  KAK decomposition for 2 to 6 qubits, or 8 with `QubitLimit::Lift`.
+- `locally_equivalent`: whether two gates differ only by one-qubit gates before and after,
+  and by which.
+
+Pure states, in the new header `state_analysis.hpp` (#172):
+
+- `schmidt_decomposition` across any split, and `three_tangle`.
+- `standard_form`: one representative of a state up to one-qubit gates, after Kraus. It
+  refuses a state with a maximally mixed qubit.
+- `local_unitary_equivalence`: whether two states differ only by one-qubit gates. It answers
+  `Equivalent`, with the gates; `Inequivalent`, when no such gates reach `atol`; or
+  `Undecided`, which is left for some highly symmetric states.
+
+MPS truncation:
+
+- **A limit on what truncation may discard** (#185, #187). `max_loss`, 0.01 by default, and
+  `loss_response` (`Throw`, `Warn` or `Ignore`) are on `MPSSimulator::Options`,
+  `LocalBackend::Config` and `QuditMPS`. The five qudit algorithms take them, and the bond
+  cap, in a last argument, `QuditMPSOptions`.
+- The loss itself: `loss` in the results, `discarded_share()` on a chain, and
+  `shots_over_max_loss` for a run on qubits.
+- `BackendResult` names the simulator that ran and carries the fidelity figures.
+
+### Changed
+
+- **`AUTO` runs a circuit on the exact statevector while the register is within its qubit
+  limit and the run fits the memory cap**, and on MPS beyond either (#185). It switched to MPS
+  past 20 qubits. A shallow circuit on 21 to 30 qubits can now take longer: name
+  `SimType::MPS` to keep the old choice.
+- **An MPS run, a `QuditMPS` or a qudit algorithm that discards more than 1% of the state
+  now warns.**
+- **Nelder-Mead and BOBYQA run on FLOP** (#92). They take other steps, so results for a seed
+  change, and they measure `convergence_threshold` against `initial_step`. `COBYLA`, the
+  default, gives the same bits as before.
+- `SvdRejection::Ignore` reports nothing: no note that it is set, and no warning when a
+  factorisation is retried or used unverified. The answer is the same.
+- CMake 3.25 is the declared minimum. FLOP already needed it.
+
+### Fixed
+
+- **`AUTO` returned wrong counts without a warning** when a circuit past 20 qubits needed
+  more than 64 bonds (#185).
+- **`QuditSimon` and the other qudit algorithms on MPS lost part of the state without a
+  warning** past 64 bonds (#187).
+- **`CouplingMap` read and wrote out of bounds** for an edge or a qubit outside the map, also
+  through `transpile` (#191). Both are refused with `OutOfRange`, and a negative qubit count
+  with `InvalidArgument`. A map with edges but no qubit count is refused too.
+- `StochasticSwap` refuses a circuit wider than the map. It read out of bounds.
+- `CouplingMap::is_connected_graph` called a map connected when only the last qubit could be
+  reached from the first (#190).
+- **The Python bindings compile, link and import** (#188), and their tests fail when they do
+  not. `CouplingMap` is available from Python.
+- The build no longer patches a dependency to configure under CMake 4 (#92).
+- Coverage builds could fail in `linalg::eigh`, or return vectors that are not orthonormal
+  from `SVDMethod::EigenBDC`, for very large or very small entries.
+
+### Removed
+
+Code that sets one of these options no longer compiles. Delete the line: none of them ever
+changed a result.
+
+- `precision`, `zero_threshold` and `threshold` of `StatevectorSimulator::Options` (#184).
+- `lambda_co2` of `MAQAOA::Options` (#195).
+
+NLopt is no longer a dependency, and with it goes the only LGPL component (#92). The
+optimizer name `NLOPT_COBYLA` is unknown now: it warns and runs `COBYLA`.
+
+### Known issues
+
+- When automatic fusion has merged gates, an error in a statevector run names the
+  instruction's position in the fused circuit (#200).
+- `standard_form` throws `RuntimeFailure` when the integers behind its phases pass 60 bits.
+
+### Tests
+
+- 132 more tests, in 18 more suites. 86 of them cover the new functions on gates and
+  states: all 432 kinds of three-qubit gates against copies with random one-qubit gates,
+  nearly symmetric states with gaps down to 1e-15, and sparse states on up to 18 qubits.
+- The loss limits are tested against losses known in closed form, and the coupling map
+  checks through every function that reads the map.
+- The Python binding tests import the module unconditionally, so a broken module fails them.
+- The settling tests skip in a coverage build where one team size wins at every width.
+
+### Results
+
+Six configurations of `lindblad_tests`, no failures (CachyOS Linux, Ryzen 9 7900X,
+native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4379 | 4369 | 10 | 0 | 78.2 s |
+| Clang 23.1.7 | native | harvest | 4379 | 4376 | 3 | 0 | 75.8 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4379 | 4376 | 3 | 0 | 74.4 s |
+| GCC 14.3.1 | native | harvest | 4379 | 4372 | 7 | 0 | 119.6 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4379 | 4371 | 8 | 0 | 132.8 s |
+| Clang 20.1.8 | native | harvest | 4379 | 4376 | 3 | 0 | 76.1 s |
+
+4379 tests across 452 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+four or five threading tests.
+
+Each time is for the suite in one process.
+
+`lindblad_process_tests` adds 115 tests across 24 suites. All four of its CTest
+configurations run without a failure on all six builds. 9 or 10 of the 115 are skipped in
+the plain configuration, and the passive and endless ones, which test Clang's OpenMP
+runtime, skip on GCC.
+
+The Python tool suites pass: 90 tests (5 skipped) and the 5 histogram tests. The 13 tests
+of the Python bindings pass, built with Clang 23.
+
 ## [1.1.33.1] - 2026-12-27
 
 The gate analysis and the matrix decompositions of 1.1.33.0 are now tested against Qiskit

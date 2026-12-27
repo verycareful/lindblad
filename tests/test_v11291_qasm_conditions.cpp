@@ -23,15 +23,6 @@
 // value is a condition that can never hold and is refused rather than parsed
 // into dead code. The same value rule binds the OpenQASM 3 parser, whose
 // grammar does admit leading zeros in a decimal literal.
-//
-// FIVE TESTS SHIP RED in this release, each pinning the strict reading above
-// against a parser that currently accepts the input:
-//   V11291QasmConditions.Qasm2AnEmptyValueIsRefused
-//   V11291QasmConditions.Qasm2BarrierAfterIfIsRefused
-//   V11291QasmConditions.Qasm2ValueSpellingsTheGrammarForbidsAreRefused
-//   V11291QasmConditions.Qasm3BitConditionOutsideZeroOneIsRefused
-//   V11291QasmConditions.Qasm3OneBitRegisterConditionOutsideZeroOneIsRefused
-// The parser changes that turn them green belong to the next patch release.
 
 #include <gtest/gtest.h>
 
