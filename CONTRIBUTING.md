@@ -8,6 +8,8 @@ Thank you for your interest in improving Lindblad. All of the following contribu
 - **Performance benchmarks** — new benchmark cases or profiling results
 - **Anything else** — if you are unsure, open an issue and ask
 
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Licensing of Contributions
 
 By submitting any contribution you grant the author (Sricharan Suresh) a perpetual, worldwide, irrevocable, non-exclusive, royalty-free license to use, reproduce, modify, adapt, publish, distribute, sublicense, and commercialize the contribution under any license terms the author chooses. **You retain copyright ownership of your contribution.** Full terms are in §6.3–6.4 of [LICENSE](LICENSE).
@@ -27,27 +29,25 @@ For all PRs:
 
 The author retains sole discretion over whether to accept, modify, or reject any contribution (LICENSE §6.5).
 
-## AI-Assisted Contributions
+## AI tools
 
-AI tools (Copilot, Claude, GPT, etc.) may be used to help draft code, write tests, or prepare reviews and PR descriptions. However:
+AI-generated code and other AI-assisted contributions are welcome, on these terms:
 
-> **Lindblad is ~40,000+ lines of C++23 with non-trivial invariants** (qubit ordering conventions, SIMD memory layout, Lindblad master-equation semantics, transpiler correctness). AI models hallucinate frequently on codebases of this size and complexity.
-
-**Every AI-assisted contribution must be fully verified by the human contributor before submission.** This means:
-
-- Read every line the AI produced. Do not submit output you have not personally reviewed.
-- Run the relevant tests and confirm they pass.
-- Verify that any new test added by the AI actually exercises the claim it makes — AI-generated tests frequently test the wrong thing or produce vacuous assertions.
-- For bug reports drafted with AI help: reproduce the issue yourself before filing. Do not file hallucinated bugs.
-- For AI-written PR descriptions or review comments: confirm every claim against the actual source code.
-
-PRs that contain verifiable AI hallucinations (wrong function names, wrong invariants, fabricated test failures) will be closed without further review.
+- **A person is the author.** You are the author of what you submit and you answer for
+  it, including the parts an AI tool wrote: that it works, that you have the right to
+  submit it, and any question that comes up in review. I advise against listing an AI
+  tool as a co-author, because it blurs who is responsible, but it is not prohibited.
+  Listing one does not move any of that responsibility off you.
+- **A person makes the creative decisions.** What to build, how it is designed and
+  which trade-offs to accept are your choices. A tool may suggest options and write the
+  code for the one you chose.
 
 ## Code Style
 
 Lindblad follows the conventions described in the source and summarised here:
 
 - **Qubit ordering**: LSB at qubit 0 throughout — `amp[K]` directly encodes the integer K where qubit i contributes 2^i. See [docs/Architecture.md](docs/Architecture.md) for the full convention and worked examples. Any algorithm or test that interprets qubit states as integers must verify the convention end-to-end with a non-symmetric value.
+- **File headers**: every source file starts with the copyright and `SPDX-License-Identifier: LicenseRef-Lindblad-2.3` lines the other files carry. The year is the year the file is written. `python3 tools/check_headers.py` checks it.
 - **Section headers**: `// ===...===` border, class name and brief description on the next line.
 - **Function comments**: multi-line `//` blocks above the function; parameters documented as `param_name = description`.
 - **Inline comments**: one space after the declaration, e.g. `int dim; // 2^n_qubits`.
@@ -71,12 +71,12 @@ Issues carry one TYPE label (`bug`, `feature`, `docs`, `ci`, `performance`,
 when results are wrong or unavailable. Bugs additionally carry exactly one
 severity label:
 
-- `critical` : silent wrong results, memory corruption, data loss, or a crash
+- `severity:critical` : silent wrong results, memory corruption, data loss, or a crash
   on a mainline path
-- `high` : a mainline capability is unavailable with no reasonable workaround
-- `medium` : a loud failure (clean throw, no silent wrongness) of a supported
+- `severity:high` : a mainline capability is unavailable with no reasonable workaround
+- `severity:medium` : a loud failure (clean throw, no silent wrongness) of a supported
   path, with a workaround or a scheduled fix
-- `low` : cosmetic or minor ergonomics
+- `severity:low` : cosmetic or minor ergonomics
 
 Tie-break: silent wrongness always outranks loud failure. Maintainers may
 adjust labels after triage; suggesting them in the report is welcome but not
@@ -87,7 +87,7 @@ required.
 A good bug report includes, in this order:
 
 - **Summary** — what is wrong, where, and why it happens (when known).
-- **Version** — the release observed (`lindblad --version` or the
+- **Version** — the release observed (the
   `LINDBLAD_VERSION_LABEL` macro).
 - **Reproduction** — the smallest circuit or call sequence that triggers the
   bug. If an existing test pins the behavior, name it.
@@ -97,7 +97,7 @@ A good bug report includes, in this order:
 
 If you are filing a report based on a comparison with Qiskit or another
 reference simulator, include the reference output too. Reproduce the issue
-yourself before filing (see the AI-assisted contributions section above).
+yourself before filing.
 
 ### Feature requests
 

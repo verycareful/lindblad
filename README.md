@@ -1,10 +1,19 @@
 # Lindblad
 [![CI](https://img.shields.io/github/actions/workflow/status/verycareful/lindblad/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/verycareful/lindblad/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-1.1.34.1-blue?style=flat-square)](CHANGELOG.md)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square&logo=cplusplus&logoColor=white)](https://isocpp.org/)
 [![CMake](https://img.shields.io/badge/CMake-3.25+-064F8C?style=flat-square&logo=cmake&logoColor=white)](https://cmake.org/)
-[![License: Lindblad v2.3](https://img.shields.io/badge/License-Lindblad%20v2.3-red.svg)](LICENSE)
+[![OpenMP](https://img.shields.io/badge/OpenMP-required-555555?style=flat-square)](https://www.openmp.org/)
+[![Eigen](https://img.shields.io/badge/Eigen-5.0.0-555555?style=flat-square)](https://gitlab.com/libeigen/eigen)
+[![autonne](https://img.shields.io/badge/autonne-0.3.1-555555?style=flat-square)](https://github.com/shek014/autonne)
+[![FLOP](https://img.shields.io/badge/FLOP-0.1.2.3-555555?style=flat-square)](https://github.com/verycareful/FLOP)
+[![pybind11](https://img.shields.io/badge/pybind11-2.12.0-555555?style=flat-square)](https://github.com/pybind/pybind11)
+[![GoogleTest](https://img.shields.io/badge/GoogleTest-1.14.0-555555?style=flat-square)](https://github.com/google/googletest)
+[![Google Benchmark](https://img.shields.io/badge/Google%20Benchmark-1.8.3-555555?style=flat-square)](https://github.com/google/benchmark)
+[![License: Lindblad v2.3](https://img.shields.io/badge/License-Lindblad%20v2.3-red?style=flat-square)](LICENSE)
 [![Status: Active](https://img.shields.io/badge/Status-Active-brightgreen?style=flat-square)](.)
-[![Version](https://img.shields.io/badge/version-1.1.34.0-blue?style=flat-square)](CHANGELOG.md)
+
+<!-- Plain badges (no shields.io logo): OpenMP, Eigen, autonne, FLOP, pybind11, GoogleTest, Google Benchmark. Swap one if a logo appears. -->
 
 > **License Notice:** This software is **proprietary and source-available**. Free for non-commercial and academic use only. Commercial use of any kind requires a separate written license agreement. Private non-commercial redistribution to specific peers/collaborators is permitted under the same license terms, for both unmodified copies (§3.1) and modifications (§3.2 of [LICENSE](LICENSE)). **Public redistribution in any form — including forks, copies, mirrors, package registries, and derivative works — is strictly prohibited without explicit written authorization from the author.** Public GitHub forks are technically permitted by GitHub's platform but are **not licensed** under this agreement for any purpose other than reviewing or submitting contributions via pull request; any other use of a fork constitutes a violation. By submitting any contribution (pull request, code snippet, bug fix, or similar) you grant the author a perpetual, irrevocable license to use and commercialize it while retaining your own copyright — see §6.3 of [LICENSE](LICENSE). See [LICENSE](LICENSE) for full terms — `lindblad.software@proton.me` for licensing inquiries.
 

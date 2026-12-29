@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Sricharan Suresh (github.com/verycareful)
+# SPDX-License-Identifier: LicenseRef-Lindblad-2.3
+#
 # CI matrix, all Ubuntu 24.04:
 #   [GCC 13, Clang 18] x [Debug, Release], plus Clang 20 Release.
 # The Clang 20 leg spans a compiler generation rather than a platform. Nothing
@@ -20,8 +23,8 @@
 # compiler + ninja + an OpenMP runtime (GCC bundles libgomp; clang's libomp is
 # separate).
 # `build-test-windows` runs only when the dispatch asks for it; see the note on
-# that job. Two further jobs run alongside the matrix and do not depend on it:
-# `line-endings` (repository hygiene, no compiler needed) and `coverage` (an
+# that job. Three further jobs run alongside the matrix and do not depend on it:
+# `line-endings` and `file-headers` (repository hygiene, no compiler needed) and `coverage` (an
 # instrumented build whose report is uploaded as an artifact).
 
 name: CI
@@ -243,6 +246,16 @@ jobs:
 
       - name: Check tracked files against the LF policy
         run: python3 tools/check_line_endings.py
+
+  # Every source file carries its SPDX line and its copyright line.
+  file-headers:
+    name: file headers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check source files for their licence header
+        run: python3 tools/check_headers.py
 
   # Coverage report, published as a downloadable artifact so the number is
   # tracked per release instead of measured by hand.

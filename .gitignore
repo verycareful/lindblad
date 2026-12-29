@@ -34,11 +34,14 @@ outputs/
 Audit docs/
 docs/plans
 docs/superpowers/
-# GitHub Actions workflows are public CI; everything else under .github/
-# (e.g. local tooling hooks) stays maintainer-local. Directory ignores cannot
+# GitHub Actions workflows, the issue forms and the pull request template are
+# public; everything else under .github/ (e.g. local tooling hooks) stays
+# maintainer-local. Directory ignores cannot
 # be re-included below (same trap as /tools/), hence .github/* + negation.
 .github/*
 !.github/workflows/
+!.github/ISSUE_TEMPLATE/
+!.github/pull_request_template.md
 local/
 
 # Claude
@@ -72,12 +75,15 @@ CLAUDE.md
 # tool.
 # Fifth exception: gen_reference_values.py writes a committed test header, so a
 # clone without it cannot regenerate or check that header.
+# Sixth exception: check_headers.py is run by the CI file-headers job and by the
+# committed tests/tools/test_check_headers.py.
 /tools/*
 !/tools/bench_report.py
 !/tools/check_line_endings.py
 !/tools/changelog_section.py
 !/tools/bench_ab.py
 !/tools/gen_reference_values.py
+!/tools/check_headers.py
 
 # Comparison-benchmark working outputs (repo root during a run; archive to
 # local/outputs/ with a date prefix afterwards)

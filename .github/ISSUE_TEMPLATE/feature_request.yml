@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Sricharan Suresh (github.com/verycareful)
+# SPDX-License-Identifier: LicenseRef-Lindblad-2.3
+name: Feature request
+description: Something Lindblad should do that it does not.
+labels: ["feature"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: The missing capability, and who needs it.
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: Gap
+      description: What fails or cannot be expressed now. Name the exact exception if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: Optional. A sketch, with the design choices that are still open.

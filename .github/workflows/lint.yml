@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Sricharan Suresh (github.com/verycareful)
+# SPDX-License-Identifier: LicenseRef-Lindblad-2.3
+#
 # Static-analysis gate.
 #
 # clang-tidy only. Formatting is deliberately not gated here: this tree is

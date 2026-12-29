@@ -8,9 +8,9 @@
 # Commercial License Agreement with the Author.
 
 cmake_minimum_required(VERSION 3.25)
-project(lindblad VERSION 1.1.34.0 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
+project(lindblad VERSION 1.1.34.1 DESCRIPTION "Lindblad Quantum Computing Framework" LANGUAGES CXX)
 # Lindblad version labeling (independent of semantic versioning)
-set(LINDBLAD_VERSION_LABEL "1.1.34.0")
+set(LINDBLAD_VERSION_LABEL "1.1.34.1")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

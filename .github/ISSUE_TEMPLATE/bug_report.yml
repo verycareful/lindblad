@@ -1,0 +1,72 @@
+# Copyright (c) 2026 Sricharan Suresh (github.com/verycareful)
+# SPDX-License-Identifier: LicenseRef-Lindblad-2.3
+name: Bug report
+description: Wrong results, a crash, or anything else that does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One problem per issue. Write the title as the symptom, name the component, and leave version numbers out of it.
+        Do not report a security problem here: the repository's Security tab says how to report one privately.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What is wrong and where, and why it happens if you know.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lindblad version
+      description: The release or commit, or `LINDBLAD_VERSION_LABEL` from `CMakeLists.txt`.
+    validations:
+      required: true
+  - type: input
+    id: compiler
+    attributes:
+      label: Compiler and version
+      placeholder: Clang 20.1.8
+    validations:
+      required: true
+  - type: input
+    id: cmake
+    attributes:
+      label: CMake version
+      description: The first line of `cmake --version`.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Build options
+      description: Optional. The build type and every option you passed to CMake.
+  - type: textarea
+    id: circuit
+    attributes:
+      label: Smallest circuit or call sequence
+      description: The least code or QASM that shows the problem. If an existing test shows it, name the test.
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: Qubit 0 is the least significant bit. If you compared with Qiskit or another simulator, include its output.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Amplitudes, counts, or the exact text of the exception.
+    validations:
+      required: true

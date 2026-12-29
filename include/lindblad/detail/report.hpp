@@ -65,9 +65,10 @@ template <class E>
 bool respond(Response policy, RunPhase phase, std::string_view entry_point,
              std::string_view what, std::optional<FailurePoint> where = {});
 
-// The failure path's access to Error::rethrow_amended.
+// The failure path's access to Error::rethrow_amended. Not [[noreturn]]: GCC
+// does not see that a virtual call never returns, and warns if this claims it.
 struct FailurePathAccess {
-    [[noreturn]] static void rethrow_amended(const Error& e, const Amendment& a) {
+    static void rethrow_amended(const Error& e, const Amendment& a) {
         e.rethrow_amended(a);
     }
 };
