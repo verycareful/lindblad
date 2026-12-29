@@ -4,6 +4,64 @@ All notable changes to this project are documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning labels for release identifiers.
 
+## [1.1.34.1] - 2026-12-29
+
+A false compiler warning is gone from GCC builds, and the repository has issue forms, a pull
+request template and a code of conduct of its own.
+
+### Added
+
+- Issue forms for bug reports and feature requests, and a pull request template that points
+  to the contribution terms in sections 6.3 and 6.4 of the licence.
+- A code of conduct, with the Lindblad address as the contact.
+- `tools/check_headers.py`: fails when a source file lacks its licence or copyright line. CI
+  runs it as its own job, and the three workflow files now carry the header too.
+- README: badges for the dependencies the build pins.
+
+### Changed
+
+- CONTRIBUTING has new terms for AI tools: AI-assisted contributions are welcome, a person is
+  the author and answers for the whole change, and a person makes the design decisions.
+- The severity labels on issues are `severity:critical`, `severity:high`, `severity:medium`
+  and `severity:low`.
+
+### Fixed
+
+- **GCC no longer warns `'noreturn' function does return` in `detail/report.hpp`**, also in
+  projects that build Lindblad as a dependency. The warning was false: the function always
+  throws, and behaviour is unchanged.
+- CONTRIBUTING asked for the output of `lindblad --version`, a command that does not exist. It
+  names the `LINDBLAD_VERSION_LABEL` macro.
+
+### Tests
+
+- 7 tests of the header check, one of which runs it over the whole tree.
+
+### Results
+
+Six configurations of `lindblad_tests`, no failures (CachyOS Linux, Ryzen 9 7900X,
+native):
+
+| Compiler | Target | Options | Tests | Passed | Skipped | Failed | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| Clang 23.1.7 | native | none (the documented build) | 4379 | 4369 | 10 | 0 | 76.3 s |
+| Clang 23.1.7 | native | harvest | 4379 | 4376 | 3 | 0 | 76.7 s |
+| Clang 23.1.7 | x86-64-v3 | harvest | 4379 | 4376 | 3 | 0 | 76.0 s |
+| GCC 14.3.1 | native | harvest | 4379 | 4372 | 7 | 0 | 119.4 s |
+| GCC 14.3.1 | x86-64-v3 | harvest | 4379 | 4372 | 7 | 0 | 141.0 s |
+| Clang 20.1.8 | native | harvest | 4379 | 4376 | 3 | 0 | 76.0 s |
+
+4379 tests across 452 suites. The documented build skips the seven theta-harvest
+tests; every leg skips the large register-size margin test and the two
+decimal-comma C locale checks, which this host cannot run; the GCC legs also skip
+four threading tests.
+
+Each time is for the suite in one process.
+
+`lindblad_process_tests` was not run, since no threading code changed.
+
+The Python tool suites pass: 97 tests (5 skipped, the histogram tests).
+
 ## [1.1.34.0] - 2026-12-27
 
 Gates can now be treated as states, split across their qubits, brought to a canonical form
